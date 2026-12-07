@@ -94,3 +94,27 @@
   10. Owner's uncommitted WIP (Upstox/realtime UI edits) is in `git stash` as "wip upstox/realtime (2)"; its `realtime.ts` changes now conflict with #77 and need rebasing by hand.
   11. Then: full security pass (auth on all 118 paths, rate limits, CORS, headers) and mobile/desktop UI pass on every logged-in page.
   12. LinkedIn launch post: production upstox is OFF (`UPSTOX_ENABLED=false`, data via yfinance, quotes marked DELAYED), so don't claim live Upstox data. Draft text, screenshots, link https://neuroquant-sm.vercel.app; ask the owner for final permission before clicking Post.
+
+## Session: 2026-12-07 (afternoon) — AI/ML signals latency
+- **PRs (all squash-merged, every check green, deploy + smoke green)**:
+  - #79 https://github.com/AMIYA8597/stock-market/pull/79 — shared, shielded prediction task per symbol (timeouts no longer cancel the work); one batched yfinance download for 2y daily history; 11 s `/signals/bulk` budget; `fallback_reason` (`computing`/`no_data`/`unavailable`) shown in the watchlist and signal panel; terminal re-polls while computing; removed the fake "Request Model Training" button.
+  - #80 https://github.com/AMIYA8597/stock-market/pull/80 — terminal banner no longer claims "Out-of-Sample CPCV Verified … Sharpe" (no API exposes such a result).
+  - #81 https://github.com/AMIYA8597/stock-market/pull/81 — prediction core runs in a 2-worker spawn process pool (`PREDICTION_PROCESS_WORKERS`, off under pytest); HMM EM vectorised with identical results.
+  - #82 https://github.com/AMIYA8597/stock-market/pull/82 — None-valued model fields no longer 500 the whole `/signals/bulk`.
+- **Root causes found**:
+  - Every bulk symbol hit its 4 s timeout, which cancelled the computation, so the prediction cache was never filled.
+  - GIL-bound pandas/HMM work on threads starved the event loop, so 10–11 s deadlines fired after 35–42 s.
+  - `StudentTHMM.fit` was 17.1 of 23.4 s of one prediction (local cProfile); it always runs 500 EM iterations because its convergence check never triggers.
+  - `float(None)` on `gnn.spillover_risk` in `IntelligenceService.get_signal`.
+- **Measured this session**:
+  - Production before (Cloud Run logs): `/signals/bulk` 21.1–24.6 s, `/signals/RELIANCE` 15.5–29.5 s.
+  - Production after #82 (browser pane, test account): `/signals/bulk` 200 in 12.1–13.1 s; overlay clears; 5 real signals + 45 labelled `computing`; UI matches the API.
+  - Local: HMM fit 10.7–10.9 s → 3.0 s (max abs diff ≤ 7.5e-15); one prediction core 20.3 s → 8.7–9.0 s; worst event-loop lag 0.017 s with 4 predictions in the pool; worker RSS ~246 MB.
+- **Local CI at last push**: ruff clean · mypy 159 files clean · pytest 406 passed · Playwright 20 passed · guard passed · type-check + build passed (#79/#80). `alembic check` only in CI (Docker Desktop unavailable).
+- **Owner decisions**: keep Cloud Run CPU throttling on (cost). Consequence: `computing` signals fill only while requests are active.
+- **Open issues (next session, in order)**:
+  1. The 5 real signals were all NEUTRAL with confidence 0.0 — check whether that is the honest ensemble output or a confidence bug.
+  2. Frontend client timeouts: `/predictions/{sym}` 4 s and `/signals/{sym}` 6 s (`apps/web/src/lib/intelligence-api.ts`) abort before the backend's 8–10 s deadlines. `POST /predictions/forecast` measured 11.3–17.3 s.
+  3. HMM `max_iter=500`/`tol` never converges — modelling decision for the owner.
+  4. `backend/.env` holds the PRODUCTION Supabase `DATABASE_URL`; local runs must override it (owner to switch it to docker-compose).
+  5. Then items 3–12 of the previous session's list (price discrepancy, TATAMOTORS, NSE/heatmap, `/ready` Redis, debug `/ws_url`, ESLint, old SendGrid secrets, stash, security + UI pass, LinkedIn post).
