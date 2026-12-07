@@ -1,4 +1,4 @@
-"""OTP email provider selection: Resend primary, SendGrid optional fallback."""
+"""OTP email provider selection: SMTP, then Resend, then SendGrid."""
 
 from __future__ import annotations
 
@@ -23,12 +23,18 @@ def calls(monkeypatch):
     async def sendgrid(to, subject, body):
         await ok("sendgrid")
 
+    async def smtp(to, subject, body):
+        await ok("smtp")
+
+    monkeypatch.setattr(email_service, "_send_via_smtp", smtp)
     monkeypatch.setattr(email_service, "_send_via_resend", resend)
     monkeypatch.setattr(email_service, "_send_via_sendgrid", sendgrid)
     return recorded
 
 
-def _keys(monkeypatch, resend: str, sendgrid: str):
+def _keys(monkeypatch, resend: str, sendgrid: str, smtp: bool = False):
+    monkeypatch.setattr(email_service.settings, "SMTP_USERNAME", "nq@gmail.com" if smtp else "")
+    monkeypatch.setattr(email_service.settings, "SMTP_PASSWORD", "app-pass" if smtp else "")
     monkeypatch.setattr(email_service.settings, "RESEND_API_KEY", resend)
     monkeypatch.setattr(email_service.settings, "SENDGRID_API_KEY", sendgrid)
 
@@ -108,3 +114,60 @@ async def test_resend_ignores_legacy_sendgrid_sender(monkeypatch):
     monkeypatch.setattr(email_service.settings, "SENDGRID_FROM_EMAIL", "old@sendgrid-only.example")
     await email_service._send_via_resend("a@example.com", "s", "b")
     assert sent["from"] == f"NeuroQuant <{email_service.RESEND_TEST_SENDER}>"
+
+
+async def test_smtp_is_tried_first(monkeypatch, calls):
+    _keys(monkeypatch, "re_x", "SG.x", smtp=True)
+    await send_otp_email("a@example.com", "123456", "signup")
+    assert calls == ["smtp"]
+
+
+async def test_smtp_failure_falls_back_to_resend(monkeypatch, calls):
+    _keys(monkeypatch, "re_x", "", smtp=True)
+
+    async def broken(to, subject, body):
+        calls.append("smtp")
+        raise OSError("auth failed")
+
+    monkeypatch.setattr(email_service, "_send_via_smtp", broken)
+    await send_otp_email("a@example.com", "123456", "signup")
+    assert calls == ["smtp", "resend"]
+
+
+def test_smtp_message_uses_login_as_sender_and_starttls(monkeypatch):
+    seen: dict = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            seen["host"], seen["port"] = host, port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self, context):
+            seen["tls"] = True
+
+        def login(self, user, password):
+            seen["login"] = (user, password)
+
+        def send_message(self, msg):
+            seen["from"], seen["to"], seen["subject"] = msg["From"], msg["To"], msg["Subject"]
+
+    monkeypatch.setattr("smtplib.SMTP", FakeSMTP)
+    monkeypatch.setattr(email_service.settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(email_service.settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(email_service.settings, "SMTP_USERNAME", "nq@gmail.com")
+    monkeypatch.setattr(email_service.settings, "SMTP_PASSWORD", "app-pass")
+    email_service._smtp_send_blocking("user@example.com", "Code", "123456")
+    assert seen == {
+        "host": "smtp.gmail.com",
+        "port": 587,
+        "tls": True,
+        "login": ("nq@gmail.com", "app-pass"),
+        "from": "NeuroQuant <nq@gmail.com>",
+        "to": "user@example.com",
+        "subject": "Code",
+    }

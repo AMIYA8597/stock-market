@@ -72,6 +72,30 @@ def _configured_sender() -> str:
     return settings.EMAIL_FROM or settings.SENDGRID_FROM_EMAIL
 
 
+def _smtp_send_blocking(to_email: str, subject: str, body: str) -> None:
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+
+    # Gmail only accepts mail "from" the authenticated account, so the SMTP
+    # login is always the sender.
+    msg = EmailMessage()
+    msg["From"] = f"NeuroQuant <{settings.SMTP_USERNAME}>"
+    msg["To"] = to_email
+    msg["Subject"] = subject
+    msg.set_content(body)
+    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+        server.starttls(context=ssl.create_default_context())
+        server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+        server.send_message(msg)
+
+
+async def _send_via_smtp(to_email: str, subject: str, body: str) -> None:
+    import asyncio
+
+    await asyncio.to_thread(_smtp_send_blocking, to_email, subject, body)
+
+
 async def _send_via_resend(to_email: str, subject: str, body: str) -> None:
     import httpx
 
@@ -123,8 +147,8 @@ async def _send_via_sendgrid(to_email: str, subject: str, body: str) -> None:
 async def send_otp_email(to_email: str, code: str, purpose: str) -> None:
     """Send an OTP code by email synchronously.
 
-    Resend is the primary provider; SendGrid is an optional fallback used when
-    Resend is unconfigured or its request fails. This intentionally bypasses
+    Providers are tried in order - SMTP (e.g. Gmail), then Resend, then
+    SendGrid - skipping any without credentials and moving on when one fails. This intentionally bypasses
     the enqueue_email/Celery path above: that path silently no-ops whenever
     `tasks.email_tasks` isn't importable, which is acceptable for best-effort
     notifications but not for a code the user is actively waiting on.
@@ -137,13 +161,15 @@ async def send_otp_email(to_email: str, code: str, purpose: str) -> None:
         return  # tests inject/know the code directly; never send real email in CI
 
     providers = []
+    if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
+        providers.append(("smtp", _send_via_smtp))
     if settings.RESEND_API_KEY:
         providers.append(("resend", _send_via_resend))
     if settings.SENDGRID_API_KEY:
         providers.append(("sendgrid", _send_via_sendgrid))
     if not providers:
         raise EmailDeliveryError(
-            "Email delivery is not configured (RESEND_API_KEY / SENDGRID_API_KEY missing)"
+            "Email delivery is not configured (SMTP / RESEND_API_KEY / SENDGRID_API_KEY missing)"
         )
 
     subject = OTP_SUBJECTS.get(purpose, "Your NeuroQuant verification code")
