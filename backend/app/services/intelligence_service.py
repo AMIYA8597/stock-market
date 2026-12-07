@@ -58,6 +58,16 @@ REGIME_STATES = ["BULL", "BEAR", "SIDEWAYS", "CRISIS"]
 MODELS = ["tft", "hmm_garch", "gnn", "lstm_attn", "xgboost", "ensemble"]
 
 
+def _num(source: dict, key: str, default: float) -> float:
+    """source[key] as float; *default* when missing, None or non-numeric."""
+    value = source.get(key, default) if isinstance(source, dict) else default
+    try:
+        out = float(value) if value is not None else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+    return out if math.isfinite(out) else float(default)
+
+
 @dataclass(frozen=True)
 class IntelligenceService:
     def _direction(self, score: float) -> str:
@@ -124,13 +134,22 @@ class IntelligenceService:
             reason = "no_data" if "Insufficient OHLCV" in message else "unavailable"
             return self._fallback_signal(symbol, reason)
 
-        ens = result.get("ensemble", {})
+        try:
+            return self._signal_from_prediction(symbol, result)
+        except Exception as exc:
+            # One malformed prediction must not fail a whole /signals/bulk
+            # (production 2026-12-07: gnn.spillover_risk=None -> 500).
+            logger.warning("Malformed prediction for %s: %s", symbol, exc)
+            return self._fallback_signal(symbol, "unavailable")
+
+    def _signal_from_prediction(self, symbol: str, result: dict) -> SignalResponse:
+        ens = result.get("ensemble") or {}
         ens.get("technical", {})
         ens.get("pattern", {})
-        mom_sub = ens.get("momentum", {})
-        reg_sub = ens.get("regime", {})
-        xgb_sub = ens.get("xgboost", {})
-        fore_list = result.get("forecast", [])
+        mom_sub = ens.get("momentum") or {}
+        reg_sub = ens.get("regime") or {}
+        xgb_sub = ens.get("xgboost") or {}
+        fore_list = result.get("forecast") or []
 
         # Parse forecast for TFT mapping
         fore_1d = next((f for f in fore_list if f.get("horizon_days") == 1), {})
@@ -138,14 +157,14 @@ class IntelligenceService:
         p10_val = 0.0
         p90_val = 0.0
         if fore_1d:
-            cur_price = result.get("current_price", 1.0)
+            cur_price = _num(result, "current_price", 1.0)
             if cur_price > 0:
-                p50_val = (fore_1d.get("predicted_price", cur_price) - cur_price) / cur_price
-                p10_val = (fore_1d.get("prediction_low", cur_price) - cur_price) / cur_price
-                p90_val = (fore_1d.get("prediction_high", cur_price) - cur_price) / cur_price
+                p50_val = (_num(fore_1d, "predicted_price", cur_price) - cur_price) / cur_price
+                p10_val = (_num(fore_1d, "prediction_low", cur_price) - cur_price) / cur_price
+                p90_val = (_num(fore_1d, "prediction_high", cur_price) - cur_price) / cur_price
 
-        raw_ens = ens.get("raw_ensemble", 0.0)
-        confidence = ens.get("confidence", 0.5)
+        raw_ens = _num(ens, "raw_ensemble", 0.0)
+        confidence = _num(ens, "confidence", 0.5)
 
         tft_signal = TFTSignal(
             p10=round(p10_val if p10_val != 0.0 else -0.015, 5),
@@ -156,31 +175,31 @@ class IntelligenceService:
         )
 
         vol_1d = (
-            math.sqrt(reg_sub.get("regime_variance", 0.01))
+            math.sqrt(_num(reg_sub, "regime_variance", 0.01))
             if "regime_variance" in reg_sub
-            else mom_sub.get("vol_21d", 0.015)
+            else _num(mom_sub, "vol_21d", 0.015)
         )
         hmm_signal = HMMGarchSignal(
             regime_signal=reg_sub.get("regime", "SIDEWAYS"),
             vol_forecast_1d=round(vol_1d, 5),
-            vol_forecast_21d=round(mom_sub.get("vol_21d", 0.05), 5),
+            vol_forecast_21d=round(_num(mom_sub, "vol_21d", 0.05), 5),
         )
 
-        gnn_sub = ens.get("gnn", {})
+        gnn_sub = ens.get("gnn") or {}
         gnn_signal = GNNSignal(
-            spillover_risk=round(float(gnn_sub.get("spillover_risk", 0.0)), 4),
-            embedding_norm=round(float(gnn_sub.get("embedding_norm", 0.0)), 4),
+            spillover_risk=round(_num(gnn_sub, "spillover_risk", 0.0), 4),
+            embedding_norm=round(_num(gnn_sub, "embedding_norm", 0.0), 4),
             top_correlated_assets=gnn_sub.get("top_correlated_assets", []),
         )
 
-        lstm_sub = ens.get("lstm_attn", {})
+        lstm_sub = ens.get("lstm_attn") or {}
         lstm_signal = LSTMAttnSignal(
-            raw_signal=round(float(lstm_sub.get("raw_signal", raw_ens)), 4),
+            raw_signal=round(_num(lstm_sub, "raw_signal", raw_ens), 4),
             attention_peaks=lstm_sub.get("attention_peaks", []),
         )
 
         xgb_signal = XGBoostSignal(
-            raw_signal=round(xgb_sub.get("xgb_score", 0.0), 4),
+            raw_signal=round(_num(xgb_sub, "xgb_score", 0.0), 4),
             top_features=xgb_sub.get("top_features", []),
         )
 
@@ -195,8 +214,8 @@ class IntelligenceService:
             }
         model_weights = self._normalize_weights(raw_weights)
 
-        bull_prob = reg_sub.get("bull_prob", 0.33)
-        bear_prob = reg_sub.get("bear_prob", 0.33)
+        bull_prob = _num(reg_sub, "bull_prob", 0.33)
+        bear_prob = _num(reg_sub, "bear_prob", 0.33)
         sideways_prob = max(0.0, 1.0 - bull_prob - bear_prob)
 
         regime_state = reg_sub.get("regime", "SIDEWAYS")
@@ -219,7 +238,7 @@ class IntelligenceService:
                 signal=self._direction(raw_ens),
                 confidence=round(confidence, 4),
                 direction=ens.get("direction", "NEUTRAL"),
-                kelly_fraction=round(ens.get("kelly", 0.0), 4),
+                kelly_fraction=round(_num(ens, "kelly", 0.0), 4),
             ),
             models={
                 "tft": tft_signal,
