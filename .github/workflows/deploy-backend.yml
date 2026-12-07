@@ -114,6 +114,8 @@ jobs:
           CR_SENDGRID_FROM_EMAIL: ${{ secrets.CLOUDRUN_SENDGRID_FROM_EMAIL }}
           CR_RESEND_API_KEY: ${{ secrets.CLOUDRUN_RESEND_API_KEY }}
           CR_EMAIL_FROM: ${{ secrets.CLOUDRUN_EMAIL_FROM }}
+          CR_SMTP_USERNAME: ${{ secrets.CLOUDRUN_SMTP_USERNAME }}
+          CR_SMTP_PASSWORD: ${{ secrets.CLOUDRUN_SMTP_PASSWORD }}
           CR_UPSTOX_ENABLED: ${{ secrets.CLOUDRUN_UPSTOX_ENABLED }}
           CR_LIVE_DATA_PROVIDER: ${{ secrets.CLOUDRUN_LIVE_DATA_PROVIDER }}
           CR_UPSTOX_ANALYTICS_TOKEN: ${{ secrets.CLOUDRUN_UPSTOX_ANALYTICS_TOKEN || secrets.UPSTOX_ANALYTICS_TOKEN }}
@@ -153,7 +155,9 @@ jobs:
               "SENDGRID_FROM_EMAIL":     os.environ.get("CR_SENDGRID_FROM_EMAIL", ""),
               "RESEND_API_KEY":          os.environ.get("CR_RESEND_API_KEY", ""),
               "EMAIL_FROM":              os.environ.get("CR_EMAIL_FROM", ""),
-              "ALERT_EMAIL_ENABLED":     "true" if (os.environ.get("CR_RESEND_API_KEY") or os.environ.get("CR_SENDGRID_API_KEY")) else "false",
+              "SMTP_USERNAME":           os.environ.get("CR_SMTP_USERNAME", ""),
+              "SMTP_PASSWORD":           os.environ.get("CR_SMTP_PASSWORD", ""),
+              "ALERT_EMAIL_ENABLED":     "true" if (os.environ.get("CR_SMTP_PASSWORD") or os.environ.get("CR_RESEND_API_KEY") or os.environ.get("CR_SENDGRID_API_KEY")) else "false",
               "ENVIRONMENT":             "production",
               "BACKEND_CORS_ORIGINS":    "https://neuroquant-sm.vercel.app,http://localhost:3000",
               "UPSTOX_ENABLED":          os.environ.get("CR_UPSTOX_ENABLED") or "false",
@@ -181,6 +185,8 @@ jobs:
               "SENDGRID_FROM_EMAIL",
               "RESEND_API_KEY",
               "EMAIL_FROM",
+              "SMTP_USERNAME",
+              "SMTP_PASSWORD",
               "ALERT_EMAIL_ENABLED",
               "MIGRATIONS_DATABASE_URL",
               "UPSTOX_ENABLED",

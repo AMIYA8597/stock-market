@@ -297,6 +297,14 @@ class Settings(BaseSettings):
     RESEND_API_KEY: str = Field(
         default="", description="Resend API key; primary transactional email provider"
     )
+    SMTP_HOST: str = Field(default="smtp.gmail.com", description="SMTP server for OTP email")
+    SMTP_PORT: int = Field(default=587, description="SMTP port (STARTTLS)")
+    SMTP_USERNAME: str = Field(
+        default="", description="SMTP login; also the sender address (e.g. a Gmail account)"
+    )
+    SMTP_PASSWORD: str = Field(
+        default="", description="SMTP password; for Gmail, a 16-character App Password"
+    )
     EMAIL_FROM: str = Field(
         default="",
         description="Verified sender address for transactional email (Resend/SendGrid)",
@@ -544,7 +552,11 @@ class Settings(BaseSettings):
 
     @property
     def email_delivery_configured(self) -> bool:
-        return bool(self.RESEND_API_KEY or self.SENDGRID_API_KEY)
+        return bool(
+            (self.SMTP_USERNAME and self.SMTP_PASSWORD)
+            or self.RESEND_API_KEY
+            or self.SENDGRID_API_KEY
+        )
 
     @model_validator(mode="after")
     def validate_production_keys(self) -> Settings:
