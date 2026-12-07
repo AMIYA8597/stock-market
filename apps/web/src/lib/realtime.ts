@@ -36,11 +36,27 @@ class RealtimeManager {
   private symbolRefs = new Map<string, number>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelay = 1000;
+  // connect() awaits a session and a ticket before it creates the socket, so
+  // without this flag two overlapping calls (e.g. two components mounting)
+  // both pass the readyState guard and open duplicate sockets.
+  private connecting = false;
 
   public async connect() {
+    if (this.connecting) {
+      return;
+    }
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
+    this.connecting = true;
+    try {
+      await this.openSocket();
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  private async openSocket() {
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -102,19 +118,26 @@ class RealtimeManager {
 
     const wsUrl = `${wsBase}/stream?ticket=${ticket}`;
 
-    this.ws = new WebSocket(wsUrl);
+    // Handlers use their own `socket`, never `this.ws`: a stale socket's
+    // events must not send on, or null out, a newer connection.
+    const socket = new WebSocket(wsUrl);
+    this.ws = socket;
 
-    this.ws.onopen = () => {
+    socket.onopen = () => {
+      if (this.ws !== socket) {
+        socket.close();
+        return;
+      }
       this.setStatus("connected");
       this.reconnectDelay = 1000;
-      
+
       const activeSymbols = Array.from(this.symbolRefs.keys());
       if (activeSymbols.length > 0) {
-        this.ws?.send(JSON.stringify({ action: "subscribe", channel: "prices", symbols: activeSymbols }));
+        socket.send(JSON.stringify({ action: "subscribe", channel: "prices", symbols: activeSymbols }));
       }
     };
 
-    this.ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
       try {
         const message = JSON.parse(event.data as string);
         this.messageHandlers.forEach(handler => handler(message));
@@ -123,7 +146,10 @@ class RealtimeManager {
       }
     };
 
-    this.ws.onclose = () => {
+    socket.onclose = () => {
+      if (this.ws !== socket) {
+        return;
+      }
       this.ws = null;
       this.setStatus("reconnecting");
       
@@ -135,8 +161,8 @@ class RealtimeManager {
       }, this.reconnectDelay + (Math.random() * 500));
     };
 
-    this.ws.onerror = () => {
-      this.ws?.close(); // triggers onclose
+    socket.onerror = () => {
+      socket.close(); // triggers onclose
     };
   }
   
