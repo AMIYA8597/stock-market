@@ -60,72 +60,105 @@ def _render_otp_body(purpose: str, code: str, expires_minutes: int) -> str:
     )
 
 
-async def send_otp_email(to_email: str, code: str, purpose: str) -> None:
-    """Send an OTP code by email synchronously, via SendGrid.
+RESEND_API_URL = "https://api.resend.com/emails"
+SENDGRID_API_URL = "https://api.sendgrid.com/v3/mail/send"
+# Resend's shared test sender. It is a real, Resend-owned address that works
+# without domain verification, but Resend only delivers it to the account
+# owner's own inbox - set EMAIL_FROM to a verified domain sender for real users.
+RESEND_TEST_SENDER = "onboarding@resend.dev"
 
-    This intentionally bypasses the enqueue_email/Celery path above: that
-    path silently no-ops whenever `tasks.email_tasks` isn't importable
-    (true in this repo today - no such module exists), which is acceptable
-    for best-effort notification emails but not for a code the user is
-    actively waiting on to proceed through signup or password reset.
+
+def _configured_sender() -> str:
+    return settings.EMAIL_FROM or settings.SENDGRID_FROM_EMAIL
+
+
+async def _send_via_resend(to_email: str, subject: str, body: str) -> None:
+    import httpx
+
+    # Only EMAIL_FROM: the legacy SENDGRID_FROM_EMAIL may hold an address verified
+    # with SendGrid (or none at all) that Resend would reject.
+    sender = settings.EMAIL_FROM or RESEND_TEST_SENDER
+    async with httpx.AsyncClient(timeout=10.0) as http_client:
+        resp = await http_client.post(
+            RESEND_API_URL,
+            headers={
+                "Authorization": f"Bearer {settings.RESEND_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "from": f"NeuroQuant <{sender}>",
+                "to": [to_email],
+                "subject": subject,
+                "text": body,
+            },
+        )
+        resp.raise_for_status()
+
+
+async def _send_via_sendgrid(to_email: str, subject: str, body: str) -> None:
+    import httpx
+
+    sender = _configured_sender()
+    if not sender:
+        raise EmailDeliveryError(
+            "SendGrid sender not configured (set EMAIL_FROM to a verified sender)"
+        )
+    async with httpx.AsyncClient(timeout=10.0) as http_client:
+        resp = await http_client.post(
+            SENDGRID_API_URL,
+            headers={
+                "Authorization": f"Bearer {settings.SENDGRID_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "personalizations": [{"to": [{"email": to_email}]}],
+                "from": {"email": sender, "name": "NeuroQuant"},
+                "subject": subject,
+                "content": [{"type": "text/plain", "value": body}],
+            },
+        )
+        resp.raise_for_status()
+
+
+async def send_otp_email(to_email: str, code: str, purpose: str) -> None:
+    """Send an OTP code by email synchronously.
+
+    Resend is the primary provider; SendGrid is an optional fallback used when
+    Resend is unconfigured or its request fails. This intentionally bypasses
+    the enqueue_email/Celery path above: that path silently no-ops whenever
+    `tasks.email_tasks` isn't importable, which is acceptable for best-effort
+    notifications but not for a code the user is actively waiting on.
     """
+    import logging
+
     from app.core.test_state import is_test_mode
 
     if is_test_mode():
         return  # tests inject/know the code directly; never send real email in CI
 
-    if not settings.SENDGRID_API_KEY:
+    providers = []
+    if settings.RESEND_API_KEY:
+        providers.append(("resend", _send_via_resend))
+    if settings.SENDGRID_API_KEY:
+        providers.append(("sendgrid", _send_via_sendgrid))
+    if not providers:
         raise EmailDeliveryError(
-            "Email delivery is not configured (SENDGRID_API_KEY missing) - cannot send OTP"
+            "Email delivery is not configured (RESEND_API_KEY / SENDGRID_API_KEY missing)"
         )
-
-    import logging
 
     subject = OTP_SUBJECTS.get(purpose, "Your NeuroQuant verification code")
     body = _render_otp_body(purpose, code, settings.OTP_EXPIRE_MINUTES)
-    from_email = settings.SENDGRID_FROM_EMAIL
-    if not from_email or from_email.endswith(".local"):
-        from_email = "neuroquant990@gmail.com"
-
-    try:
+    log = logging.getLogger(__name__)
+    last_exc: Exception | None = None
+    for name, send in providers:
         try:
-            import asyncio
-
-            from sendgrid import SendGridAPIClient
-            from sendgrid.helpers.mail import Mail
-
-            message = Mail(
-                from_email=from_email,
-                to_emails=to_email,
-                subject=subject,
-                plain_text_content=body,
-            )
-            client = SendGridAPIClient(settings.SENDGRID_API_KEY)
-            await asyncio.to_thread(client.send, message)
-        except ModuleNotFoundError:
-            import httpx
-
-            async with httpx.AsyncClient(timeout=10.0) as http_client:
-                resp = await http_client.post(
-                    "https://api.sendgrid.com/v3/mail/send",
-                    headers={
-                        "Authorization": f"Bearer {settings.SENDGRID_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "personalizations": [{"to": [{"email": to_email}]}],
-                        "from": {"email": from_email, "name": "NeuroQuant"},
-                        "subject": subject,
-                        "content": [{"type": "text/plain", "value": body}],
-                    },
-                )
-                resp.raise_for_status()
-    except Exception as exc:
-        # Never include `code` in this log line.
-        logging.getLogger(__name__).error(
-            f"SendGrid OTP delivery failed for purpose={purpose}: {exc}"
-        )
-        raise EmailDeliveryError("Failed to send verification email") from exc
+            await send(to_email, subject, body)
+            return
+        except Exception as exc:
+            # Never include `code` in this log line.
+            log.error(f"{name} OTP delivery failed for purpose={purpose}: {exc}")
+            last_exc = exc
+    raise EmailDeliveryError("Failed to send verification email") from last_exc
 
 
 async def enqueue_email(

@@ -346,9 +346,9 @@ async def register(payload: AuthRegister, request: Request, db: AsyncSession = D
         logger.error(f"ensure_personal_organization failed: {type(exc).__name__}: {exc}")
         raise HTTPException(status_code=500, detail="Registration failed while setting up your account. Please try again.") from exc
 
-    # If SendGrid is not configured (and not in test mode), skip OTP and auto-verify.
+    # If no email provider is configured (and not in test mode), skip OTP and auto-verify.
     # In test mode the OTP path is used so tests can monkeypatch OTP generation.
-    if not settings.SENDGRID_API_KEY and not is_test_mode():
+    if not settings.email_delivery_configured and not is_test_mode():
         try:
             user.email_verified = True
             await db.commit()
@@ -730,14 +730,10 @@ async def upstox_login_url():
 @router.get("/upstox/status")
 @router.get("/auth/upstox/status", include_in_schema=False)
 async def upstox_auth_status(current_user: User | None = Depends(get_current_user_or_none)):
-    # Requires a signed-in user to view the connected Upstox profile details.
-    # For anonymous requests, safely return disconnected state without 401 noise.
+    # Requires a signed-in user: the response includes the connected Upstox
+    # account's profile, which must not be readable anonymously.
     if not current_user:
-        return {
-            "authenticated": False,
-            "profile": None,
-            "connection_status": "disconnected",
-        }
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
     from app.services.upstox_service import UpstoxService
     return {
         "authenticated": UpstoxService.ACCESS_TOKEN is not None,

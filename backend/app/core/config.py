@@ -290,7 +290,16 @@ class Settings(BaseSettings):
         default="", description="SendGrid API key for email notifications"
     )
     SENDGRID_FROM_EMAIL: str = Field(
-        default="neuroquant990@gmail.com", description="From address for SendGrid emails"
+        default="",
+        description="Legacy sender address; used when EMAIL_FROM is unset. Must be a "
+        "sender verified with the email provider - there is deliberately no default.",
+    )
+    RESEND_API_KEY: str = Field(
+        default="", description="Resend API key; primary transactional email provider"
+    )
+    EMAIL_FROM: str = Field(
+        default="",
+        description="Verified sender address for transactional email (Resend/SendGrid)",
     )
     ALERT_EMAIL_ENABLED: bool = Field(default=False, description="Enable email alerts")
 
@@ -525,11 +534,17 @@ class Settings(BaseSettings):
             self.SUPABASE_JWKS_URL = (
                 self.SUPABASE_URL.rstrip("/") + "/auth/v1/.well-known/jwks.json"
             )
-        if self.SENDGRID_API_KEY and (
-            not self.SENDGRID_FROM_EMAIL or self.SENDGRID_FROM_EMAIL.endswith(".local")
-        ):
-            self.SENDGRID_FROM_EMAIL = "neuroquant990@gmail.com"
+        # A ".local" sender can never be verified by a real provider; treat it as
+        # unset rather than substituting some other address that we don't own.
+        if self.SENDGRID_FROM_EMAIL.endswith(".local"):
+            self.SENDGRID_FROM_EMAIL = ""
+        if self.EMAIL_FROM.endswith(".local"):
+            self.EMAIL_FROM = ""
         return self
+
+    @property
+    def email_delivery_configured(self) -> bool:
+        return bool(self.RESEND_API_KEY or self.SENDGRID_API_KEY)
 
     @model_validator(mode="after")
     def validate_production_keys(self) -> Settings:
