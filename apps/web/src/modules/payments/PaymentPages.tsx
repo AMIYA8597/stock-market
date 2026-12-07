@@ -39,13 +39,16 @@ interface OrderHistoryItem {
 
 export function PricingPage(): JSX.Element {
   const [plans, setPlans] = useState<PlanItem[]>([]);
+  const [plansState, setPlansState] = useState<"loading" | "ready" | "error">("loading");
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
   const pushToast = useToastStore((state) => state.pushToast);
 
   useEffect(() => {
     paymentsApi.getPlans().then((res: any) => {
-      setPlans(res.items);
+      setPlans(res.items ?? []);
+      setPlansState("ready");
     }).catch(() => {
+      setPlansState("error");
       pushToast({ tone: "error", title: "Error", message: "Failed to load pricing plans" });
     });
   }, [pushToast]);
@@ -123,6 +126,26 @@ export function PricingPage(): JSX.Element {
       <p className="text-sm text-[var(--ds-text-secondary)]">
         Choose a plan designed for your team size and operational maturity.
       </p>
+      {plansState === "loading" && (
+        <p className="text-sm text-[var(--ds-text-secondary)]" role="status">Loading plans…</p>
+      )}
+      {plansState === "error" && (
+        <p className="text-sm text-[var(--ds-color-danger-500)]" role="alert">
+          Pricing plans could not be loaded right now. Please try again later.
+        </p>
+      )}
+      {plansState === "ready" && plans.length === 0 && (
+        <Card className="bg-[var(--ds-surface-1)]/90" data-testid="pricing-empty">
+          <CardHeader>
+            <CardTitle>Paid plans are not available yet</CardTitle>
+            <CardDescription>
+              NeuroQuant currently runs in paper-trading mode only (simulated money, no real
+              orders), and every feature is free to use while it is in this stage. No plans
+              are on sale and nothing will be charged.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      )}
       <div className="grid gap-4 md:grid-cols-3">
         {plans.map((tier) => (
           <Card key={tier.name} className="bg-[var(--ds-surface-1)]/90 flex flex-col">

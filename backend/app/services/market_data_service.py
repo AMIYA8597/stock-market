@@ -138,7 +138,8 @@ class MarketDataService:
 
         ok = False
         try:
-            from app.core.config import get_settings, is_test_mode
+            from app.core.config import get_settings
+            from app.core.test_state import is_test_mode
 
             if not is_test_mode():
                 settings = get_settings()
@@ -234,7 +235,8 @@ class MarketDataService:
     async def get_batch_quotes(symbols: list[str]) -> dict[str, dict]:
         """Fetch quotes for multiple symbols concurrently (using Upstox batch API when enabled)."""
         try:
-            from app.core.config import get_settings, is_test_mode
+            from app.core.config import get_settings
+            from app.core.test_state import is_test_mode
 
             if not is_test_mode() and len(symbols) > 1:
                 settings = get_settings()
@@ -288,6 +290,12 @@ class MarketDataService:
                             MarketDataService._quote_cache[norm_sym] = (now_mono, q_dict)
         except Exception as e:
             logger.debug(f"Batch Upstox pre-warm failed: {e}")
+
+        if len(symbols) > 1:
+            from app.core.test_state import is_test_mode as _is_test_mode
+
+            if not _is_test_mode():
+                await MarketDataService._yfinance_batch_prewarm(symbols)
 
         tasks = [MarketDataService.get_quote(sym) for sym in symbols]
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -422,6 +430,87 @@ class MarketDataService:
 
         async with cls._semaphore:
             return await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=10.0)
+
+    @classmethod
+    async def _yfinance_batch_prewarm(cls, symbols: list[str]) -> int:
+        """Fill the quote cache for many symbols with ONE yfinance request.
+
+        Per-symbol yfinance lookups are throttled to ~5/s, so a 50-symbol
+        watchlist took ~40s - longer than the frontend's 15s request timeout,
+        which left every price blank. One batched daily download is a single
+        HTTP round trip. Symbols it can't price simply stay uncached and fall
+        through to the normal per-symbol path. Returns how many were cached.
+        """
+        now_mono = time.monotonic()
+        wanted: dict[str, str] = {}
+        for s in symbols:
+            sym = cls._normalize_symbol(s)
+            cached = cls._quote_cache.get(sym)
+            if cached is not None and (now_mono - cached[0]) < 10.0:
+                continue
+            wanted[sym if sym.startswith("^") or "." in sym else f"{sym}.NS"] = sym
+        if len(wanted) < 2:
+            return 0
+
+        def _download():
+            return yf.download(
+                tickers=list(wanted),
+                period="5d",
+                interval="1d",
+                group_by="ticker",
+                auto_adjust=False,
+                threads=True,
+                progress=False,
+            )
+
+        try:
+            data = await asyncio.wait_for(asyncio.to_thread(_download), timeout=20.0)
+        except Exception as exc:
+            logger.debug(f"yfinance batch prewarm failed: {exc}")
+            return 0
+        if data is None or getattr(data, "empty", True):
+            return 0
+
+        cached_count = 0
+        stamp = datetime.now(UTC).isoformat()
+        for yf_sym, sym in wanted.items():
+            try:
+                frame = data[yf_sym] if yf_sym in data.columns.get_level_values(0) else None
+                if frame is None:
+                    continue
+                frame = frame.dropna(subset=["Close"])
+                if frame.empty:
+                    continue
+                last = frame.iloc[-1]
+                price = safe_float(last["Close"], 0.0)
+                if price <= 0:
+                    continue
+                prev_close = safe_float(frame.iloc[-2]["Close"], price) if len(frame) > 1 else price
+                change = price - prev_close
+                change_pct = (change / prev_close * 100) if prev_close else 0.0
+                cls._quote_cache[sym] = (
+                    now_mono,
+                    {
+                        "symbol": sym,
+                        "price": price,
+                        "open": safe_float(last.get("Open"), price),
+                        "high": safe_float(last.get("High"), price),
+                        "low": safe_float(last.get("Low"), price),
+                        "volume": int(safe_float(last.get("Volume"), 0)),
+                        "previous_close": prev_close,
+                        "change": round(change, 2),
+                        "change_pct": round(change_pct, 2),
+                        "market_cap": 0.0,
+                        "week_52_high": price,
+                        "week_52_low": price,
+                        "source": "yfinance",
+                        "timestamp": stamp,
+                    },
+                )
+                cached_count += 1
+            except Exception as exc:
+                logger.debug(f"yfinance batch prewarm parse failed for {yf_sym}: {exc}")
+        return cached_count
 
     @classmethod
     async def _upstox_quote(cls, symbol: str) -> dict | None:
