@@ -35,7 +35,9 @@ export default function RootPage(): JSX.Element {
         statusBanner={
           <div className="flex w-full items-center justify-between font-mono text-[10px] leading-normal tracking-wide">
             <span className="text-[var(--nq-accent-cyan)]">
-              🛡️ <strong>Out-of-Sample CPCV Verified:</strong> Ensemble models are validated across multiple market regimes. Sizing metrics reflect cost-adjusted historical Sharpe ratios.
+              {/* No validation result (CPCV or otherwise) is published by the API yet,
+                  so make no validation claim here. */}
+              <strong>Research preview · paper trading only:</strong> Signals are model outputs on delayed market data. Model validation results are not published yet. Not investment advice.
             </span>
             {error && (
               <span className="ml-4 font-bold text-[#FF3B5C]">
