@@ -63,3 +63,34 @@
   - User to configure GitHub branch-protection on main (see PR description for recommended settings).
   - Phase 3: Every page, 10 kinds of testing.
 
+
+## Session: 2026-12-05 → 2026-12-07
+- **Phase**: Production repair (email, terminal), before the LinkedIn launch post
+- **PRs (all squash-merged, every check green, deploy + smoke green)**:
+  - #75 https://github.com/AMIYA8597/stock-market/pull/75 — Resend OTP provider + SendGrid fallback; removed the fake `neuroquant990@gmail.com` sender; anonymous `/auth/upstox/status` returns 401 again.
+  - #76 https://github.com/AMIYA8597/stock-market/pull/76 — Gmail SMTP (App Password) as the first OTP provider. Order: SMTP → Resend → SendGrid.
+  - #77 https://github.com/AMIYA8597/stock-market/pull/77 — batch yfinance prewarm for `/market/quotes`; WebSocket connect race fix; `is_test_mode` import fix (3 places); labelled empty/loading/error states on Pricing.
+- **Root causes found**:
+  - Signup broken: SendGrid trial ended 2026-11-28 → 401 on every OTP. Resend's test sender only delivers to the account owner (403 for everyone else).
+  - Terminal prices blank: 50-symbol quotes took ~39 s (per-symbol, throttled yfinance) vs a 15 s frontend timeout.
+  - Console `WebSocket ... Still in CONNECTING`: duplicate sockets from overlapping async `connect()` calls.
+- **Measured in production this session**:
+  - Signup: `POST /auth/register` 201 → `POST /auth/verify-signup-otp` 200 (2026-12-07 10:29–10:30 UTC), no OTP delivery errors.
+  - `/market/quotes` (50 symbols): ~39 s before #77 → 6.1 s cold / 1.5 s cached after; 49/50 priced (TATAMOTORS.NS has no Yahoo data).
+  - After #77, terminal: 1 ticket request (was 2), no console errors from the new bundle.
+  - `/health`: db ok, schema at head, Redis on the intended in-memory fallback.
+- **Local CI at last push**: ruff clean · mypy 159 files clean · pytest 397 passed · Playwright 19 passed · guard passed · type-check + build passed. `alembic check` NOT run locally (Docker Desktop can't start: WSL update blocked by the sideloading policy; MSI install pending); CI runs it.
+- **Secrets added by the owner**: `CLOUDRUN_RESEND_API_KEY`, `CLOUDRUN_SMTP_USERNAME`, `CLOUDRUN_SMTP_PASSWORD`. The Resend key and the Gmail App Password appeared in chat/screenshots → the owner should rotate both.
+- **Open issues (next session, in order)**:
+  1. **AI/ML latency**: `/signals/bulk` (50 symbols) took 24.8 s; `/signals/{sym}` and `/predictions/{sym}` were aborted at the 15 s client timeout → the terminal overlay "Loading terminal feed…" never clears and every signal shows NEUTRAL 0%. Profile and batch/cache like #77.
+  2. **Honesty**: the terminal banner hard-codes "Out-of-Sample CPCV Verified … cost-adjusted historical Sharpe ratios" regardless of actual model state. Show it only when backed by a real validation result, otherwise label it.
+  3. Price discrepancy: earlier a production quote returned RELIANCE 1369.5 (change 24.7) while Yahoo showed 1339.0 / prev close 1341.6 — likely a stale `canonical_db` snapshot or the IndianStockAPI fallback. Investigate the source priority/freshness.
+  4. TATAMOTORS: Yahoo has no data after the demerger; confirm the correct new tickers before changing the universe (don't guess).
+  5. NSE provider reports `down`; sector heatmap is empty (`sectors: {EQ: []}`).
+  6. `/api/v1/ready` returns 503 because it requires Redis, which production intentionally doesn't run (unused, but inconsistent with `/readiness`).
+  7. `/api/v1/websocket_url/ws_url` (debug) returns `ws://localhost:8000` in production.
+  8. ESLint has no flat config (`next lint` / ESLint 10 fails) — lint is not part of CI.
+  9. Old `CLOUDRUN_SENDGRID_*` secrets hold a dead key + fake sender; delete them.
+  10. Owner's uncommitted WIP (Upstox/realtime UI edits) is in `git stash` as "wip upstox/realtime (2)"; its `realtime.ts` changes now conflict with #77 and need rebasing by hand.
+  11. Then: full security pass (auth on all 118 paths, rate limits, CORS, headers) and mobile/desktop UI pass on every logged-in page.
+  12. LinkedIn launch post: production upstox is OFF (`UPSTOX_ENABLED=false`, data via yfinance, quotes marked DELAYED), so don't claim live Upstox data. Draft text, screenshots, link https://neuroquant-sm.vercel.app; ask the owner for final permission before clicking Post.
