@@ -35,7 +35,7 @@ MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
 # callers wait on it through asyncio.shield, so a timed-out request returns a
 # labelled fallback while the computation finishes and fills the cache.
 
-_PREDICTION_CONCURRENCY = 4
+_PREDICTION_CONCURRENCY = 2  # matches PREDICTION_PROCESS_WORKERS default
 _inflight_predictions: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _prediction_sems: dict[int, asyncio.Semaphore] = {}
 
@@ -1043,6 +1043,184 @@ async def forecast_multi_horizon(symbol: str, horizon_labels: list[str]) -> dict
 # ---------------------------------------------------------------------------
 
 
+def _prediction_core_sync(
+    symbol: str, df: pd.DataFrame, artifact_path: str | None, model_version: str | None
+) -> dict[str, Any]:
+    """CPU-bound part of get_full_prediction (features, online learner,
+    ensemble, forecast). Runs in a worker process - see _run_prediction_core.
+    Returns only small, picklable values."""
+    # -------------------------------------------------------------
+    # NEW POINT-IN-TIME FEATURE LIBRARY CALL (Part 3 V2-3)
+    # -------------------------------------------------------------
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+    from research.feature_engineering.api import build_features
+
+    try:
+        df = build_features(df, mode="serving")
+    except Exception as _fe_exc:
+        logger.error("Feature engineering failed for %s: %s", symbol, _fe_exc)
+        raise ValueError(f"Feature pipeline error for {symbol}: {_fe_exc}") from _fe_exc
+    # -------------------------------------------------------------
+
+    # Incremental update for OnlineAdaptiveLearner
+    try:
+        from research.models.online_learner import OnlineAdaptiveLearner
+
+        online_checkpoint = MODEL_DIR / f"online_learner_{symbol.upper()}.pkl"
+        learner = OnlineAdaptiveLearner.load(online_checkpoint)
+
+        # Prepare columns standardizing just like in scoring
+        df_clean_copy = df.copy()
+        rename_map = {}
+        RSI_col = (
+            "RSI_14"
+            if "RSI_14" in df_clean_copy.columns
+            else [c for c in df_clean_copy.columns if "RSI" in c][0]
+        )
+        MACDh_col = (
+            "MACDh_12_26_9"
+            if "MACDh_12_26_9" in df_clean_copy.columns
+            else [c for c in df_clean_copy.columns if "MACDh" in c][0]
+        )
+        BBP_col = (
+            "BBP_20_2.0_2.0"
+            if "BBP_20_2.0_2.0" in df_clean_copy.columns
+            else (
+                "BBP_20_2.0"
+                if "BBP_20_2.0" in df_clean_copy.columns
+                else [c for c in df_clean_copy.columns if "BBP" in c][0]
+            )
+        )
+        ATR_col = (
+            "ATRr_14"
+            if "ATRr_14" in df_clean_copy.columns
+            else [c for c in df_clean_copy.columns if "ATR" in c][0]
+        )
+        ADX_col = (
+            "ADX_14"
+            if "ADX_14" in df_clean_copy.columns
+            else [c for c in df_clean_copy.columns if "ADX" in c][0]
+        )
+
+        if RSI_col != "RSI_14":
+            rename_map[RSI_col] = "RSI_14"
+        if MACDh_col != "MACDh_12_26_9":
+            rename_map[MACDh_col] = "MACDh_12_26_9"
+        if BBP_col != "BBP_20_2.0":
+            rename_map[BBP_col] = "BBP_20_2.0"
+        if ATR_col != "ATRr_14":
+            rename_map[ATR_col] = "ATRr_14"
+        if ADX_col != "ADX_14":
+            rename_map[ADX_col] = "ADX_14"
+        if rename_map:
+            df_clean_copy = df_clean_copy.rename(columns=rename_map)
+
+        if len(df_clean_copy) >= 7:
+            row_6 = df_clean_copy.iloc[-6]
+            close_t = float(row_6["close"])
+            close_t5 = float(df_clean_copy["close"].iloc[-1])
+            y_val = 1 if close_t5 > close_t else 0
+
+            x_dict_6 = {
+                feat: float(row_6[feat])
+                for feat in learner.features
+                if feat in df_clean_copy.columns
+            }
+            if not any(np.isnan(v) for v in x_dict_6.values()):
+                learner.update(x_dict_6, y_val)
+                learner.save(online_checkpoint)
+                logger.info(f"Incrementally updated OnlineAdaptiveLearner for {symbol}.")
+    except Exception as e:
+        logger.warning(f"Failed to incrementally update OnlineAdaptiveLearner for {symbol}: {e}")
+
+    # Run the scoring methods
+    try:
+        from research.models.xgboost_model.classifier import FeatureMismatchError
+    except ImportError:
+
+        class FeatureMismatchError(Exception):  # type: ignore[misc]
+            missing_features: list = []
+
+    try:
+        ensemble = build_ensemble_signal_sync(symbol, df, artifact_path, model_version)
+    except FeatureMismatchError as e:
+        logger.error(f"Prediction mismatch for {symbol}: {e}")
+        raise ValueError(f"model unavailable: missing features {e.missing_features}")
+    except Exception as e:
+        logger.error(f"Ensemble computation failed for {symbol}: {e}")
+        raise ValueError(f"Prediction unavailable for {symbol}: {e}") from e
+
+    forecast = forecast_prices(df, [1, 3, 5, 10, 21])
+
+    return {
+        "ensemble": ensemble,
+        "forecast": forecast,
+        "rsi_14": float(df["RSI_14"].iloc[-1]) if "RSI_14" in df.columns else 50.0,
+        "macd": float(df["MACD"].iloc[-1]) if "MACD" in df.columns else 0.0,
+        "last_close": float(df["close"].iloc[-1]),
+        "n_rows": len(df),
+    }
+
+
+# Worker processes for the CPU-bound prediction core. Threads were not enough:
+# pandas/statsmodels/xgboost code holds the GIL long enough that with 4
+# parallel predictions on a 2-CPU Cloud Run instance the event loop starved
+# and 10-11 s request deadlines fired after 35-42 s (production, 2026-12-07).
+_process_pool: Any = None
+
+
+def _prediction_workers() -> int:
+    import os
+
+    from app.core.test_state import is_test_mode
+
+    if is_test_mode():
+        return 0
+    try:
+        return max(0, int(os.getenv("PREDICTION_PROCESS_WORKERS", "2")))
+    except ValueError:
+        return 2
+
+
+def _get_process_pool() -> Any:
+    global _process_pool
+    workers = _prediction_workers()
+    if workers == 0:
+        return None
+    if _process_pool is None:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        _process_pool = ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+        )
+    return _process_pool
+
+
+async def _run_prediction_core(
+    symbol: str, df: pd.DataFrame, artifact_path: str | None, model_version: str | None
+) -> dict[str, Any]:
+    global _process_pool
+    pool = _get_process_pool()
+    if pool is None:
+        return await asyncio.to_thread(
+            _prediction_core_sync, symbol, df, artifact_path, model_version
+        )
+    from concurrent.futures.process import BrokenProcessPool
+
+    try:
+        return await asyncio.get_running_loop().run_in_executor(
+            pool, _prediction_core_sync, symbol, df, artifact_path, model_version
+        )
+    except BrokenProcessPool as exc:
+        # A worker died (e.g. OOM); start a fresh pool next time.
+        _process_pool = None
+        raise ValueError(f"Prediction worker crashed for {symbol}") from exc
+
+
 async def get_full_prediction(
     symbol: str, bypass_cache: bool = False, artifact_path: str = None, model_version: str = None
 ) -> dict[str, Any]:
@@ -1160,112 +1338,9 @@ async def get_full_prediction(
     if df is None or len(df) < 60:
         raise ValueError(f"Insufficient OHLCV data for {symbol} (need at least 60 rows)")
 
-    # -------------------------------------------------------------
-    # NEW POINT-IN-TIME FEATURE LIBRARY CALL (Part 3 V2-3)
-    # -------------------------------------------------------------
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path(__file__).parent.parent.parent))
-    from research.feature_engineering.api import build_features
-
-    try:
-        # CPU-bound: keep it off the event loop so request deadlines still fire.
-        df = await asyncio.to_thread(build_features, df, mode="serving")
-    except Exception as _fe_exc:
-        logger.error("Feature engineering failed for %s: %s", symbol, _fe_exc)
-        raise ValueError(f"Feature pipeline error for {symbol}: {_fe_exc}") from _fe_exc
-    # -------------------------------------------------------------
-
-    # Incremental update for OnlineAdaptiveLearner
-    try:
-        from research.models.online_learner import OnlineAdaptiveLearner
-
-        online_checkpoint = MODEL_DIR / f"online_learner_{symbol.upper()}.pkl"
-        learner = OnlineAdaptiveLearner.load(online_checkpoint)
-
-        # Prepare columns standardizing just like in scoring
-        df_clean_copy = df.copy()
-        rename_map = {}
-        RSI_col = (
-            "RSI_14"
-            if "RSI_14" in df_clean_copy.columns
-            else [c for c in df_clean_copy.columns if "RSI" in c][0]
-        )
-        MACDh_col = (
-            "MACDh_12_26_9"
-            if "MACDh_12_26_9" in df_clean_copy.columns
-            else [c for c in df_clean_copy.columns if "MACDh" in c][0]
-        )
-        BBP_col = (
-            "BBP_20_2.0_2.0"
-            if "BBP_20_2.0_2.0" in df_clean_copy.columns
-            else (
-                "BBP_20_2.0"
-                if "BBP_20_2.0" in df_clean_copy.columns
-                else [c for c in df_clean_copy.columns if "BBP" in c][0]
-            )
-        )
-        ATR_col = (
-            "ATRr_14"
-            if "ATRr_14" in df_clean_copy.columns
-            else [c for c in df_clean_copy.columns if "ATR" in c][0]
-        )
-        ADX_col = (
-            "ADX_14"
-            if "ADX_14" in df_clean_copy.columns
-            else [c for c in df_clean_copy.columns if "ADX" in c][0]
-        )
-
-        if RSI_col != "RSI_14":
-            rename_map[RSI_col] = "RSI_14"
-        if MACDh_col != "MACDh_12_26_9":
-            rename_map[MACDh_col] = "MACDh_12_26_9"
-        if BBP_col != "BBP_20_2.0":
-            rename_map[BBP_col] = "BBP_20_2.0"
-        if ATR_col != "ATRr_14":
-            rename_map[ATR_col] = "ATRr_14"
-        if ADX_col != "ADX_14":
-            rename_map[ADX_col] = "ADX_14"
-        if rename_map:
-            df_clean_copy = df_clean_copy.rename(columns=rename_map)
-
-        if len(df_clean_copy) >= 7:
-            row_6 = df_clean_copy.iloc[-6]
-            close_t = float(row_6["close"])
-            close_t5 = float(df_clean_copy["close"].iloc[-1])
-            y_val = 1 if close_t5 > close_t else 0
-
-            x_dict_6 = {
-                feat: float(row_6[feat])
-                for feat in learner.features
-                if feat in df_clean_copy.columns
-            }
-            if not any(np.isnan(v) for v in x_dict_6.values()):
-                learner.update(x_dict_6, y_val)
-                learner.save(online_checkpoint)
-                logger.info(f"Incrementally updated OnlineAdaptiveLearner for {symbol}.")
-    except Exception as e:
-        logger.warning(f"Failed to incrementally update OnlineAdaptiveLearner for {symbol}: {e}")
-
-    # Run the scoring methods
-    try:
-        from research.models.xgboost_model.classifier import FeatureMismatchError
-    except ImportError:
-
-        class FeatureMismatchError(Exception):  # type: ignore[misc]
-            missing_features: list = []
-
-    try:
-        ensemble = await build_ensemble_signal(symbol, df, artifact_path, model_version)
-    except FeatureMismatchError as e:
-        logger.error(f"Prediction mismatch for {symbol}: {e}")
-        raise ValueError(f"model unavailable: missing features {e.missing_features}")
-    except Exception as e:
-        logger.error(f"Ensemble computation failed for {symbol}: {e}")
-        raise ValueError(f"Prediction unavailable for {symbol}: {e}") from e
-
-    forecast = await asyncio.to_thread(forecast_prices, df, [1, 3, 5, 10, 21])
+    core = await _run_prediction_core(symbol, df, artifact_path, model_version)
+    ensemble = core["ensemble"]
+    forecast = core["forecast"]
 
     # Generate deterministic evidence-based reasoning on the critical signal path
     # (keeps external LLM latency and quota failures out of live signal serving)
@@ -1274,8 +1349,8 @@ async def get_full_prediction(
         from app.services.llm_reasoning_engine import LLMReasoningEngine
 
         technicals_dict = {
-            "RSI_14": float(df["RSI_14"].iloc[-1]) if "RSI_14" in df.columns else 50.0,
-            "MACD": float(df["MACD"].iloc[-1]) if "MACD" in df.columns else 0.0,
+            "RSI_14": core["rsi_14"],
+            "MACD": core["macd"],
             "Trend": ensemble.get("regime", {}).get("regime", "UNKNOWN"),
         }
         evidence_pack = {
@@ -1293,12 +1368,12 @@ async def get_full_prediction(
 
     result = {
         "symbol": symbol.upper(),
-        "current_price": float(df["close"].iloc[-1]),
+        "current_price": core["last_close"],
         "timestamp": datetime.now(UTC).isoformat(),
         "model_status": ensemble.get("model_status", "heuristic"),
         "ensemble": ensemble,
         "forecast": forecast,
-        "data_points_used": len(df),
+        "data_points_used": core["n_rows"],
         "is_computed": True,
         "message": reasoning_msg,
         "model_version": model_version or "latest",

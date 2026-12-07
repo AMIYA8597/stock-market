@@ -85,48 +85,70 @@ class StudentTHMM:
             ]
         )
 
-    def _forward(self, log_b: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
-        t_steps, k_states = log_b.shape
+    @staticmethod
+    def _scaled_emissions(log_b: np.ndarray) -> np.ndarray:
+        """exp(log_b) rescaled per time step (row max = 1) - computed once per
+        EM iteration and shared by forward, backward and xi."""
+        return np.exp(log_b - np.max(log_b, axis=1, keepdims=True))
+
+    def _forward(
+        self, log_b: np.ndarray, b: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray, float]:
+        if b is None:
+            b = self._scaled_emissions(log_b)
+        t_steps, k_states = b.shape
         alpha_hat = np.zeros((t_steps, k_states))
         c = np.zeros(t_steps)
+        a_mat = self.A_
 
-        b0 = np.exp(log_b[0] - np.max(log_b[0]))
-        alpha = self.pi_ * b0
-        c[0] = np.sum(alpha) + _EPS
+        alpha = self.pi_ * b[0]
+        c[0] = alpha.sum() + _EPS
         alpha_hat[0] = alpha / c[0]
 
         for t in range(1, t_steps):
-            bt = np.exp(log_b[t] - np.max(log_b[t]))
-            alpha = bt * (alpha_hat[t - 1] @ self.A_)
-            c[t] = np.sum(alpha) + _EPS
-            alpha_hat[t] = alpha / c[t]
+            alpha = b[t] * (alpha_hat[t - 1] @ a_mat)
+            ct = alpha.sum() + _EPS
+            c[t] = ct
+            alpha_hat[t] = alpha / ct
 
         log_likelihood = float(np.sum(np.log(c + _EPS)))
         return alpha_hat, c, log_likelihood
 
-    def _backward(self, log_b: np.ndarray, c: np.ndarray) -> np.ndarray:
-        t_steps, k_states = log_b.shape
+    def _backward(
+        self, log_b: np.ndarray, c: np.ndarray, b: np.ndarray | None = None
+    ) -> np.ndarray:
+        if b is None:
+            b = self._scaled_emissions(log_b)
+        t_steps, k_states = b.shape
         beta = np.zeros((t_steps, k_states))
         beta[-1] = 1.0
+        a_mat = self.A_
 
         for t in range(t_steps - 2, -1, -1):
-            bt1 = np.exp(log_b[t + 1] - np.max(log_b[t + 1]))
-            beta[t] = (self.A_ * bt1[None, :] @ beta[t + 1][:, None]).ravel() / (c[t + 1] + _EPS)
+            beta[t] = (a_mat @ (b[t + 1] * beta[t + 1])) / (c[t + 1] + _EPS)
 
         return beta
 
     def _gamma_xi(
-        self, alpha_hat: np.ndarray, beta: np.ndarray, log_b: np.ndarray
+        self,
+        alpha_hat: np.ndarray,
+        beta: np.ndarray,
+        log_b: np.ndarray,
+        b: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        t_steps, k_states = alpha_hat.shape
+        if b is None:
+            b = self._scaled_emissions(log_b)
         gamma = alpha_hat * beta
         gamma /= np.sum(gamma, axis=1, keepdims=True) + _EPS
 
-        xi = np.zeros((t_steps - 1, k_states, k_states))
-        for t in range(t_steps - 1):
-            bt1 = np.exp(log_b[t + 1] - np.max(log_b[t + 1]))
-            numer = alpha_hat[t][:, None] * self.A_ * bt1[None, :] * beta[t + 1][None, :]
-            xi[t] = numer / (np.sum(numer) + _EPS)
+        # Vectorised over t (was a per-step Python loop):
+        # xi[t] = alpha_hat[t][:, None] * A * b[t+1][None, :] * beta[t+1][None, :], normalised
+        numer = (
+            alpha_hat[:-1, :, None]
+            * self.A_[None, :, :]
+            * (b[1:] * beta[1:])[:, None, :]
+        )
+        xi = numer / (np.sum(numer, axis=(1, 2), keepdims=True) + _EPS)
 
         return gamma, xi
 
@@ -169,9 +191,10 @@ class StudentTHMM:
 
         for _ in range(self.max_iter):
             log_b = self._emission_logprob(r)
-            alpha_hat, c, ll = self._forward(log_b)
-            beta = self._backward(log_b, c)
-            gamma, xi = self._gamma_xi(alpha_hat, beta, log_b)
+            b = self._scaled_emissions(log_b)
+            alpha_hat, c, ll = self._forward(log_b, b)
+            beta = self._backward(log_b, c, b)
+            gamma, xi = self._gamma_xi(alpha_hat, beta, log_b, b)
 
             self.pi_ = gamma[0]
             self.A_ = np.sum(xi, axis=0) / (np.sum(gamma[:-1], axis=0)[:, None] + _EPS)
