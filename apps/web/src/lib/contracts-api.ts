@@ -587,8 +587,9 @@ export const contractsApi = {
           precision: benchmarkAccuracy,
           recall: benchmarkAccuracy,
           directional_accuracy: benchmarkAccuracy,
-          p50_rmse: items[0]?.p50_rmse ?? 0,
-          winkler_coverage_score: items[0]?.winkler_coverage_score ?? 0,
+          // Not measured for the ensemble itself: NaN renders as "--", never 0.000.
+          p50_rmse: items[0]?.p50_rmse ?? NaN,
+          winkler_coverage_score: items[0]?.winkler_coverage_score ?? NaN,
         });
       }
 
