@@ -1002,7 +1002,9 @@ async def forecast_multi_horizon(symbol: str, horizon_labels: list[str]) -> dict
             data_window = f"{len(bars)} bars @ {interval} (period={period})"
             current_price = float(closes[-1])
             max_steps = max(HORIZON_SPECS[h]["steps"] for h in labels)
-            pred_mean, pred_ci = _fit_and_forecast(closes, max_steps)
+            # SARIMAX fit is CPU-bound (seconds); on the event loop it stalled every
+            # other request (production 2026-12-07: /market/zones aborted at 15 s).
+            pred_mean, pred_ci = await _run_cpu(_fit_and_forecast, closes, max_steps)
 
             for h in labels:
                 step_idx = HORIZON_SPECS[h]["steps"] - 1
@@ -1198,6 +1200,22 @@ def _get_process_pool() -> Any:
             max_workers=workers, mp_context=multiprocessing.get_context("spawn")
         )
     return _process_pool
+
+
+async def _run_cpu(fn: Any, *args: Any) -> Any:
+    """Run a picklable CPU-bound function in the prediction worker pool
+    (or a thread when the pool is disabled)."""
+    global _process_pool
+    pool = _get_process_pool()
+    if pool is None:
+        return await asyncio.to_thread(fn, *args)
+    from concurrent.futures.process import BrokenProcessPool
+
+    try:
+        return await asyncio.get_running_loop().run_in_executor(pool, fn, *args)
+    except BrokenProcessPool as exc:
+        _process_pool = None
+        raise ValueError("CPU worker crashed") from exc
 
 
 async def _run_prediction_core(
