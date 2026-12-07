@@ -14,6 +14,8 @@ import type { Quote } from "@neuroquant/types";
 
 interface SignalPanelProps {
   signal: SignalResponse | null;
+  /** Symbol selected in the watchlist; set even when its signal failed to load. */
+  selectedSymbol?: string;
 }
 
 const badgeStyles: Record<string, string> = {
@@ -24,7 +26,7 @@ const badgeStyles: Record<string, string> = {
   STRONG_SELL: "bg-[rgba(255,59,92,0.18)] text-[#FF3B5C] border-[#FF3B5C]",
 };
 
-export default function SignalPanel({ signal }: SignalPanelProps): JSX.Element {
+export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps): JSX.Element {
   const [expandedModel, setExpandedModel] = useState<"technical" | "pattern" | "momentum" | "regime" | "xgboost">("technical");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [quantity, setQuantity] = useState<string>("10");
@@ -362,8 +364,10 @@ export default function SignalPanel({ signal }: SignalPanelProps): JSX.Element {
           </svg>
         </div>
         <h3 className="text-sm font-semibold text-[var(--nq-text-primary)] mb-1 uppercase tracking-wider font-mono" data-testid="signal-unavailable-title">
-          {!signal?.symbol
+          {!signal?.symbol && !selectedSymbol
             ? "No symbol selected"
+            : !signal?.symbol
+              ? "Signal unavailable"
             : signal.fallback_reason === "computing"
               ? "Signal computing"
               : signal.fallback_reason === "no_data"
@@ -371,8 +375,10 @@ export default function SignalPanel({ signal }: SignalPanelProps): JSX.Element {
                 : "Signal unavailable"}
         </h3>
         <p className="text-[11px] text-[var(--nq-text-secondary)] text-center max-w-[250px] leading-relaxed mb-4">
-          {!signal?.symbol
+          {!signal?.symbol && !selectedSymbol
             ? "Select a symbol from the watchlist to view its model signal."
+            : !signal?.symbol
+              ? `No signal could be loaded for ${selectedSymbol} right now. It will retry on the next refresh.`
             : signal.fallback_reason === "computing"
               ? `The model for ${signal.symbol} is still running on fresh price history. This panel refreshes automatically.`
               : signal.fallback_reason === "no_data"

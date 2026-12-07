@@ -57,3 +57,31 @@ test('terminal labels fallback signals and clears the loading overlay', async ({
   await expect(page.getByText('COMPUTING')).toBeVisible();
   await expect(page.getByTestId('signal-unavailable-title')).toHaveText('Signal unavailable');
 });
+
+// A selected symbol whose signal request fails must not claim "No symbol selected".
+test('terminal signal panel names the selected symbol when its signal fails', async ({ page, context }) => {
+  await mockSupabaseUser(page, { email: 'terminal2@example.com' });
+  await page.route(/\/api\/v1\//, (route) => {
+    const url = route.request().url();
+    if (/\/users\/profile/.test(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'u2', email: 'terminal2@example.com', full_name: 'Terminal User', role: 'user' }),
+      });
+    }
+    if (/\/watchlist/.test(url)) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ symbols: ['RELIANCE'] }) });
+    }
+    if (/\/signals\/bulk/.test(url)) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    }
+    return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+  });
+  await injectSession(context, { access_token: fakeAccessToken('terminal2@example.com') });
+
+  await page.goto('/en/terminal');
+
+  await expect(page.getByTestId('signal-unavailable-title')).toHaveText('Signal unavailable', { timeout: 30_000 });
+  await expect(page.getByText('No signal could be loaded for RELIANCE')).toBeVisible();
+});
