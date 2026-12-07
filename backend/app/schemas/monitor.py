@@ -26,7 +26,8 @@ class ModelAccuracyResponse(BaseModel):
     """GET /monitor/model-accuracy response."""
 
     models: list[ModelAccuracyMetrics]
-    benchmark_ensemble_accuracy: Decimal = Field(..., ge=0, le=1)
+    # None = no completed ensemble backtest yet (not measured), never a fake 0.0
+    benchmark_ensemble_accuracy: Decimal | None = Field(None, ge=0, le=1)
     generated_at: datetime
 
 

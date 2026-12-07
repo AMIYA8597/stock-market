@@ -214,7 +214,7 @@ async def get_model_accuracy(db: AsyncSession = Depends(get_db)) -> ModelAccurac
 
     return ModelAccuracyResponse(
         models=rows,
-        benchmark_ensemble_accuracy=ensemble_acc if ensemble_acc is not None else Decimal("0.0"),
+        benchmark_ensemble_accuracy=ensemble_acc,  # None when not measured
         generated_at=now,
     )
 
