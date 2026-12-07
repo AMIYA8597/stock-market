@@ -126,3 +126,38 @@ async def test_prewarm_daily_history_parses_batched_download():
     assert frame["time"].dt.tz is None
     assert MarketDataService.prewarmed_daily_history("BBB") is None
     MarketDataService._daily_history_frames.clear()
+
+
+@pytest.mark.asyncio
+async def test_none_valued_model_fields_do_not_break_signal():
+    # Production 2026-12-07: a finished prediction had gnn.spillover_risk=None,
+    # float(None) raised, and the whole /signals/bulk returned 500.
+    async def with_nones(symbol, **_kwargs):
+        out = _computed(symbol)
+        out["ensemble"]["gnn"] = {"spillover_risk": None, "embedding_norm": None}
+        out["ensemble"]["kelly"] = None
+        return out
+
+    service = IntelligenceService()
+    with patch("app.services.intelligence_service.get_full_prediction", with_nones):
+        res = await service.get_signal("NONEFIELDS", timeout=1.0)
+    assert res.is_fallback is False
+    assert res.models["gnn"].spillover_risk == 0.0
+    assert res.ensemble.kelly_fraction == 0.0
+
+
+@pytest.mark.asyncio
+async def test_one_malformed_prediction_does_not_fail_bulk():
+    async def mixed(symbol, **_kwargs):
+        out = _computed(symbol)
+        if symbol == "BADSYM":
+            out["ensemble"]["model_weights"] = {"tft": None}  # unusable weights
+        return out
+
+    service = IntelligenceService()
+    with patch("app.services.intelligence_service.get_full_prediction", mixed):
+        res = await service.get_bulk_signals(["GOODSYM", "BADSYM"])
+    by_symbol = {r.symbol: r for r in res}
+    assert by_symbol["GOODSYM"].is_fallback is False
+    assert by_symbol["BADSYM"].is_fallback is True
+    assert by_symbol["BADSYM"].fallback_reason == "unavailable"
