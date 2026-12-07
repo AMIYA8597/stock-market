@@ -43,7 +43,8 @@ def test_supabase_and_sendgrid_key_fallbacks(monkeypatch):
         settings.SUPABASE_JWKS_URL
         == "https://avizvhsyqyrtyszgfjiv.supabase.co/auth/v1/.well-known/jwks.json"
     )
-    assert settings.SENDGRID_FROM_EMAIL == "neuroquant990@gmail.com"
+    # An unverifiable ".local" sender is cleared, never replaced by an address we don't own.
+    assert settings.SENDGRID_FROM_EMAIL == ""
 
 
 def test_production_rejects_localhost_redis(monkeypatch):
