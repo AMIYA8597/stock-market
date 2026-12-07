@@ -6,7 +6,6 @@ Provides forecast trajectories, support/resistance levels, and signals.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,7 +20,11 @@ from app.models.model_metric import ModelMetric
 from app.schemas.errors import ErrorResponse
 from app.schemas.prediction import ForecastRequest
 from app.services.market_data_service import MarketDataService
-from app.services.prediction_engine import forecast_multi_horizon, get_full_prediction
+from app.services.prediction_engine import (
+    await_prediction,
+    forecast_multi_horizon,
+    get_full_prediction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,14 +83,14 @@ async def get_prediction(
 
     # Run prediction with a timeout — return fallback if it takes too long
     try:
-        return await asyncio.wait_for(
-            get_full_prediction(
-                symbol,
-                bypass_cache=False,
-                artifact_path=artifact_path,
-                model_version=model_version,
-            ),
-            timeout=_PREDICTION_TIMEOUT_SECONDS,
+        # Shared, shielded task: a timeout here doesn't cancel the computation,
+        # so it still fills the cache for the next request.
+        return await await_prediction(
+            norm_symbol,
+            _PREDICTION_TIMEOUT_SECONDS,
+            artifact_path=artifact_path,
+            model_version=model_version,
+            compute=get_full_prediction,
         )
     except TimeoutError:
         logger.warning(

@@ -37,6 +37,9 @@ interface TerminalDataState {
   removeWatchlistSymbol: (symbol: string, listId?: number) => Promise<void>;
 }
 
+const COMPUTING_RETRY_MS = 12_000;
+const COMPUTING_RETRY_LIMIT = 5;
+
 export const useTerminalData = (): TerminalDataState => {
   const [symbols, setSymbols] = useState<string[]>([]);
   const [wlLists, setWlLists] = useState<string[][]>([[], [], [], []]);
@@ -49,6 +52,9 @@ export const useTerminalData = (): TerminalDataState => {
   const initializedRef = useRef<boolean>(false);
   const symbolsRef = useRef<string[]>([]);
   const refreshAllRef = useRef<(background?: boolean, sourceSymbols?: string[]) => Promise<void>>();
+  // Signals the backend labels "computing" are still being calculated
+  // server-side (and cached when done); re-poll a few times to pick them up.
+  const computingRetryRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; attempts: number }>({ timer: null, attempts: 0 });
   const { signals: liveSignals, status: signalStreamStatus } = useSignalFeed(symbols);
 
   const loadSymbols = useCallback(async (): Promise<string[]> => {
@@ -120,6 +126,21 @@ export const useTerminalData = (): TerminalDataState => {
         setWatchlistSignals(bulk);
         setSelectedSignal(single);
 
+        const stillComputing =
+          bulk.some((item) => item.fallback_reason === "computing") || single?.fallback_reason === "computing";
+        const retry = computingRetryRef.current;
+        if (retry.timer) clearTimeout(retry.timer);
+        retry.timer = null;
+        if (stillComputing && retry.attempts < COMPUTING_RETRY_LIMIT) {
+          retry.attempts += 1;
+          retry.timer = setTimeout(() => {
+            retry.timer = null;
+            void refreshAllRef.current?.(true);
+          }, COMPUTING_RETRY_MS);
+        } else if (!stillComputing) {
+          retry.attempts = 0;
+        }
+
         if (bulk.length === 0 && bulkResult.status === "rejected") {
           setError("Signal feed unavailable — showing watchlist symbols without live data.");
         }
@@ -176,8 +197,11 @@ export const useTerminalData = (): TerminalDataState => {
       await refreshAllRef.current?.(false, loaded);
     })();
 
+    const retry = computingRetryRef.current;
     return () => {
       mounted = false;
+      if (retry.timer) clearTimeout(retry.timer);
+      retry.timer = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadSymbols]);

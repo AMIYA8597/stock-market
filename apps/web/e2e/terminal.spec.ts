@@ -1,7 +1,59 @@
 import { test, expect } from '@playwright/test';
+import { injectSession, mockSupabaseUser, fakeAccessToken } from './helpers/session';
 
 test('terminal UI should render correctly', async ({ page }) => {
   await page.goto('/terminal');
   // Mock test asserting DOM structure for Terminal UI
   await expect(page.locator('body')).toBeVisible();
+});
+
+// Production 2026-12-07: /signals/bulk took 21-25 s and every signal came back
+// as an unlabelled NEUTRAL 0%. The backend now returns labelled fallbacks
+// (is_fallback + fallback_reason); the terminal must clear its loading overlay
+// and say "computing" / "unavailable" instead of showing a fake signal.
+test('terminal labels fallback signals and clears the loading overlay', async ({ page, context }) => {
+  const fallback = (symbol: string, reason: string) => ({
+    symbol,
+    timestamp: new Date().toISOString(),
+    is_fallback: true,
+    fallback_reason: reason,
+    ensemble: { signal: 'NEUTRAL', direction: 'NEUTRAL', confidence: 0.5, kelly_fraction: 0 },
+    models: {},
+    model_weights: {},
+    regime: { state: 'SIDEWAYS', probs: {}, transition_probs: {} },
+  });
+
+  await mockSupabaseUser(page, { email: 'terminal@example.com' });
+  await page.route(/\/api\/v1\//, (route) => {
+    const url = route.request().url();
+    if (/\/users\/profile/.test(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'u1', email: 'terminal@example.com', full_name: 'Terminal User', role: 'user' }),
+      });
+    }
+    if (/\/watchlist/.test(url)) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ symbols: ['RELIANCE', 'TCS'] }) });
+    }
+    if (/\/signals\/bulk/.test(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([fallback('RELIANCE', 'unavailable'), fallback('TCS', 'computing')]),
+      });
+    }
+    if (/\/(predictions|signals)\/RELIANCE/.test(url)) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fallback('RELIANCE', 'unavailable')) });
+    }
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  await injectSession(context, { access_token: fakeAccessToken('terminal@example.com') });
+
+  await page.goto('/en/terminal');
+
+  await expect(page.getByTestId('watchlist-signal-unavailable').first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Loading terminal feed...')).toHaveCount(0);
+  await expect(page.getByText('COMPUTING')).toBeVisible();
+  await expect(page.getByTestId('signal-unavailable-title')).toHaveText('Signal unavailable');
 });

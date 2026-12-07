@@ -122,6 +122,10 @@ export interface SignalResponse {
   model_status?: "trained" | "heuristic" | "fallback";
   model_version?: string;
   forecast?: ForecastPoint[];
+  /** True when the backend returned a labelled placeholder, not a model output. */
+  is_fallback?: boolean;
+  /** "computing" (retry shortly), "no_data", "unavailable" */
+  fallback_reason?: string;
 }
 
 export interface ForecastPoint {

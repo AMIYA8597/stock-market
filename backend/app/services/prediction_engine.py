@@ -26,10 +26,99 @@ logger = logging.getLogger(__name__)
 MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
 
 # ---------------------------------------------------------------------------
+# Shared in-flight prediction tasks
+# ---------------------------------------------------------------------------
+# A cold prediction (2y OHLCV + features + ensemble + forecast) can take longer
+# than a request deadline. Previously the deadline cancelled the computation,
+# so the cache was never filled and every request started over (production:
+# every /signals/bulk symbol timed out). Now each symbol has one shared task;
+# callers wait on it through asyncio.shield, so a timed-out request returns a
+# labelled fallback while the computation finishes and fills the cache.
+
+_PREDICTION_CONCURRENCY = 4
+_inflight_predictions: dict[str, asyncio.Task[dict[str, Any]]] = {}
+_prediction_sems: dict[int, asyncio.Semaphore] = {}
+
+
+def _prediction_semaphore() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    sem = _prediction_sems.get(loop_id)
+    if sem is None:
+        sem = asyncio.Semaphore(_PREDICTION_CONCURRENCY)
+        _prediction_sems.clear()
+        _prediction_sems[loop_id] = sem
+    return sem
+
+
+def prediction_task(
+    symbol: str,
+    artifact_path: str | None = None,
+    model_version: str | None = None,
+    compute: Any = None,
+) -> asyncio.Task[dict[str, Any]]:
+    """Return the shared task computing get_full_prediction(symbol).
+
+    *compute* overrides the prediction function (callers pass their own
+    module-level reference so it stays patchable in tests).
+    """
+    fn = compute or get_full_prediction
+    from app.services.market_data_service import MarketDataService
+
+    key = MarketDataService._normalize_symbol(symbol)
+    task = _inflight_predictions.get(key)
+    if task is not None and not task.done():
+        return task
+
+    async def _run() -> dict[str, Any]:
+        # Memory-cache hits must not queue behind cold computations for a
+        # semaphore slot; get_full_prediction checks Redis/memory again.
+        if has_cached_prediction(key):
+            return _in_memory_prediction_cache[f"prediction_raw:{key.upper()}"][0]
+        async with _prediction_semaphore():
+            return await fn(key, artifact_path=artifact_path, model_version=model_version)
+
+    task = asyncio.create_task(_run(), name=f"prediction:{key}")
+
+    def _done(t: asyncio.Task[dict[str, Any]], k: str = key) -> None:
+        if _inflight_predictions.get(k) is t:
+            _inflight_predictions.pop(k, None)
+        if not t.cancelled() and t.exception() is not None:
+            logger.info("Prediction for %s failed: %s", k, t.exception())
+
+    task.add_done_callback(_done)
+    _inflight_predictions[key] = task
+    return task
+
+
+async def await_prediction(
+    symbol: str,
+    timeout: float,
+    artifact_path: str | None = None,
+    model_version: str | None = None,
+    compute: Any = None,
+) -> dict[str, Any]:
+    """Wait up to *timeout* s for the shared prediction; raises TimeoutError.
+
+    The underlying computation is NOT cancelled on timeout.
+    """
+    task = prediction_task(symbol, artifact_path, model_version, compute)
+    return await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
 # Redis & In-Memory Cache Helpers
 # ---------------------------------------------------------------------------
 
 _in_memory_prediction_cache: dict[str, tuple[dict[str, Any], float]] = {}
+
+
+class _SkipDB(Exception):
+    """Internal: prewarmed data is already available, skip the DB lookup."""
+
+
+def has_cached_prediction(symbol: str) -> bool:
+    entry = _in_memory_prediction_cache.get(f"prediction_raw:{symbol.upper()}")
+    return entry is not None and datetime.now(UTC).timestamp() - entry[1] < 1800
 
 
 async def _cache_fetch(symbol: str) -> dict[str, Any] | None:
@@ -974,10 +1063,13 @@ async def get_full_prediction(
     end_date = datetime.now(UTC)
     start_date = end_date - timedelta(days=2 * 365)  # 2 years
 
-    df = None
+    # Batched yfinance prewarm (see MarketDataService.prewarm_daily_history)
+    df = MarketDataService.prewarmed_daily_history(symbol)
 
-    # Try DB first
+    # Then the DB
     try:
+        if df is not None:
+            raise _SkipDB
         from sqlalchemy import select
 
         from app.database.connection import async_session_factory
@@ -1027,6 +1119,8 @@ async def get_full_prediction(
                             for b in bars
                         ]
                     )
+    except _SkipDB:
+        pass
     except Exception as e:
         logger.warning(f"DB fetch for prediction data failed for {symbol}: {e}")
 
@@ -1076,7 +1170,8 @@ async def get_full_prediction(
     from research.feature_engineering.api import build_features
 
     try:
-        df = build_features(df, mode="serving")
+        # CPU-bound: keep it off the event loop so request deadlines still fire.
+        df = await asyncio.to_thread(build_features, df, mode="serving")
     except Exception as _fe_exc:
         logger.error("Feature engineering failed for %s: %s", symbol, _fe_exc)
         raise ValueError(f"Feature pipeline error for {symbol}: {_fe_exc}") from _fe_exc
@@ -1170,7 +1265,7 @@ async def get_full_prediction(
         logger.error(f"Ensemble computation failed for {symbol}: {e}")
         raise ValueError(f"Prediction unavailable for {symbol}: {e}") from e
 
-    forecast = forecast_prices(df, horizons=[1, 3, 5, 10, 21])
+    forecast = await asyncio.to_thread(forecast_prices, df, [1, 3, 5, 10, 21])
 
     # Generate deterministic evidence-based reasoning on the critical signal path
     # (keeps external LLM latency and quota failures out of live signal serving)
