@@ -48,7 +48,7 @@ export default function RootPage(): JSX.Element {
         }
         watchlist={<Watchlist signals={watchlistSignals} wlLists={wlLists} selectedSymbol={selectedSymbol} onSelectSymbol={setSelectedSymbol} onAddSymbol={addWatchlistSymbol} onRemoveSymbol={removeWatchlistSymbol} />}
         chartSection={<ChartSection signal={selectedSignal} onSelectSymbol={setSelectedSymbol} defaultSymbol={selectedSymbol} />}
-        signalPanel={<SignalPanel signal={selectedSignal} />}
+        signalPanel={<SignalPanel signal={selectedSignal} selectedSymbol={selectedSymbol} />}
         paperTradePanel={<PaperTradePanel selectedSymbol={selectedSymbol} />}
         alertsPanel={<AlertsManager />}
         overlay={
