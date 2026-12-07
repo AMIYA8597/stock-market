@@ -480,12 +480,24 @@ export default function Watchlist({ signals, wlLists = [], selectedSymbol, onSel
           
           <div className="flex shrink-0 items-center gap-2 text-right transition-all group-hover:opacity-0">
             <div className="flex flex-col items-end min-w-[38px]">
-              <span className={`block text-[8px] font-bold uppercase tracking-wider ${directionColor(item.ensemble.direction)}`}>
-                {item.ensemble.direction.replace("_", " ")}
-              </span>
-              <span className="mt-0.5 block text-[8px] font-mono text-[var(--nq-text-secondary)]">
-                {Math.round(item.ensemble.confidence * 100)}%
-              </span>
+              {item.is_fallback ? (
+                <span
+                  className="block text-[8px] font-bold uppercase tracking-wider text-[var(--nq-text-secondary)]"
+                  title={item.fallback_reason === "computing" ? "Model still computing - refreshes automatically" : "No model signal available for this symbol"}
+                  data-testid="watchlist-signal-unavailable"
+                >
+                  {item.fallback_reason === "computing" ? "COMPUTING" : "N/A"}
+                </span>
+              ) : (
+                <>
+                  <span className={`block text-[8px] font-bold uppercase tracking-wider ${directionColor(item.ensemble.direction)}`}>
+                    {item.ensemble.direction.replace("_", " ")}
+                  </span>
+                  <span className="mt-0.5 block text-[8px] font-mono text-[var(--nq-text-secondary)]">
+                    {Math.round(item.ensemble.confidence * 100)}%
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="flex flex-col items-end min-w-[44px]">

@@ -512,6 +512,94 @@ class MarketDataService:
                 logger.debug(f"yfinance batch prewarm parse failed for {yf_sym}: {exc}")
         return cached_count
 
+    # Daily OHLCV for the prediction pipeline, filled by one batched download.
+    # sym -> (monotonic time, DataFrame[time, open, high, low, close, volume])
+    _daily_history_frames: dict = {}
+    _DAILY_HISTORY_TTL = 900.0
+
+    @classmethod
+    def prewarmed_daily_history(cls, symbol: str):
+        """Return a fresh prewarmed daily OHLCV DataFrame for *symbol*, or None."""
+        entry = cls._daily_history_frames.get(cls._normalize_symbol(symbol))
+        if entry is None or (time.monotonic() - entry[0]) > cls._DAILY_HISTORY_TTL:
+            return None
+        return entry[1].copy()
+
+    @classmethod
+    async def prewarm_daily_history(cls, symbols: list[str], period: str = "2y") -> int:
+        """Fetch daily OHLCV for many symbols in ONE yfinance request.
+
+        The signals pipeline needs ~2y of daily bars per symbol; fetching them
+        one by one (DB -> Upstox -> Stooq -> throttled yfinance) is what made a
+        50-symbol /signals/bulk take 21-25 s in production. Symbols the batch
+        can't fill fall through to the normal per-symbol path. Returns how
+        many symbols were cached.
+        """
+        import pandas as pd
+
+        from app.core.test_state import is_test_mode
+
+        if is_test_mode():
+            return 0
+
+        now_mono = time.monotonic()
+        wanted: dict[str, str] = {}
+        for s in symbols:
+            sym = cls._normalize_symbol(s)
+            entry = cls._daily_history_frames.get(sym)
+            if entry is not None and (now_mono - entry[0]) <= cls._DAILY_HISTORY_TTL:
+                continue
+            wanted[sym if sym.startswith("^") or "." in sym else f"{sym}.NS"] = sym
+        if not wanted:
+            return 0
+
+        def _download():
+            return yf.download(
+                tickers=list(wanted),
+                period=period,
+                interval="1d",
+                group_by="ticker",
+                auto_adjust=False,
+                threads=True,
+                progress=False,
+            )
+
+        try:
+            data = await asyncio.wait_for(asyncio.to_thread(_download), timeout=20.0)
+        except Exception as exc:
+            logger.debug(f"yfinance daily history prewarm failed: {exc}")
+            return 0
+        if data is None or getattr(data, "empty", True):
+            return 0
+
+        level0 = set(data.columns.get_level_values(0))
+        cached_count = 0
+        for yf_sym, sym in wanted.items():
+            try:
+                if yf_sym not in level0:
+                    continue
+                frame = data[yf_sym].dropna(subset=["Close"])
+                if len(frame) < 60:
+                    continue
+                idx = pd.to_datetime(frame.index)
+                if getattr(idx, "tz", None) is not None:
+                    idx = idx.tz_localize(None)
+                out = pd.DataFrame(
+                    {
+                        "time": idx,
+                        "open": frame["Open"].astype(float).to_numpy(),
+                        "high": frame["High"].astype(float).to_numpy(),
+                        "low": frame["Low"].astype(float).to_numpy(),
+                        "close": frame["Close"].astype(float).to_numpy(),
+                        "volume": frame["Volume"].fillna(0).astype(float).to_numpy(),
+                    }
+                ).reset_index(drop=True)
+                cls._daily_history_frames[sym] = (now_mono, out)
+                cached_count += 1
+            except Exception as exc:
+                logger.debug(f"daily history prewarm parse failed for {yf_sym}: {exc}")
+        return cached_count
+
     @classmethod
     async def _upstox_quote(cls, symbol: str) -> dict | None:
         """Try Upstox Analytics Token for a live quote. Returns None if unavailable."""

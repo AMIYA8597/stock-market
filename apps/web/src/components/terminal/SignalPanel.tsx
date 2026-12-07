@@ -361,19 +361,24 @@ export default function SignalPanel({ signal }: SignalPanelProps): JSX.Element {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
           </svg>
         </div>
-        <h3 className="text-sm font-semibold text-[var(--nq-text-primary)] mb-1 uppercase tracking-wider font-mono">Prediction Model Not Yet Trained</h3>
+        <h3 className="text-sm font-semibold text-[var(--nq-text-primary)] mb-1 uppercase tracking-wider font-mono" data-testid="signal-unavailable-title">
+          {!signal?.symbol
+            ? "No symbol selected"
+            : signal.fallback_reason === "computing"
+              ? "Signal computing"
+              : signal.fallback_reason === "no_data"
+                ? "Not enough market data"
+                : "Signal unavailable"}
+        </h3>
         <p className="text-[11px] text-[var(--nq-text-secondary)] text-center max-w-[250px] leading-relaxed mb-4">
-          {signal?.symbol ? `The AI ensemble model for ${signal.symbol} is currently collecting data or awaiting next batch training.` : "Select a symbol from the watchlist to view its AI trade signals."}
+          {!signal?.symbol
+            ? "Select a symbol from the watchlist to view its model signal."
+            : signal.fallback_reason === "computing"
+              ? `The model for ${signal.symbol} is still running on fresh price history. This panel refreshes automatically.`
+              : signal.fallback_reason === "no_data"
+                ? `There is not enough daily price history for ${signal.symbol} to compute a signal.`
+                : `The prediction service could not produce a signal for ${signal.symbol} right now, so no signal is shown.`}
         </p>
-        {signal?.symbol && (
-          <button
-            type="button"
-            className="rounded border border-[var(--nq-accent)] bg-[rgba(0,212,245,0.08)] px-4 py-2 text-xs font-semibold text-[var(--nq-accent-cyan)] transition-colors hover:bg-[rgba(0,212,245,0.15)] shadow-sm uppercase tracking-wider font-mono"
-            onClick={() => alert(`Requested training for ${signal.symbol}. This will take 2-4 hours to complete the walk-forward validation.`)}
-          >
-            Request Model Training
-          </button>
-        )}
       </aside>
     );
   }

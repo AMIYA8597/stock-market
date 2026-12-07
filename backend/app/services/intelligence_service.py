@@ -47,7 +47,12 @@ from app.schemas.intelligence import (
     XGBoostSignal,
 )
 from app.services.market_data_service import MarketDataService
-from app.services.prediction_engine import get_full_prediction
+from app.services.prediction_engine import (
+    await_prediction,
+    get_full_prediction,
+    has_cached_prediction,
+    prediction_task,
+)
 
 REGIME_STATES = ["BULL", "BEAR", "SIDEWAYS", "CRISIS"]
 MODELS = ["tft", "hmm_garch", "gnn", "lstm_attn", "xgboost", "ensemble"]
@@ -72,51 +77,52 @@ class IntelligenceService:
             return {k: 1.0 / len(raw) for k in raw}
         return {k: round(v / total, 4) for k, v in raw.items()}
 
-    async def get_signal(self, symbol: str) -> SignalResponse:
+    def _fallback_signal(self, symbol: str, reason: str) -> SignalResponse:
+        """Labelled placeholder: NOT a model-driven prediction (is_fallback=True)."""
+        return SignalResponse(
+            is_fallback=True,
+            fallback_reason=reason,
+            symbol=symbol.upper(),
+            timestamp=datetime.now(UTC),
+            ensemble=EnsembleSignal(
+                signal="NEUTRAL",
+                confidence=0.5,
+                direction="NEUTRAL",
+                kelly_fraction=0.0,
+            ),
+            models={},
+            model_weights={},
+            regime=RegimeDetails(
+                state="SIDEWAYS",
+                probs={"BULL": 0.33, "BEAR": 0.33, "SIDEWAYS": 0.34, "CRISIS": 0.0},
+                transition_probs={"BULL": 0.25, "BEAR": 0.25, "SIDEWAYS": 0.25, "CRISIS": 0.25},
+            ),
+        )
+
+    async def get_signal(self, symbol: str, timeout: float | None = None) -> SignalResponse:
+        """Signal for *symbol*. With *timeout*, returns a fallback labelled
+        "computing" when the model isn't done yet; the computation keeps
+        running in the background and fills the cache for the next call."""
         try:
-            result = await get_full_prediction(symbol)
+            if timeout is None:
+                result = await asyncio.shield(prediction_task(symbol, compute=get_full_prediction))
+            else:
+                result = await await_prediction(symbol, timeout, compute=get_full_prediction)
+        except TimeoutError:
+            return self._fallback_signal(symbol, "computing")
         except Exception as e:
             result = {"is_computed": False, "message": str(e), "symbol": symbol}
 
         if not result.get("is_computed", True):
-            import logging as _logging
-
-            _logging.getLogger(__name__).warning(
-                "No trained models found for %s — returning equal-weight placeholder "
-                "signal (is_fallback=True), NOT a model-driven prediction. Reason: %s",
+            message = str(result.get("message", "unknown"))
+            logger.warning(
+                "No prediction for %s - returning labelled fallback (is_fallback=True). "
+                "Reason: %s",
                 symbol,
-                result.get("message", "unknown"),
+                message,
             )
-            return SignalResponse(
-                is_fallback=True,
-                symbol=symbol.upper(),
-                timestamp=datetime.now(UTC),
-                ensemble=EnsembleSignal(
-                    signal="NEUTRAL",
-                    confidence=0.5,
-                    direction="NEUTRAL",
-                    kelly_fraction=0.0,
-                ),
-                models={
-                    "tft": {"status": "UNAVAILABLE", "reason": "No model loaded"},
-                    "hmm_garch": {"status": "UNAVAILABLE", "reason": "No model loaded"},
-                    "gnn": {"status": "UNAVAILABLE", "reason": "No model loaded"},
-                    "lstm_attn": {"status": "UNAVAILABLE", "reason": "No model loaded"},
-                    "xgboost": {"status": "UNAVAILABLE", "reason": "No model loaded"},
-                },
-                model_weights={
-                    "tft": 0.20,
-                    "hmm_garch": 0.20,
-                    "gnn": 0.20,
-                    "lstm_attn": 0.20,
-                    "xgboost": 0.20,
-                },
-                regime=RegimeDetails(
-                    state="SIDEWAYS",
-                    probs={"BULL": 0.33, "BEAR": 0.33, "SIDEWAYS": 0.34, "CRISIS": 0.0},
-                    transition_probs={"BULL": 0.25, "BEAR": 0.25, "SIDEWAYS": 0.25, "CRISIS": 0.25},
-                ),
-            )
+            reason = "no_data" if "Insufficient OHLCV" in message else "unavailable"
+            return self._fallback_signal(symbol, reason)
 
         ens = result.get("ensemble", {})
         ens.get("technical", {})
@@ -235,49 +241,32 @@ class IntelligenceService:
             ),
         )
 
+    # Whole-request budget for /signals/bulk; the frontend aborts at 25 s and
+    # the shared API client at 15 s, so stay well under both.
+    BULK_DEADLINE_SECONDS = 11.0
+    BULK_PREWARM_SECONDS = 6.0
+
     async def get_bulk_signals(self, symbols: list[str]) -> list[SignalResponse]:
-        # Limit concurrency to avoid overwhelming Cloud Run with heavy ML
-        # predictions running in parallel. Each get_signal() can run
-        # get_full_prediction() which fetches 2 years of OHLCV data and runs
-        # multiple ML models — doing 50 of those simultaneously exhausts
-        # memory and CPU, causing 502/503 errors.
-        sem = asyncio.Semaphore(12)
-        _PER_SYMBOL_TIMEOUT = 4  # seconds per symbol before fallback
+        loop = asyncio.get_running_loop()
+        started = loop.time()
 
-        async def _throttled(symbol: str) -> SignalResponse:
-            async with sem:
-                try:
-                    return await asyncio.wait_for(
-                        self.get_signal(symbol),
-                        timeout=_PER_SYMBOL_TIMEOUT,
-                    )
-                except (TimeoutError, Exception) as exc:
-                    logger.warning("Bulk signal for %s failed/timed out: %s", symbol, exc)
-                    return SignalResponse(
-                        is_fallback=True,
-                        symbol=symbol.upper(),
-                        timestamp=datetime.now(UTC),
-                        ensemble=EnsembleSignal(
-                            signal="NEUTRAL",
-                            confidence=0.5,
-                            direction="NEUTRAL",
-                            kelly_fraction=0.0,
-                        ),
-                        models={},
-                        model_weights={},
-                        regime=RegimeDetails(
-                            state="SIDEWAYS",
-                            probs={"BULL": 0.33, "BEAR": 0.33, "SIDEWAYS": 0.34, "CRISIS": 0.0},
-                            transition_probs={
-                                "BULL": 0.25,
-                                "BEAR": 0.25,
-                                "SIDEWAYS": 0.25,
-                                "CRISIS": 0.25,
-                            },
-                        ),
-                    )
+        # One batched download for every symbol without a cached prediction,
+        # instead of 50 sequential per-symbol history fetches.
+        cold = [s for s in symbols if not has_cached_prediction(MarketDataService._normalize_symbol(s))]
+        if cold:
+            try:
+                await asyncio.wait_for(
+                    MarketDataService.prewarm_daily_history(cold),
+                    timeout=self.BULK_PREWARM_SECONDS,
+                )
+            except Exception as exc:
+                logger.info("Daily history prewarm skipped: %s", exc)
 
-        return list(await asyncio.gather(*(_throttled(s) for s in symbols)))
+        remaining = max(1.0, self.BULK_DEADLINE_SECONDS - (loop.time() - started))
+        # Computations are shared, bounded (prediction_engine) and not
+        # cancelled at the deadline, so unfinished symbols come back as
+        # "computing" now and as real signals on the next refresh.
+        return list(await asyncio.gather(*(self.get_signal(s, timeout=remaining) for s in symbols)))
 
     async def get_signal_history(
         self, symbol: str, model: str, days: int

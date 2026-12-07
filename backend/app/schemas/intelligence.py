@@ -80,6 +80,9 @@ class SignalResponse(BaseModel):
     # static placeholder, not a real prediction. Callers/UI must check this
     # before presenting the response as a genuine signal.
     is_fallback: bool = False
+    # Why the response is a fallback: "computing" (model still running, retry
+    # shortly), "no_data", "unavailable". None for real signals.
+    fallback_reason: str | None = None
 
 
 class SignalHistoryPoint(BaseModel):

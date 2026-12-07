@@ -183,7 +183,11 @@ function normalizeSignalResponse(raw: UnknownRecord): SignalResponse {
     max_loss_pct: asNumber(raw.max_loss_pct ?? ensembleRaw.max_loss_pct),
     is_computed: Boolean(raw.is_computed),
     message: String(raw.message ?? ""),
-    model_status: (raw.model_status as "trained" | "heuristic" | "fallback" | undefined) ?? ensembleRaw.model_status as "trained" | "heuristic" | "fallback",
+    model_status: raw.is_fallback
+      ? "fallback"
+      : (raw.model_status as "trained" | "heuristic" | "fallback" | undefined) ?? ensembleRaw.model_status as "trained" | "heuristic" | "fallback",
+    is_fallback: Boolean(raw.is_fallback),
+    fallback_reason: raw.fallback_reason ? String(raw.fallback_reason) : undefined,
     model_version: raw.model_version ? String(raw.model_version) : undefined,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     forecast: Array.isArray(raw.forecast) ? raw.forecast as any[] : undefined,
@@ -272,7 +276,8 @@ export const intelligenceApi = {
     // Use the bulk endpoint instead of firing 50 individual requests
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      // Backend caps /signals/bulk at ~11 s; unfinished symbols come back labelled 'computing'.
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
       const response = await fetch(
         `${API_URL}/signals/bulk?symbols=${encodeURIComponent(symbols.join(","))}`,
         {
