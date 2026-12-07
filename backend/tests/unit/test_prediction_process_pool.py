@@ -80,3 +80,43 @@ def _fit_mu(returns: np.ndarray) -> np.ndarray:
     model = StudentTHMM(n_states=4, max_iter=5)
     model.fit(returns)
     return model.mu_
+
+
+@pytest.mark.asyncio
+async def test_forecast_fit_does_not_block_event_loop():
+    # Production 2026-12-07: the SARIMAX fit ran on the event loop and stalled
+    # every concurrent request (/market/zones aborted at the 15 s client limit).
+    import time
+    from unittest.mock import AsyncMock, patch
+
+    bars = [{"close": 100.0 + i * 0.1} for i in range(120)]
+
+    def slow_fit(closes, steps):
+        time.sleep(0.6)  # stands in for a multi-second SARIMAX fit
+        return np.full(steps, closes[-1]), np.tile([closes[-1] * 0.99, closes[-1] * 1.01], (steps, 1))
+
+    worst_lag = 0.0
+
+    async def ticker(stop: asyncio.Event) -> None:
+        nonlocal worst_lag
+        while not stop.is_set():
+            t0 = time.perf_counter()
+            await asyncio.sleep(0.02)
+            worst_lag = max(worst_lag, time.perf_counter() - t0 - 0.02)
+
+    stop = asyncio.Event()
+    with (
+        patch.object(prediction_engine, "_fit_and_forecast", slow_fit),
+        patch(
+            "app.services.market_data_service.MarketDataService.get_history",
+            new_callable=AsyncMock,
+            return_value=bars,
+        ),
+    ):
+        tick = asyncio.create_task(ticker(stop))
+        result = await prediction_engine.forecast_multi_horizon("TESTSYM", ["1d"])
+        stop.set()
+        await tick
+
+    assert result["horizons"]["1d"]["status"] == "ok"
+    assert worst_lag < 0.3

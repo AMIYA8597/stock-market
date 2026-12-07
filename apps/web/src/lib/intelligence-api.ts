@@ -242,7 +242,8 @@ async function fetchSignalWithFallback(symbol: string): Promise<UnknownRecord> {
   }
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    // Backend deadline for /predictions/{sym} is 8 s (then a labelled 503).
+    const timeoutId = setTimeout(() => controller.abort(), 9000);
     const response = await fetch(`${API_URL}/predictions/${encodeURIComponent(symbol)}`, {
       method: "GET",
       cache: "no-store",
@@ -252,7 +253,8 @@ async function fetchSignalWithFallback(symbol: string): Promise<UnknownRecord> {
     return await parseJson<UnknownRecord>(response);
   } catch {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    // Backend deadline for /signals/{sym} is 10 s (then a labelled "computing" fallback).
+    const timeoutId = setTimeout(() => controller.abort(), 11000);
     const response = await fetch(`${API_URL}/signals/${encodeURIComponent(symbol)}`, {
       method: "GET",
       cache: "no-store",
