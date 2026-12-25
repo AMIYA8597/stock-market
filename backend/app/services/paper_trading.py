@@ -7,6 +7,7 @@ position tracking, risk limits, daily loss circuit breakers, and LIMIT orders.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -19,6 +20,60 @@ from app.services.market_data_service import MarketDataService
 from research.backtesting.cost_model import compute_indian_costs
 
 logger = logging.getLogger(__name__)
+
+
+def realized_pnl_on_sell(
+    qty: Decimal,
+    execute_price: Decimal,
+    avg_buy_price: Decimal,
+    brokerage: Decimal,
+    stt: Decimal,
+    txn_charges: Decimal,
+) -> Decimal:
+    """Realized P&L for a sell fill.
+
+    ``execute_price`` is already net of slippage per unit (quote - slippage/qty),
+    so slippage is not deducted again here. Deducting it twice understated every
+    realized gain and overstated every realized loss by the slippage amount.
+    """
+    return qty * (execute_price - avg_buy_price) - (brokerage + stt + txn_charges)
+
+
+async def cancel_pending_order(db: AsyncSession, order_id: str, user_id: str) -> PaperOrder:
+    """Cancel one of the caller's PENDING orders and release any margin it reserved.
+
+    Only PENDING orders are cancellable. The previous implementation updated any
+    order matching the id, so a filled order could be flipped to CANCELLED and
+    its history corrupted. A cancelled LIMIT BUY also releases the cash that
+    place_order reserved for it (qty * limit_price); without that the reserved
+    amount stayed locked for good and reduced the user's available balance.
+
+    Raises ValueError when the order does not exist, belongs to another user,
+    or is no longer pending.
+    """
+    try:
+        oid = uuid.UUID(order_id)
+        owner = uuid.UUID(user_id)
+    except ValueError as exc:
+        raise ValueError("Order not found or you do not have permission to cancel it.") from exc
+
+    res = await db.execute(
+        select(PaperOrder)
+        .where(PaperOrder.id == oid, PaperOrder.user_id == owner, PaperOrder.status == "PENDING")
+        .with_for_update()
+    )
+    order = res.scalar_one_or_none()
+    if order is None:
+        raise ValueError("Order not found, not yours, or no longer pending.")
+
+    if order.side == "BUY":
+        wallet = await PaperTradingService.get_or_create_wallet(db, user_id, for_update=True)
+        reserved = Decimal(str(order.quantity)) * Decimal(str(order.limit_price))
+        wallet.locked_margin = max(Decimal("0"), Decimal(str(wallet.locked_margin)) - reserved)
+
+    order.status = "CANCELLED"
+    await db.commit()
+    return order
 
 
 class PaperTradingService:
@@ -338,9 +393,8 @@ class PaperTradingService:
 
             wallet.balance += net_amount
 
-            # Calculate realized P&L
-            realized = qty_dec * (execute_price - pos.avg_buy_price) - (
-                brokerage + stt + slippage + txn_charges
+            realized = realized_pnl_on_sell(
+                qty_dec, execute_price, pos.avg_buy_price, brokerage, stt, txn_charges
             )
             wallet.realized_pnl += realized
             pos.realized_pnl += realized
@@ -403,7 +457,14 @@ class PaperTradingService:
         sym = MarketDataService._normalize_symbol(symbol).upper().strip()
 
         # Query pending orders
-        stmt = select(PaperOrder).where(PaperOrder.symbol == sym, PaperOrder.status == "PENDING")
+        # Lock the rows we may fill. Without this, two concurrent price ticks can
+        # both read the same PENDING order and fill it twice. SKIP LOCKED leaves
+        # rows another worker is already filling to that worker.
+        stmt = (
+            select(PaperOrder)
+            .where(PaperOrder.symbol == sym, PaperOrder.status == "PENDING")
+            .with_for_update(skip_locked=True)
+        )
         res = await db.execute(stmt)
         pending_orders = res.scalars().all()
 
@@ -497,9 +558,8 @@ class PaperTradingService:
 
                 wallet.balance += net_amount
 
-                # Calculate realized P&L
-                realized = qty_dec * (execute_price - pos.avg_buy_price) - (
-                    brokerage + stt + slippage + txn_charges
+                realized = realized_pnl_on_sell(
+                    qty_dec, execute_price, pos.avg_buy_price, brokerage, stt, txn_charges
                 )
                 wallet.realized_pnl += realized
                 pos.realized_pnl += realized
