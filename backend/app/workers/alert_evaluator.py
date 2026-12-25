@@ -6,7 +6,11 @@ from sqlalchemy import desc, select
 from app.database.connection import async_session_factory
 from app.models.alerts import Alert
 from app.models.market import Instrument, QuoteSnapshot
-from app.services.alert_rules import alert_condition_met, record_alert_trigger
+from app.services.alert_rules import (
+    alert_condition_met,
+    quote_is_fresh,
+    record_alert_trigger,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +77,8 @@ class AlertEvaluator:
 
                     if not quote or quote.price is None:
                         continue
+                    if not quote_is_fresh(quote.observed_at, quote.provider_timestamp):
+                        continue  # stale price must not trigger
 
                     price = float(quote.price)
                     prev = float(quote.previous_close) if quote.previous_close else None
