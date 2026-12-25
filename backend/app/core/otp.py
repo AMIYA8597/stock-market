@@ -188,7 +188,9 @@ def validate_password_strength(password: str, email: str | None = None) -> None:
         reasons.append("This password is too common - choose something less predictable")
     if email:
         local_part = email.split("@")[0].lower()
-        if local_part and local_part in password.lower():
+        # Short local parts ("a", "jo") occur inside ordinary passwords, so only
+        # reject a password that embeds a meaningfully distinctive local part.
+        if len(local_part) >= 4 and local_part in password.lower():
             reasons.append("Password must not contain your email address")
     if reasons:
         raise PasswordPolicyError(reasons)

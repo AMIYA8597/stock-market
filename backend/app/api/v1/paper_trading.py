@@ -180,11 +180,15 @@ async def cancel_order(
 
         res = await BrokerAdapter.cancel_order(order_id, symbol, user_id=str(current_user.id))
         return {"success": True, "message": "Order cancelled successfully.", "result": res}
-    except Exception as exc:
+    except ValueError as exc:
+        # Not found, not the caller's, or no longer PENDING: a client error, and the
+        # message is our own (no internal detail).
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception:
         raise HTTPException(
             status_code=500,
             detail=ErrorResponse.create(
                 code=ErrorCode.INTERNAL_SERVER_ERROR,
-                message=f"Failed to cancel order: {str(exc)}",
+                message="Failed to cancel order.",
             ).dict(),
-        )
+        ) from None

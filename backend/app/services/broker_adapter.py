@@ -92,31 +92,20 @@ class BrokerAdapter:
             raise
 
     @staticmethod
-    async def cancel_order(
-        order_id: str, symbol: str, user_id: str | None = None
-    ) -> dict[str, Any]:
-        """Cancels an order."""
+    async def cancel_order(order_id: str, symbol: str, *, user_id: str) -> dict[str, Any]:
+        """Cancel one of the caller's pending paper orders.
+
+        user_id is required: it used to be optional, and an omitted owner meant
+        any order id could be cancelled by anyone.
+        """
         BrokerAdapter._assert_paper_mode()
         UpstoxService.log_audit(f"[PAPER ORDER CANCEL REQUEST] ID={order_id}")
-        # In paper trading, canceling is handled by deleting/updating the order state
         try:
-            import uuid
-
-            from sqlalchemy import update
-
             from app.database.connection import async_session_factory
-            from app.models.paper_trading import PaperOrder
+            from app.services.paper_trading import cancel_pending_order
 
             async with async_session_factory() as session:
-                stmt = update(PaperOrder).where(PaperOrder.id == uuid.UUID(order_id))
-                if user_id:
-                    stmt = stmt.where(PaperOrder.user_id == uuid.UUID(user_id))
-
-                stmt = stmt.values(status="CANCELLED")
-                res = await session.execute(stmt)
-                if res.rowcount == 0:
-                    raise ValueError("Order not found or you do not have permission to cancel it.")
-                await session.commit()
+                await cancel_pending_order(session, order_id, user_id)
             UpstoxService.log_audit(f"[PAPER ORDER CANCELLED] ID={order_id}")
             return {"order_id": order_id, "status": "CANCELLED"}
         except Exception as e:

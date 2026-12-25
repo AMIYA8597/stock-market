@@ -17,11 +17,13 @@ class ServiceUnavailableError(RuntimeError):
     """Raised when the ML engine is not ready (models not trained)."""
 
 
-async def train_model(db: Any) -> None:  # noqa: ANN401
-    """Launch training for XGBoost and LSTM models on top Nifty 50 symbols.
+async def train_model(db: Any) -> dict[str, int]:  # noqa: ANN401
+    """Train the ensemble on the top Nifty 50 symbols from real OHLCV history.
 
-    Trains from real OHLCV data in the DB or via yfinance fallback.
-    Saves .pkl artifacts to the models/ directory.
+    Returns the measured counts: ``attempted`` symbols and ``trained`` (symbols
+    that produced a signal). Symbols with insufficient history are skipped and
+    not counted as trained. Raises ServiceUnavailableError if the engine's
+    dependencies are missing.
     """
     try:
         import pandas as pd
@@ -52,6 +54,7 @@ async def train_model(db: Any) -> None:  # noqa: ANN401
                 continue
 
         logger.info(f"Training complete: {trained}/{len(symbols_to_train)} symbols processed")
+        return {"attempted": len(symbols_to_train), "trained": trained}
 
     except ImportError as exc:
         raise ServiceUnavailableError(

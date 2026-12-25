@@ -31,6 +31,8 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   workers: process.env.CI ? 1 : 2,
   reporter: 'html',
+  // Compiles the dev-server routes before any test runs (see e2e/global-setup.ts).
+  globalSetup: './e2e/global-setup.ts',
   use: {
     baseURL: 'http://localhost:3000',
     trace: 'on-first-retry',
@@ -48,7 +50,10 @@ export default defineConfig({
       cwd: '../../backend',
       url: 'http://localhost:8000/liveness',
       reuseExistingServer: !process.env.CI,
-      timeout: 60 * 1000,
+      // Cold start measured at ~43s on an idle dev machine (app startup plus
+      // model cache warming) and longer while other jobs run; 60s was too tight
+      // and failed the whole run before any test started. Readiness wait only.
+      timeout: 180 * 1000,
       env: {
         // Use a test SQLite DB so E2E never touches the production Supabase
         DATABASE_URL: 'sqlite+aiosqlite:///./e2e_test.db',

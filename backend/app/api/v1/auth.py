@@ -157,8 +157,12 @@ def _is_email_not_confirmed(resp: httpx.Response) -> bool:
     return "not confirmed" in text.lower()
 
 
-async def _supabase_find_auth_id_by_email(email: str) -> str | None:
-    """Look up a Supabase auth user UUID by email via the admin API. Returns None on any failure."""
+async def _supabase_find_user_by_email(email: str) -> dict | None:
+    """Look up a Supabase auth user by exact email via the admin API.
+
+    Returns the admin user record (id, email_confirmed_at, ...) or None when
+    not found or on any failure.
+    """
     async with httpx.AsyncClient() as client:
         try:
             resp = await client.get(
@@ -172,10 +176,20 @@ async def _supabase_find_auth_id_by_email(email: str) -> str | None:
             if resp.status_code == 200:
                 for u in (resp.json().get("users") or []):
                     if (u.get("email") or "").lower() == email:
-                        return u.get("id")
+                        return u
         except Exception:
             pass
     return None
+
+
+def _is_unconfirmed_orphan(user: dict) -> bool:
+    """True only for a Supabase auth user that never confirmed its email.
+
+    Orphan cleanup exists for an abandoned signup (local commit or OTP send
+    failed, so no local row exists). A user whose email IS confirmed is a real
+    account and must never be deleted by an unauthenticated register call.
+    """
+    return not user.get("email_confirmed_at") and not user.get("confirmed_at")
 
 
 def _password_policy_error(exc: PasswordPolicyError) -> HTTPException:
@@ -260,9 +274,9 @@ async def register(payload: AuthRegister, request: Request, db: AsyncSession = D
         # Before creating a new Supabase auth user, clean up any orphaned one
         # (a previous signup where local DB commit or OTP email failed, leaving
         # a Supabase auth record with no matching local row).
-        orphan_auth_id = await _supabase_find_auth_id_by_email(email)
-        if orphan_auth_id:
-            await _supabase_delete_user(orphan_auth_id)
+        orphan = await _supabase_find_user_by_email(email)
+        if orphan and orphan.get("id") and _is_unconfirmed_orphan(orphan):
+            await _supabase_delete_user(str(orphan["id"]))
 
         async with httpx.AsyncClient() as client:
             _anon_key = settings.SUPABASE_ANON_KEY or settings.SUPABASE_SECRET_KEY

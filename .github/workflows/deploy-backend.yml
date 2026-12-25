@@ -109,6 +109,12 @@ jobs:
           CR_SUPABASE_ANON_KEY: ${{ secrets.CLOUDRUN_SUPABASE_ANON_KEY }}
           CR_RAZORPAY_KEY_ID: ${{ secrets.CLOUDRUN_RAZORPAY_KEY_ID }}
           CR_RAZORPAY_KEY_SECRET: ${{ secrets.CLOUDRUN_RAZORPAY_KEY_SECRET }}
+          # Optional. Without it the webhook refuses every event in production
+          # (fail-closed), so subscription state changes never arrive.
+          CR_RAZORPAY_WEBHOOK_SECRET: ${{ secrets.CLOUDRUN_RAZORPAY_WEBHOOK_SECRET }}
+          # Optional. Signs WebSocket tickets; without it tickets are refused in
+          # production rather than signed with a public fallback key.
+          CR_WS_TICKET_SECRET: ${{ secrets.CLOUDRUN_WS_TICKET_SECRET }}
           CR_SUPABASE_JWT_SECRET: ${{ secrets.CLOUDRUN_SUPABASE_JWT_SECRET }}
           CR_SENDGRID_API_KEY: ${{ secrets.CLOUDRUN_SENDGRID_API_KEY }}
           CR_SENDGRID_FROM_EMAIL: ${{ secrets.CLOUDRUN_SENDGRID_FROM_EMAIL }}
@@ -150,6 +156,8 @@ jobs:
               "SUPABASE_ANON_KEY":       os.environ.get("CR_SUPABASE_ANON_KEY", ""),
               "RAZORPAY_KEY_ID":         os.environ.get("CR_RAZORPAY_KEY_ID", ""),
               "RAZORPAY_KEY_SECRET":     os.environ.get("CR_RAZORPAY_KEY_SECRET", ""),
+              "RAZORPAY_WEBHOOK_SECRET": os.environ.get("CR_RAZORPAY_WEBHOOK_SECRET", ""),
+              "WS_TICKET_SECRET":        os.environ.get("CR_WS_TICKET_SECRET", ""),
               "SUPABASE_JWT_SECRET":     os.environ.get("CR_SUPABASE_JWT_SECRET", ""),
               "SENDGRID_API_KEY":        os.environ.get("CR_SENDGRID_API_KEY", ""),
               "SENDGRID_FROM_EMAIL":     os.environ.get("CR_SENDGRID_FROM_EMAIL", ""),
@@ -179,6 +187,8 @@ jobs:
           optional_vars = {
               "ENVIRONMENT",
               "BACKEND_CORS_ORIGINS",
+              "RAZORPAY_WEBHOOK_SECRET",
+              "WS_TICKET_SECRET",
               "SUPABASE_JWT_SECRET",
               "REDIS_URL",
               "SENDGRID_API_KEY",

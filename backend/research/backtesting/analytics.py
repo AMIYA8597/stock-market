@@ -14,12 +14,18 @@ def sharpe_ratio(returns: np.ndarray, rf_daily: float = 0.0) -> float:
 
 
 def sortino_ratio(returns: np.ndarray, rf_daily: float = 0.0) -> float:
+    """Sortino ratio using the target downside deviation.
+
+    Downside deviation is sqrt(mean(min(excess, 0)^2)) over all observations,
+    i.e. shortfalls measured against the target. The standard deviation of the
+    clipped series (what this used before) subtracts the series' own mean and
+    so does not measure shortfall against the target.
+    """
     excess = returns - rf_daily
-    downside = np.minimum(excess, 0.0)
-    downside_std = float(np.std(downside, ddof=1))
-    if downside_std == 0.0:
+    downside_dev = float(np.sqrt(np.mean(np.minimum(excess, 0.0) ** 2)))
+    if downside_dev == 0.0:
         return 0.0
-    return float(np.mean(excess) / downside_std * np.sqrt(252.0))
+    return float(np.mean(excess) / downside_dev * np.sqrt(252.0))
 
 
 def max_drawdown(equity_curve: np.ndarray) -> tuple[float, int]:
@@ -43,7 +49,8 @@ def max_drawdown(equity_curve: np.ndarray) -> tuple[float, int]:
 def cagr(equity_curve: np.ndarray) -> float:
     if len(equity_curve) < 2:
         return 0.0
-    years = len(equity_curve) / 252.0
+    # n equity points span n-1 daily periods, not n.
+    years = (len(equity_curve) - 1) / 252.0
     if years <= 0:
         return 0.0
     return float((equity_curve[-1] / equity_curve[0]) ** (1.0 / years) - 1.0)

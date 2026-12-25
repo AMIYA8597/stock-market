@@ -18,8 +18,10 @@ RUN corepack enable
 WORKDIR /app
 ENV NODE_ENV=production
 
-# Copy built app
-COPY --from=builder /app /app
+# Copy built app, owned by the unprivileged node user (the base image's default
+# user is root; a compromised Next.js process should not run as root).
+COPY --from=builder --chown=node:node /app /app
+USER node
 
 EXPOSE 3000
 

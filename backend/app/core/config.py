@@ -199,6 +199,18 @@ class Settings(BaseSettings):
             return [item.strip() for item in v.split(",") if item.strip()]
         return v
 
+    @field_validator("ENVIRONMENT", mode="before")
+    @classmethod
+    def normalize_environment(cls, v: Any) -> Any:
+        """Normalize ENVIRONMENT so "Production" or " production " still count.
+
+        Every production-only guard compares against the lowercase literal
+        "production"; an un-normalized value would silently disable them.
+        """
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
     @field_validator("DEBUG", mode="before")
     @classmethod
     def coerce_debug_flag(cls, v: Any) -> bool:
@@ -463,6 +475,14 @@ class Settings(BaseSettings):
     WEBSOCKET_MAX_CONNECTIONS_PER_USER: int = Field(
         default=5,
         description="Maximum concurrent WebSocket connections per user",
+    )
+
+    # Dedicated HMAC key for signing short-lived WebSocket tickets. Never a
+    # public constant: if unset, tickets fall back to SUPABASE_JWT_SECRET and,
+    # failing that, tickets are refused in production (see websocket_url.py).
+    WS_TICKET_SECRET: str = Field(
+        default="",
+        description="HMAC secret for WebSocket ticket signing (min 32 chars recommended)",
     )
 
     # ─── WebSocket URL ────────────────────────────────────────────────────────

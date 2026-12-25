@@ -1,0 +1,28 @@
+# Keep local secrets, local databases and caches out of every image.
+# The build context is the repository root (Dockerfile and Dockerfile.web both
+# COPY from it), so without these rules backend/.env, the repo-root .env and
+# the dev SQLite files are baked into image layers.
+
+# Secrets: all env files, except the committed templates.
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.local.example
+
+# Local databases and exports.
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+
+# Dependency, cache and VCS state that the images rebuild themselves.
+.git
+**/.git
+**/node_modules
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv
+**/.next
+.turbo
