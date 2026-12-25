@@ -1,12 +1,12 @@
 import asyncio
 import logging
-from datetime import UTC, datetime
 
 from sqlalchemy import desc, select
 
 from app.database.connection import async_session_factory
 from app.models.alerts import Alert
 from app.models.market import Instrument, QuoteSnapshot
+from app.services.alert_rules import alert_condition_met, record_alert_trigger
 
 logger = logging.getLogger(__name__)
 
@@ -75,24 +75,17 @@ class AlertEvaluator:
                         continue
 
                     price = float(quote.price)
-                    threshold = float(alert.threshold) if alert.threshold else None
+                    prev = float(quote.previous_close) if quote.previous_close else None
+                    threshold = float(alert.threshold) if alert.threshold is not None else None
 
-                    triggered = False
-                    if alert.alert_type == "PRICE_ABOVE" and threshold is not None:
-                        if price >= threshold:
-                            triggered = True
-                    elif alert.alert_type == "PRICE_BELOW" and threshold is not None:
-                        if price <= threshold:
-                            triggered = True
-
-                    if triggered:
-                        alert.last_triggered_at = datetime.now(UTC)
-                        alert.is_active = False
+                    if alert_condition_met(alert.alert_type, threshold, price, prev):
+                        await record_alert_trigger(session, alert, symbol, price)
                         await session.commit()
                         logger.info(f"Alert {alert.id} TRIGGERED for {symbol} at {price}")
-                        # Next phase: send WebSocket/Push Notification here
 
                 except Exception as e:
+                    # Keep the session usable for the remaining alerts.
+                    await session.rollback()
                     logger.warning(f"Failed to evaluate alert {alert.id} for {symbol}: {e}")
 
 

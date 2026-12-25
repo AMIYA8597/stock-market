@@ -99,7 +99,16 @@ class ConnectionManager:
             if client_ip != "unknown":
                 self._ip_counts[client_ip] += 1
 
-        await websocket.accept()
+        try:
+            await websocket.accept()
+        except Exception:
+            # Release the slot reserved above; nothing else will.
+            async with self._lock:
+                if client_ip != "unknown" and self._ip_counts.get(client_ip, 0) > 0:
+                    self._ip_counts[client_ip] -= 1
+                    if self._ip_counts[client_ip] == 0:
+                        del self._ip_counts[client_ip]
+            raise
         logger.info("WebSocket connected")
 
         # Start heartbeat loop for this connection
@@ -149,12 +158,20 @@ class ConnectionManager:
         logger.debug(f"WebSocket unsubscribed from channel: {channel}")
 
     async def disconnect(self, websocket: WebSocket) -> None:
-        """Clean teardown: remove from all channels, cancel heartbeat."""
+        """Clean teardown: remove from all channels, cancel heartbeat.
+
+        Idempotent: both the heartbeat loop and the endpoint's ``finally`` call
+        this for the same socket. Only the first call releases the per-IP slot;
+        a second decrement used to free a slot belonging to another live
+        connection from the same IP, defeating MAX_CONNECTIONS_PER_IP.
+        """
         async with self._lock:
-            # Cancel heartbeat task
-            if websocket in self._heartbeats:
-                self._heartbeats[websocket].cancel()
-                del self._heartbeats[websocket]
+            registered = websocket in self._heartbeats
+            # Cancel heartbeat task (unless we are running inside it)
+            if registered:
+                task = self._heartbeats.pop(websocket)
+                if task is not asyncio.current_task():
+                    task.cancel()
 
             # Remove from all subscribed channels
             for channel in list(self._subscriptions.get(websocket, set())):
@@ -166,10 +183,14 @@ class ConnectionManager:
                 del self._subscriptions[websocket]
 
             client_ip = websocket.client.host if websocket.client else "unknown"
-            if client_ip != "unknown" and self._ip_counts[client_ip] > 0:
+            if registered and client_ip != "unknown" and self._ip_counts.get(client_ip, 0) > 0:
                 self._ip_counts[client_ip] -= 1
+                if self._ip_counts[client_ip] == 0:
+                    # Drop the key so the map does not grow with every IP ever seen.
+                    del self._ip_counts[client_ip]
 
-        logger.info("WebSocket disconnected cleanly")
+        if registered:
+            logger.info("WebSocket disconnected cleanly")
 
     async def broadcast(self, channel: str, data: Any) -> None:
         """Publish a broadcast message to Redis so all workers get it."""

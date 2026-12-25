@@ -2,16 +2,15 @@ import { fetchApi } from "@/lib/api-client";
 import { useState, useEffect } from "react";
 import { Bell, Plus, Trash2 } from "lucide-react";
 
+// Shape returned by GET /api/v1/alerts.
 interface AlertData {
   id: string;
   symbol: string | null;
   alert_type: string;
   threshold: number | null;
-  name: string;
-  enabled: boolean;
-  is_triggered: boolean;
-  triggered_at: string | null;
-  created_at: string;
+  is_active: boolean;
+  last_triggered_at: string | null;
+  created_at: string | null;
 }
 
 export default function AlertsManager() {
@@ -37,21 +36,22 @@ export default function AlertsManager() {
   };
 
   const createAlert = async () => {
-    if (!newSymbol || !newThreshold) return;
+    const threshold = parseFloat(newThreshold);
+    if (!newSymbol.trim() || !Number.isFinite(threshold) || threshold <= 0) return;
     try {
       const payload = {
-        symbol: newSymbol.toUpperCase(),
+        symbol: newSymbol.trim().toUpperCase(),
         alert_type: newType,
-        threshold: parseFloat(newThreshold),
-        name: `${newSymbol.toUpperCase()} ${newType.replace("_", " ")} ${newThreshold}`,
-        enabled: true
+        threshold,
       };
-      
-      const data = await fetchApi<AlertData>("/alerts", {
+
+      // POST returns only {success, data: {id}}; reload the list instead of
+      // appending that response as if it were an alert row.
+      await fetchApi<unknown>("/alerts", {
         method: "POST",
         body: JSON.stringify(payload)
       });
-      setAlerts([...alerts, data]);
+      await fetchAlerts();
       setNewSymbol("");
       setNewThreshold("");
     } catch (e) {
@@ -82,7 +82,7 @@ export default function AlertsManager() {
           <div className="flex flex-col md:flex-row gap-2">
             <input 
               type="text" 
-              placeholder="Symbol (e.g. AAPL)" 
+              placeholder="Symbol (e.g. RELIANCE)" 
               value={newSymbol}
               onChange={(e) => setNewSymbol(e.target.value)}
               className="flex-1 rounded border border-[var(--nq-border)] bg-[rgba(0,0,0,0.2)] px-2 py-1.5 min-h-[44px] md:min-h-0 text-xs text-[var(--nq-text-primary)] focus:border-[var(--nq-accent-cyan)] outline-none transition-colors"
@@ -126,7 +126,7 @@ export default function AlertsManager() {
       ) : (
         <div className="flex flex-col gap-2">
           {alerts.map((alert) => (
-            <div key={alert.id} className={`flex items-center justify-between p-2.5 rounded border ${alert.is_triggered ? 'border-[var(--accent-green)] bg-[rgba(0,230,118,0.08)] shadow-[0_0_10px_rgba(0,230,118,0.1)]' : 'border-[var(--nq-border)] bg-[rgba(255,255,255,0.02)] hover:border-[rgba(255,255,255,0.15)]'} transition-colors group`}>
+            <div key={alert.id} className={`flex items-center justify-between p-2.5 rounded border ${alert.last_triggered_at ? 'border-[var(--accent-green)] bg-[rgba(0,230,118,0.08)] shadow-[0_0_10px_rgba(0,230,118,0.1)]' : 'border-[var(--nq-border)] bg-[rgba(255,255,255,0.02)] hover:border-[rgba(255,255,255,0.15)]'} transition-colors group`}>
               <div className="flex flex-col">
                 <span className="text-xs font-bold font-mono text-[var(--nq-text-primary)] flex items-center gap-2">
                   {alert.symbol} 
@@ -134,8 +134,10 @@ export default function AlertsManager() {
                     {alert.alert_type === 'PRICE_ABOVE' ? '▲' : '▼'} {alert.threshold}
                   </span>
                 </span>
-                {alert.is_triggered ? (
-                  <span className="text-[9px] text-[var(--accent-green)] font-semibold mt-1">Triggered at {new Date(alert.triggered_at!).toLocaleString()}</span>
+                {alert.last_triggered_at ? (
+                  <span className="text-[9px] text-[var(--accent-green)] font-semibold mt-1">Triggered at {new Date(alert.last_triggered_at).toLocaleString()}</span>
+                ) : !alert.is_active ? (
+                  <span className="text-[9px] text-[var(--nq-text-muted)] mt-1">Paused</span>
                 ) : (
                   <span className="text-[9px] text-[var(--nq-text-muted)] mt-1 flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-[var(--nq-accent-cyan)] animate-pulse" /> Active monitoring

@@ -1,8 +1,8 @@
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,15 +10,37 @@ from app.core.dependencies import require_role
 from app.core.security import RequestContext
 from app.database.connection import get_db
 from app.models.alerts import Alert, AlertEvent
+from app.services.alert_rules import SUPPORTED_ALERT_TYPES
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 
+def _clean_symbol(value: str) -> str:
+    from app.services.market_data_service import MarketDataService
+
+    sym = MarketDataService._normalize_symbol(value)
+    if not sym or len(sym) > 50:
+        raise ValueError("symbol must be 1-50 characters")
+    return sym
+
+
+def _clean_type(value: str) -> str:
+    kind = value.upper().strip()
+    if kind not in SUPPORTED_ALERT_TYPES:
+        raise ValueError(f"alert_type must be one of {sorted(SUPPORTED_ALERT_TYPES)}")
+    return kind
+
+
 class AlertCreate(BaseModel):
+    # Only conditions the evaluator implements are accepted; anything else used
+    # to be stored and then silently never fire.
     symbol: str
     alert_type: str
-    threshold: float
+    threshold: float = Field(gt=0, allow_inf_nan=False)
+
+    _sym = field_validator("symbol")(classmethod(lambda cls, v: _clean_symbol(v)))
+    _typ = field_validator("alert_type")(classmethod(lambda cls, v: _clean_type(v)))
 
 @router.post("")
 async def create_alert(
@@ -67,7 +89,14 @@ async def list_alerts(
 class AlertUpdate(BaseModel):
     symbol: str | None = None
     alert_type: str | None = None
-    threshold: float | None = None
+    threshold: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    _sym = field_validator("symbol")(
+        classmethod(lambda cls, v: None if v is None else _clean_symbol(v))
+    )
+    _typ = field_validator("alert_type")(
+        classmethod(lambda cls, v: None if v is None else _clean_type(v))
+    )
     enabled: bool | None = None
     name: str | None = None
 
@@ -126,7 +155,7 @@ async def delete_alert(
 
 @router.get("/history")
 async def alert_history(
-    limit: int = 20,
+    limit: int = Query(default=20, ge=1, le=200),
     ctx: RequestContext = Depends(require_role("VIEWER")),
     db: AsyncSession = Depends(get_db)
 ):

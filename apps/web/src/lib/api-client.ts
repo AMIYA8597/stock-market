@@ -627,15 +627,16 @@ export const alertsApi = {
   },
 
   create(data: Omit<AlertDefinition, "id" | "times_triggered" | "last_triggered_at" | "created_at">): Promise<AlertDefinition> {
-    // Map frontend AlertDefinition to backend AlertCreateRequest
+    // The backend evaluates only PRICE_ABOVE / PRICE_BELOW / PERCENT_UP /
+    // PERCENT_DOWN with a positive threshold. The condition is sent as-is so
+    // an alert is never silently turned into one that cannot fire.
+    const conditions = (data.conditions ?? {}) as { condition?: unknown; threshold?: unknown };
     const backendPayload = {
       symbol: data.symbol,
-      alert_type: data.alert_type === "technical" ? "RSI_OB" : data.alert_type === "ml_signal" ? "SIGNAL_CHANGE" : "PRICE_ABOVE",
-      threshold: (data.conditions as any)?.threshold ?? (data.conditions as any)?.value ?? 0,
-      name: data.name,
-      enabled: data.is_active ?? true,
+      alert_type: typeof conditions.condition === "string" ? conditions.condition : "PRICE_ABOVE",
+      threshold: Number(conditions.threshold),
     };
-    
+
     return fetchApi("/alerts", {
       method: "POST",
       body: JSON.stringify(backendPayload),

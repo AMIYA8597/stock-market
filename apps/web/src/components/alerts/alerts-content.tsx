@@ -21,6 +21,16 @@ const typeIcons: Record<AlertType, typeof Bell> = {
   sentiment: Newspaper, anomaly: AlertTriangle, news: Newspaper,
 };
 
+type AlertCondition = "PRICE_ABOVE" | "PRICE_BELOW" | "PERCENT_UP" | "PERCENT_DOWN";
+
+// Only the conditions the backend evaluator implements are offered.
+const CONDITION_LABELS: Record<AlertCondition, string> = {
+  PRICE_ABOVE: "Price at or above",
+  PRICE_BELOW: "Price at or below",
+  PERCENT_UP: "Up % from previous close",
+  PERCENT_DOWN: "Down % from previous close",
+};
+
 const statusColors = { active: "bull", triggered: "warning", paused: "default" } as const;
 
 function formatRelativeTime(input: string | null): string {
@@ -48,10 +58,9 @@ export function AlertsContent() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [formData, setFormData] = useState({
-    name: "Custom Alert",
-    symbol: "NIFTY50",
-    alert_type: "technical" as AlertType,
-    cooldown_minutes: 15,
+    symbol: "RELIANCE",
+    condition: "PRICE_ABOVE" as AlertCondition,
+    threshold: "",
   });
   const [submitting, setSubmitting] = useState(false);
 
@@ -70,7 +79,8 @@ export function AlertsContent() {
         name: item.name,
         symbol: item.symbol ?? "NIFTY50",
         type: item.alert_type,
-        status: item.is_active ? "active" : "paused",
+        // Alerts fire once and are then deactivated by the evaluator.
+        status: item.is_active ? "active" : item.last_triggered_at ? "triggered" : "paused",
         lastTriggered: formatRelativeTime(item.last_triggered_at),
         timesTriggered: item.times_triggered,
       }));
@@ -105,15 +115,20 @@ export function AlertsContent() {
   );
 
   const submitAlert = async (): Promise<void> => {
+    const threshold = Number(formData.threshold);
+    if (!formData.symbol.trim() || !Number.isFinite(threshold) || threshold <= 0) {
+      setError("Enter a symbol and a threshold greater than 0.");
+      return;
+    }
     try {
       setSubmitting(true);
       await alertsApi.create({
-        name: formData.name,
-        symbol: formData.symbol,
-        alert_type: formData.alert_type,
-        conditions: formData.alert_type === "technical" ? { indicator: "rsi", operator: "lt", value: 35 } : { threshold: 5 },
+        name: `${formData.symbol.trim().toUpperCase()} ${CONDITION_LABELS[formData.condition]}`,
+        symbol: formData.symbol.trim(),
+        alert_type: "price",
+        conditions: { condition: formData.condition, threshold },
         channels: ["in_app"],
-        cooldown_minutes: formData.cooldown_minutes,
+        cooldown_minutes: 0,
         is_active: true,
       });
       setModalOpen(false);
@@ -262,28 +277,26 @@ export function AlertsContent() {
       <Modal open={modalOpen} onOpenChange={setModalOpen} title="Create New Alert" description="Configure alert rules to notify you when market conditions are met.">
         <div className="space-y-4 pt-2">
           <div className="space-y-2">
-            <label className="text-sm font-medium text-nq-text-primary">Alert Name</label>
-            <Input value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} placeholder="E.g. NIFTY Oversold" />
-          </div>
-          <div className="space-y-2">
             <label className="text-sm font-medium text-nq-text-primary">Symbol</label>
             <Input value={formData.symbol} onChange={(e) => setFormData({ ...formData, symbol: e.target.value })} placeholder="E.g. RELIANCE" />
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium text-nq-text-primary">Alert Type</label>
-            <Select value={formData.alert_type} onChange={(e) => setFormData({ ...formData, alert_type: e.target.value as AlertType })}>
-              <option value="price">Price Threshold</option>
-              <option value="technical">Technical Indicator (RSI/MACD)</option>
-              <option value="ml_signal">AI Signal Flip</option>
-              <option value="volume">Volume Surge</option>
-              <option value="pattern">Pattern Detected</option>
+            <label className="text-sm font-medium text-nq-text-primary">Condition</label>
+            <Select value={formData.condition} onChange={(e) => setFormData({ ...formData, condition: e.target.value as AlertCondition })}>
+              {(Object.keys(CONDITION_LABELS) as AlertCondition[]).map((key) => (
+                <option key={key} value={key}>{CONDITION_LABELS[key]}</option>
+              ))}
             </Select>
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium text-nq-text-primary">Cooldown (Minutes)</label>
-            <Input type="number" value={formData.cooldown_minutes} onChange={(e) => setFormData({ ...formData, cooldown_minutes: Number(e.target.value) })} />
+            <label className="text-sm font-medium text-nq-text-primary">
+              {formData.condition.startsWith("PERCENT") ? "Move (%)" : "Price (₹)"}
+            </label>
+            <Input type="number" min="0" step="any" value={formData.threshold} onChange={(e) => setFormData({ ...formData, threshold: e.target.value })} placeholder={formData.condition.startsWith("PERCENT") ? "E.g. 3" : "E.g. 2500"} />
           </div>
-          
+          <p className="text-xs text-nq-text-tertiary">
+            Checked about once a minute against the latest stored quote. An alert fires once, appears in your notifications, and is then paused.
+          </p>
           <div className="flex justify-end gap-3 mt-6">
             <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
             <Button onClick={() => void submitAlert()} disabled={submitting}>{submitting ? "Saving..." : "Create Alert"}</Button>
