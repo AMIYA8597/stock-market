@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, status
@@ -90,6 +91,10 @@ class RequestContext:
 
 
 _jwks_cache: dict[str, Any] = {}
+_JWKS_TTL_SECONDS = 3600.0  # re-fetch hourly so rotated signing keys are picked up
+_JWKS_RETRY_AFTER_FAILURE_SECONDS = 300.0  # don't re-hit a dead endpoint on every request
+_jwks_fetched_at: float = 0.0  # monotonic time of the last successful fetch
+_jwks_last_failure: float = 0.0  # monotonic time of the last failed fetch
 # Short-lived burst cache for verified JWT auth context in production:
 # maps (sub, org_header) -> (monotonic_ts, user_id, org_id, membership_id, org_role, status, email_verified)
 _auth_ctx_cache: dict[
@@ -115,10 +120,15 @@ def _fetch_jwks() -> dict[str, Any] | None:
     verify_supabase_token(), and the result is cached after the first success so
     subsequent calls return instantly without blocking the async event loop.
     """
-    if _jwks_cache.get("keys"):
+    global _jwks_fetched_at, _jwks_last_failure
+    now = time.monotonic()
+    if _jwks_cache.get("keys") and (now - _jwks_fetched_at) < _JWKS_TTL_SECONDS:
         return _jwks_cache
     if not settings.SUPABASE_URL:
         return None
+    if _jwks_last_failure and (now - _jwks_last_failure) < _JWKS_RETRY_AFTER_FAILURE_SECONDS:
+        # Recent failure: serve the stale keys if we have any, else fall back.
+        return _jwks_cache if _jwks_cache.get("keys") else None
     import httpx
 
     jwks_url = settings.SUPABASE_URL.rstrip("/") + "/auth/v1/.well-known/jwks.json"
@@ -127,11 +137,15 @@ def _fetch_jwks() -> dict[str, Any] | None:
         resp.raise_for_status()
         data = resp.json()
         if data.get("keys"):
+            _jwks_cache.clear()
             _jwks_cache.update(data)
+            _jwks_fetched_at = now
+            _jwks_last_failure = 0.0
             return _jwks_cache
     except Exception as exc:  # noqa: BLE001 - network/JWKS fetch failure, fall back to HS256
+        _jwks_last_failure = now
         logger.warning(f"Supabase JWKS fetch failed, falling back to HS256 secret: {exc}")
-    return None
+    return _jwks_cache if _jwks_cache.get("keys") else None
 
 
 def verify_supabase_token(token: str) -> dict[str, Any]:

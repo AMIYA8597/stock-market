@@ -24,6 +24,15 @@ def _is_placeholder(value: str | None) -> bool:
         return True
     return "replace_me" in value.lower()
 
+
+def _is_production() -> bool:
+    """Single source of truth for the production check used by every payment guard.
+
+    Defaults to production when ENVIRONMENT is missing, so an unconfigured
+    deployment fails closed (no test-mode payments, no unsigned webhooks).
+    """
+    return str(getattr(settings, "ENVIRONMENT", "production")).strip().lower() == "production"
+
 class SubscriptionResponse(BaseModel):
     id: str
     status: str
@@ -59,10 +68,17 @@ async def get_payment_history(
     if not ctx.organization_id:
         return {"items": [], "total": 0, "limit": limit}
 
+    # Scoped to the caller's organization. Only intent rows carry an
+    # organization_id; webhook rows are provider-wide and must never be listed
+    # here (that would expose other organizations' payment activity).
     result = await db.execute(
         select(PaymentEvent)
-        .where(PaymentEvent.processing_status.in_(["processed", "test_mode"]))
-        .order_by(PaymentEvent.created_at.desc())
+        .where(
+            PaymentEvent.event_type == "intent.created",
+            PaymentEvent.payload["organization_id"].as_string() == str(ctx.organization_id),
+            PaymentEvent.processing_status.in_(["processed", "test_mode"]),
+        )
+        .order_by(PaymentEvent.received_at.desc())
         .limit(limit)
     )
     events = result.scalars().all()
@@ -72,11 +88,13 @@ async def get_payment_history(
         items.append({
             "payment_id": str(e.id),
             "intent_id": e.provider_event_id,
-            "amount": payload.get("amount", 0),
+            # Amount and method are recorded when the intent is created. Intents
+            # from before that change report null rather than a fabricated 0.
+            "amount": payload.get("amount_inr"),
             "currency": payload.get("currency", "INR"),
-            "method": payload.get("method", "unknown"),
+            "method": payload.get("method"),
             "status": e.processing_status,
-            "created_at": e.created_at.isoformat() if e.created_at else None,
+            "created_at": e.received_at.isoformat() if e.received_at else None,
             "completed_at": e.processed_at.isoformat() if e.processed_at else None,
         })
     return {"items": items, "total": len(items), "limit": limit}
@@ -170,7 +188,7 @@ async def razorpay_webhook(
     signature = request.headers.get("x-razorpay-signature", "")
 
     secret = getattr(settings, "RAZORPAY_WEBHOOK_SECRET", "REPLACE_ME")
-    is_production = getattr(settings, "ENVIRONMENT", "production") == "production"
+    is_production = _is_production()
 
     if is_production and _is_placeholder(secret):
         # A missing webhook secret in production must never be treated as
@@ -196,10 +214,21 @@ async def razorpay_webhook(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         logger.warning("Invalid Razorpay webhook payload: %s", type(exc).__name__)
         raise HTTPException(status_code=400, detail="Invalid webhook payload") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
 
-    event_type = payload.get("event", "unknown")
-    provider_event_id = payload.get("id", str(uuid.uuid4()))
+    event_type = str(payload.get("event", "unknown"))
+    provider_event_id = str(payload.get("id") or f"unverified_{uuid.uuid4()}")
     logger.info(f"Billing webhook received: event={event_type}, verified={is_verified}")
+
+    # Razorpay redelivers events on any non-2xx or timeout. provider_event_id is
+    # unique, so a redelivery must be acknowledged here, not re-inserted (which
+    # would fail with an IntegrityError and trigger more redeliveries).
+    existing = await db.execute(
+        select(PaymentEvent.id).where(PaymentEvent.provider_event_id == provider_event_id)
+    )
+    if existing.first() is not None:
+        return {"status": "duplicate"}
 
     # 2. Log to Audit Table (regardless of verification)
     audit = PaymentEvent(
@@ -216,8 +245,10 @@ async def razorpay_webhook(
         await db.commit()
         raise HTTPException(status_code=400, detail="Invalid webhook signature")
 
-    # 3. Process events
-    sub_id = payload.get("payload", {}).get("subscription", {}).get("entity", {}).get("id")
+    # 3. Process events (tolerate explicit nulls anywhere in the nested body)
+    inner = payload.get("payload") or {}
+    sub_entity = ((inner.get("subscription") or {}).get("entity")) or {}
+    sub_id = sub_entity.get("id") if isinstance(sub_entity, dict) else None
 
     if sub_id and event_type in [
         "subscription.activated",
@@ -284,11 +315,14 @@ async def create_intent(
 
     key_id = getattr(settings, "RAZORPAY_KEY_ID", "")
     key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
-    is_test_mode = (
-        getattr(settings, "ENVIRONMENT", "production") != "production"
-        or _is_placeholder(key_id)
-        or _is_placeholder(key_secret)
-    )
+    is_production = _is_production()
+    keys_configured = not (_is_placeholder(key_id) or _is_placeholder(key_secret))
+    if is_production and not keys_configured:
+        # Production must never fall back to a test-mode intent: those are
+        # confirmed without any payment signature, which would grant a paid
+        # plan for free. Refuse instead.
+        raise HTTPException(status_code=503, detail="Payment provider is not configured.")
+    is_test_mode = not is_production
 
     intent_id = f"pi_{uuid.uuid4().hex[:16]}"
     # Amount always comes from the server-side Plan record, never the client,
@@ -332,6 +366,8 @@ async def create_intent(
             "organization_id": ctx.organization_id,
             "provider_order_id": provider_order_id,
             "currency": payload.currency,
+            "amount_inr": float(plan.price_inr),
+            "method": payload.method,
         },
         processing_status="test_mode" if is_test_mode else "pending",
     )
@@ -367,6 +403,13 @@ async def confirm_intent(
     intent = event_result.scalar_one_or_none()
     if intent is None:
         raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
+    # An intent is bound to the organization that created it. Without this check
+    # any signed-in user who learns an intent_id could confirm it for their own org.
+    intent_org = str((intent.payload or {}).get("organization_id") or "")
+    if not ctx.organization_id or intent_org != str(ctx.organization_id):
+        raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
+    if intent.processing_status == "test_mode" and _is_production():
+        raise HTTPException(status_code=409, detail="Test-mode intents cannot be confirmed in production")
     if intent.processing_status not in ("pending", "test_mode"):
         raise HTTPException(status_code=409, detail=f"Intent already {intent.processing_status}")
 
