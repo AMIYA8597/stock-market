@@ -135,7 +135,7 @@
 - **Local CI**: ruff clean · mypy 161 files clean · pytest 478 passed · honesty guard passed · type-check + build passed · Playwright 21 passed. `alembic check` NOT run (Docker Desktop still unavailable); CI runs it. Tests were run with DATABASE_URL/MIGRATIONS_DATABASE_URL/INGEST_DATABASE_URL overridden to local SQLite because `backend/.env` still holds the production Supabase URL.
 - **Not fixed / open**:
   1. `backend/.env` still points at production Supabase (owner to switch it to docker-compose).
-  2. `/portfolio/performance` fabricates a flat 100000 benchmark on calendar days when the benchmark fetch fails; needs an explicit "benchmark unavailable" field and UI label.
+  2. ~~Fabricated flat benchmark in `/portfolio/performance`~~ — fixed in the follow-up PR (`fix/performance-benchmark-honesty`): null benchmark + `benchmark_available`, weekdays only, benchmark-relative risk metrics null, UI labelled. Same PR: risk-metric Decimals were JSON strings so the dashboard Sharpe/Sortino/Beta tiles always showed `--`; the client now converts them. Local: pytest 483 passed, Playwright 21 passed (needed `NODE_OPTIONS=--max-old-space-size=3072`: with <1 GB free RAM the dev server hit heap OOM).
   3. Organization invitations have no accept flow and return the raw token in the response.
   4. Alert evaluation reads the latest QuoteSnapshot without a freshness bound.
   5. Items 3–12 of the 2026-12-05 list still stand (price discrepancy, TATAMOTORS, NSE/heatmap, ESLint, old SendGrid secrets, stash, UI pass, LinkedIn post).

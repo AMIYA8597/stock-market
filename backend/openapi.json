@@ -8244,8 +8244,15 @@
             "title": "Portfolio Value"
           },
           "benchmark_value": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Benchmark Value"
           },
           "daily_return": {
@@ -8254,8 +8261,15 @@
             "title": "Daily Return"
           },
           "benchmark_return": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Benchmark Return"
           }
         },
@@ -8263,9 +8277,7 @@
         "required": [
           "date",
           "portfolio_value",
-          "benchmark_value",
-          "daily_return",
-          "benchmark_return"
+          "daily_return"
         ],
         "title": "PerformancePoint",
         "description": "Single point in performance time-series."
@@ -8295,14 +8307,40 @@
             "title": "Total Return"
           },
           "benchmark_return": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Benchmark Return"
           },
           "excess_return": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Excess Return"
+          },
+          "benchmark_symbol": {
+            "type": "string",
+            "title": "Benchmark Symbol",
+            "description": "Benchmark index ticker",
+            "default": "^NSEI"
+          },
+          "benchmark_available": {
+            "type": "boolean",
+            "title": "Benchmark Available",
+            "description": "False when benchmark history was unavailable; benchmark fields are null",
+            "default": true
           }
         },
         "type": "object",
@@ -8310,9 +8348,7 @@
           "series",
           "start_date",
           "end_date",
-          "total_return",
-          "benchmark_return",
-          "excess_return"
+          "total_return"
         ],
         "title": "PerformanceResponse",
         "description": "GET /portfolio/performance response."
@@ -8690,13 +8726,27 @@
             "title": "Sortino Ratio"
           },
           "beta": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Beta"
           },
           "alpha": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Alpha"
           },
           "max_drawdown": {
@@ -8717,13 +8767,27 @@
             "description": "Conditional VaR 95% (Expected Shortfall)"
           },
           "treynor_ratio": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Treynor Ratio"
           },
           "information_ratio": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Information Ratio"
           },
           "calmar_ratio": {
@@ -8737,25 +8801,32 @@
             "title": "Portfolio Volatility"
           },
           "benchmark_volatility": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Benchmark Volatility"
+          },
+          "benchmark_available": {
+            "type": "boolean",
+            "title": "Benchmark Available",
+            "default": true
           }
         },
         "type": "object",
         "required": [
           "sharpe_ratio",
           "sortino_ratio",
-          "beta",
-          "alpha",
           "max_drawdown",
           "var_95",
           "cvar_95",
-          "treynor_ratio",
-          "information_ratio",
           "calmar_ratio",
-          "portfolio_volatility",
-          "benchmark_volatility"
+          "portfolio_volatility"
         ],
         "title": "RiskMetricsResponse",
         "description": "GET /portfolio/risk-metrics response."

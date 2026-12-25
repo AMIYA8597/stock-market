@@ -28,11 +28,28 @@ router = APIRouter(tags=["portfolio"])
 
 
 
+
+def _last_weekdays(now: datetime, n: int) -> list[datetime]:
+    """The last ``n`` Monday-Friday dates up to and including ``now``, oldest first."""
+    days: list[datetime] = []
+    d = now
+    while len(days) < n:
+        if d.weekday() < 5:
+            days.append(d)
+        d -= timedelta(days=1)
+    return list(reversed(days))
+
 TRADING_DAYS = 252
 
 
-def compute_risk_metrics(port_vals: list[float], bench_vals: list[float]) -> dict[str, float]:
+def compute_risk_metrics(
+    port_vals: list[float], bench_vals: list[float] | None
+) -> dict[str, float | None]:
     """Annualised risk metrics from daily portfolio and benchmark values.
+
+    With ``bench_vals=None`` (benchmark unavailable) the benchmark-relative
+    metrics (beta, alpha, Treynor, information ratio, benchmark volatility)
+    are None instead of numbers computed against a placeholder.
 
     - Sortino uses downside deviation sqrt(mean(min(r, 0)^2)) over all days,
       not the std of the losing days around their own mean.
@@ -43,8 +60,9 @@ def compute_risk_metrics(port_vals: list[float], bench_vals: list[float]) -> dic
     """
     import numpy as np
 
+    has_bench = bench_vals is not None
     pv = np.asarray(port_vals, dtype=float)
-    bv = np.asarray(bench_vals, dtype=float)
+    bv = np.asarray(bench_vals if bench_vals is not None else port_vals, dtype=float)
     with np.errstate(divide="ignore", invalid="ignore"):
         port_rets = np.diff(pv) / pv[:-1]
         bench_rets = np.diff(bv) / bv[:-1]
@@ -89,6 +107,22 @@ def compute_risk_metrics(port_vals: list[float], bench_vals: list[float]) -> dic
         cvar_95 = float(np.mean(tail)) if len(tail) else var_95
     else:
         var_95 = cvar_95 = 0.0
+
+    if not has_bench:
+        return {
+            "sharpe_ratio": sharpe,
+            "sortino_ratio": sortino,
+            "beta": None,
+            "alpha": None,
+            "max_drawdown": max_dd,
+            "var_95": abs(var_95),
+            "cvar_95": abs(cvar_95),
+            "treynor_ratio": None,
+            "information_ratio": None,
+            "calmar_ratio": mean_ret / max_dd if max_dd > 0 else 0.0,
+            "portfolio_volatility": port_vol,
+            "benchmark_volatility": None,
+        }
 
     return {
         "sharpe_ratio": sharpe,
@@ -321,14 +355,17 @@ async def get_performance(
                     pass
 
         bench_dates.sort(key=lambda x: x[0])
-        last_10 = bench_dates[-10:] if bench_dates else []
+        # A missing/zero close is not a price; drop it rather than plot 0.
+        bench_dates = [bd for bd in bench_dates if bd[2] > 0]
+        last_10: list[tuple[datetime, str, float | None]] = list(bench_dates[-10:])
+        benchmark_available = bool(last_10)
 
-        if not last_10:
-            # Fallback to generated dates if benchmark fails
-            for day in range(10):
-                d = now - timedelta(days=(9 - day))
-                date_str = d.strftime("%Y-%m-%d")
-                last_10.append((d, date_str, 100000.0))
+        if not benchmark_available:
+            # Benchmark history unavailable. Value the portfolio on the last 10
+            # weekdays and report the benchmark as null; this used to invent a
+            # flat 100000 benchmark on calendar days (weekends included).
+            for d in _last_weekdays(now, 10):
+                last_10.append((d, d.strftime("%Y-%m-%d"), None))
 
         # Build price maps for each symbol
         sym_prices = {}
@@ -348,7 +385,6 @@ async def get_performance(
                         pass
 
         cash = float(holdings_res.cash_balance)
-        _bench_base = Decimal(str(last_10[0][2])) if last_10 and last_10[0][2] else Decimal("100000")
 
         # Calculate daily values
         for i, (dt, date_str, bench_val) in enumerate(last_10):
@@ -369,17 +405,19 @@ async def get_performance(
                 port_val += float(h.quantity) * price
 
             port_val_dec = Decimal(str(port_val)).quantize(Decimal("0.01"))
-            bench_val_dec = Decimal(str(bench_val)).quantize(Decimal("0.01"))
+            bench_val_dec = (
+                Decimal(str(bench_val)).quantize(Decimal("0.01")) if bench_val is not None else None
+            )
 
             # compute returns
             d_ret = Decimal("0.0")
-            b_ret = Decimal("0.0")
+            b_ret: Decimal | None = Decimal("0.0") if bench_val_dec is not None else None
             if i > 0:
                 prev_p = points[-1].portfolio_value
                 if prev_p > 0:
                     d_ret = (port_val_dec - prev_p) / prev_p
                 prev_b = points[-1].benchmark_value
-                if prev_b > 0:
+                if bench_val_dec is not None and prev_b is not None and prev_b > 0:
                     b_ret = (bench_val_dec - prev_b) / prev_b
 
             points.append(
@@ -388,7 +426,7 @@ async def get_performance(
                     portfolio_value=port_val_dec,
                     benchmark_value=bench_val_dec,
                     daily_return=d_ret.quantize(Decimal("0.0001")),
-                    benchmark_return=b_ret.quantize(Decimal("0.0001")),
+                    benchmark_return=b_ret.quantize(Decimal("0.0001")) if b_ret is not None else None,
                 )
             )
 
@@ -400,22 +438,30 @@ async def get_performance(
                 if start_p > 0
                 else Decimal("0")
             )
-            benchmark_return = (
-                (points[-1].benchmark_value / start_b) - Decimal("1")
-                if start_b > 0
-                else Decimal("0")
+            end_b = points[-1].benchmark_value
+            benchmark_return: Decimal | None = (
+                (end_b / start_b) - Decimal("1")
+                if start_b is not None and end_b is not None and start_b > 0
+                else None
             )
         else:
             total_return = Decimal("0")
-            benchmark_return = Decimal("0")
+            benchmark_return = None
 
         return PerformanceResponse(
             series=points,
             start_date=points[0].date if points else now,
             end_date=points[-1].date if points else now,
             total_return=total_return.quantize(Decimal("0.0001")),
-            benchmark_return=benchmark_return.quantize(Decimal("0.0001")),
-            excess_return=(total_return - benchmark_return).quantize(Decimal("0.0001")),
+            benchmark_return=(
+                benchmark_return.quantize(Decimal("0.0001")) if benchmark_return is not None else None
+            ),
+            excess_return=(
+                (total_return - benchmark_return).quantize(Decimal("0.0001"))
+                if benchmark_return is not None
+                else None
+            ),
+            benchmark_available=benchmark_available and benchmark_return is not None,
         )
     except Exception as exc:
         raise HTTPException(
@@ -553,18 +599,29 @@ async def get_risk_metrics(
             )
 
         port_vals = [float(p.portfolio_value) for p in perf.series]
-        bench_vals = [float(p.benchmark_value) for p in perf.series]
+        bench_vals = (
+            [float(p.benchmark_value) for p in perf.series if p.benchmark_value is not None]
+            if perf.benchmark_available
+            else None
+        )
+        if bench_vals is not None and len(bench_vals) != len(port_vals):
+            bench_vals = None
 
         m = compute_risk_metrics(port_vals, bench_vals)
 
         import math
 
-        def safe_decimal(val: float) -> Decimal:
+        def safe_decimal(val: float | None) -> Decimal | None:
+            if val is None:
+                return None
             if math.isnan(val) or math.isinf(val):
                 return Decimal("0.0")
             return Decimal(str(round(val, 4)))
 
-        return RiskMetricsResponse(**{k: safe_decimal(v) for k, v in m.items()})
+        return RiskMetricsResponse(
+            **{k: safe_decimal(v) for k, v in m.items()},
+            benchmark_available=bench_vals is not None,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=500,

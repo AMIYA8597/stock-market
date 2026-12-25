@@ -57,10 +57,12 @@ export default function PortfolioPage(): JSX.Element {
   const portfolioValue = pnlData?.total_equity;
   const totalUnrealized = pnlData?.unrealized_pnl;
 
-  const equitySeries = performance?.series ? performance.series.map((p: any) => ({
+  const benchmarkAvailable = performance?.benchmark_available !== false;
+  const equitySeries = performance?.series ? performance.series.map((p) => ({
     day: new Date(p.date).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
-    equity: Number(p.portfolio_value),
-    benchmark: Number(p.benchmark_value),
+    equity: p.portfolio_value,
+    // null leaves a gap; a missing benchmark is never drawn as a value.
+    benchmark: p.benchmark_value,
   })) : [];
 
   const allocationSeries = positionsData.map((h: any) => ({ name: h.symbol, value: h.quantity * h.current_price }));
@@ -202,7 +204,12 @@ export default function PortfolioPage(): JSX.Element {
           </div>
         ) : (
           <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] p-4">
-             <h3 className="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--nq-text-secondary)]">Equity Curve</h3>
+             <h3 className="mb-1 text-xs font-semibold uppercase tracking-wider text-[var(--nq-text-secondary)]">Equity Curve</h3>
+             <p className="mb-4 text-xs text-[var(--nq-text-tertiary)]">
+               {benchmarkAvailable
+                 ? "Current holdings revalued over recent sessions vs NIFTY 50 (dashed)."
+                 : "Current holdings revalued over recent sessions. Benchmark (NIFTY 50) data unavailable — not shown."}
+             </p>
              <div className="h-[400px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={equitySeries}>
@@ -222,7 +229,9 @@ export default function PortfolioPage(): JSX.Element {
                     <YAxis stroke="rgba(255,255,255,0.3)" fontSize={11} domain={['auto', 'auto']} />
                     <Tooltip contentStyle={{ background: "rgba(12, 16, 24, 0.96)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 8 }} />
                     <Area type="monotone" dataKey="equity" stroke="#00D4F5" strokeWidth={2} fill="url(#equityFillCurve)" />
-                    <Line type="monotone" dataKey="benchmark" stroke="#8B5CF6" strokeWidth={1.5} dot={false} strokeDasharray="4 4" />
+                    {benchmarkAvailable ? (
+                      <Line type="monotone" dataKey="benchmark" stroke="#8B5CF6" strokeWidth={1.5} dot={false} strokeDasharray="4 4" />
+                    ) : null}
                   </AreaChart>
                 </ResponsiveContainer>
              </div>
