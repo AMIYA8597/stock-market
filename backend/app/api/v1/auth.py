@@ -21,7 +21,7 @@ from app.core.otp import (
     verify_password,
 )
 from app.core.rate_limit import check_rate_limit
-from app.core.security import ensure_personal_organization
+from app.core.security import RequestContext, ensure_personal_organization, get_current_context
 from app.core.test_state import TEST_JWT_SECRET, is_test_mode
 from app.database.connection import get_db
 from app.models.identity import User
@@ -724,17 +724,84 @@ async def me(current_user: User | None = Depends(get_current_user_or_none)):
     }
 
 
+_UPSTOX_STATE_TTL_SECONDS = 600
+
+
+def _upstox_state_sig(key: bytes, payload: str) -> str:
+    import hashlib
+    import hmac
+
+    # Domain-separated from WebSocket tickets, which share the key.
+    return hmac.new(key, f"upstox-oauth|{payload}".encode(), hashlib.sha256).hexdigest()
+
+
+def sign_upstox_state(user_id: str) -> str:
+    import secrets
+    import time
+
+    from app.api.v1.websocket_url import _ticket_secret
+
+    key = _ticket_secret()
+    if key is None:
+        raise RuntimeError("OAuth state signing is not configured on this server.")
+    payload = f"{user_id}.{int(time.time()) + _UPSTOX_STATE_TTL_SECONDS}.{secrets.token_hex(8)}"
+    return f"{payload}.{_upstox_state_sig(key, payload)}"
+
+
+def verify_upstox_state(state: str) -> str | None:
+    import hmac
+    import time
+
+    from app.api.v1.websocket_url import _ticket_secret
+
+    parts = state.split(".")
+    if len(parts) != 4:
+        return None
+    user_id, exp_str, _nonce, sig = parts
+    key = _ticket_secret()
+    if key is None or not exp_str.isdigit() or time.time() > int(exp_str):
+        return None
+    if not hmac.compare_digest(sig, _upstox_state_sig(key, ".".join(parts[:3]))):
+        return None
+    return user_id
+
+
+async def _is_org_admin(user: User) -> bool:
+    from sqlalchemy import select
+
+    from app.database.connection import async_session_factory
+    from app.models.identity import OrgMember
+
+    try:
+        async with async_session_factory() as db:
+            res = await db.execute(
+                select(OrgMember.id).where(
+                    OrgMember.user_id == user.id,
+                    OrgMember.role.in_(("OWNER", "ADMIN")),
+                    OrgMember.status == "active",
+                )
+            )
+            return res.first() is not None
+    except Exception:
+        return False
+
+
 # The router already has prefix="/auth"; the old "/auth/upstox/login-url" path
 # was served at /api/v1/auth/auth/upstox/login-url. That legacy path is kept
 # (hidden from the schema) so anything already pointing at it still works.
 @router.get("/upstox/login-url")
 @router.get("/auth/upstox/login-url", include_in_schema=False)
-async def upstox_login_url():
+async def upstox_login_url(ctx: RequestContext = Depends(get_current_context)):
+    # The Upstox session is one server-wide connection, so only an organization
+    # admin may start (and therefore replace) it.
+    from app.api.v1.admin import _require_org_admin
+
+    _require_org_admin(ctx)
     try:
         from app.services.upstox_service import UpstoxService
-        url = UpstoxService.get_login_url()
+        url = UpstoxService.get_login_url(state=sign_upstox_state(str(ctx.user_id)))
         return {"login_url": url}
-    except ValueError as e:
+    except (ValueError, RuntimeError) as e:
         return {"login_url": None, "error": str(e)}
 
 
@@ -744,14 +811,16 @@ async def upstox_login_url():
 @router.get("/upstox/status")
 @router.get("/auth/upstox/status", include_in_schema=False)
 async def upstox_auth_status(current_user: User | None = Depends(get_current_user_or_none)):
-    # Requires a signed-in user: the response includes the connected Upstox
-    # account's profile, which must not be readable anonymously.
+    # Requires a signed-in user. The connected Upstox account belongs to the
+    # operator, so its profile is only shown to organization admins.
     if not current_user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
     from app.services.upstox_service import UpstoxService
+
+    is_admin = await _is_org_admin(current_user)
     return {
         "authenticated": UpstoxService.ACCESS_TOKEN is not None,
-        "profile": UpstoxService.USER_PROFILE,
+        "profile": UpstoxService.USER_PROFILE if is_admin else None,
         "connection_status": UpstoxService.CONNECTION_STATUS,
     }
 
@@ -761,9 +830,15 @@ async def upstox_auth_status(current_user: User | None = Depends(get_current_use
 # (hidden from the schema) so anything already pointing at it still works.
 @router.get("/upstox/callback")
 @router.get("/auth/upstox/callback", include_in_schema=False)
-async def upstox_callback(code: str | None = None, error: str | None = None):
+async def upstox_callback(
+    code: str | None = None, error: str | None = None, state: str | None = None
+):
     if error or not code:
         raise HTTPException(status_code=400, detail=error or "No authorization code received")
+    # Without a signed state anyone could hand the server their own code and
+    # replace its broker session (OAuth login CSRF).
+    if not state or verify_upstox_state(state) is None:
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state")
     try:
         from app.services.upstox_service import UpstoxService
         result = await UpstoxService.exchange_code_for_token(code)

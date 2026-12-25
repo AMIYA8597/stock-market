@@ -94,8 +94,13 @@ async def invite_member(
     if ctx.organization_id != org_id:
         raise HTTPException(status_code=403, detail="Cross-organization access denied")
 
-    # Check seat limits here
-    # A complete implementation would check OrgMember count vs Plan limit
+    from app.api.v1.admin import VALID_ORG_ROLES
+
+    role = payload.role.upper().strip()
+    if role not in VALID_ORG_ROLES:
+        raise HTTPException(status_code=400, detail=f"role must be one of {sorted(VALID_ORG_ROLES)}")
+    if role == "OWNER" and ctx.organization_role != "OWNER":
+        raise HTTPException(status_code=403, detail="Only the organization owner can invite an owner.")
 
     # Check if already invited
     org_uuid = uuid.UUID(org_id)
@@ -112,7 +117,7 @@ async def invite_member(
         organization_id=org_uuid,
         inviter_id=uuid.UUID(ctx.user_id),
         email=payload.email,
-        role=payload.role.upper(),
+        role=role,
         token_hash=token_hash,
         status="pending",
         expires_at=datetime.now(UTC) + timedelta(days=7)

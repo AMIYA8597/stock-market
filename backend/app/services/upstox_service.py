@@ -17,6 +17,8 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from app.core.background import spawn_once
+
 try:
     import upstox_client
 except ImportError:
@@ -57,8 +59,10 @@ class UpstoxService:
         return UPSTOX_TICK_CACHE.get(base_sym) or UPSTOX_TICK_CACHE.get(sym)
 
     @classmethod
-    def get_login_url(cls) -> str:
-        """Generates Upstox login dialog URL."""
+    def get_login_url(cls, state: str | None = None) -> str:
+        """Generates Upstox login dialog URL (with an OAuth ``state`` when given)."""
+        from urllib.parse import quote
+
         from app.core.config import get_settings
 
         settings = get_settings()
@@ -66,12 +70,16 @@ class UpstoxService:
         if not settings.UPSTOX_API_KEY:
             raise ValueError("UPSTOX_API_KEY is not configured in environment/.env file.")
 
-        return (
+        url = (
             f"https://api.upstox.com/v2/login/authorization/dialog"
             f"?response_type=code"
             f"&client_id={settings.UPSTOX_API_KEY}"
             f"&redirect_uri={settings.UPSTOX_REDIRECT_URI}"
         )
+        if state:
+            # sign_upstox_state output is [0-9a-f.-] plus the user id: URL-safe.
+            url += f"&state={quote(state, safe='.-')}"
+        return url
 
     @classmethod
     async def exchange_code_for_token(cls, code: str) -> dict:
@@ -117,7 +125,7 @@ class UpstoxService:
 
             # Start streamer feed
             cls.LOOP = asyncio.get_running_loop()
-            asyncio.create_task(cls.start_websocket_feed())
+            spawn_once("upstox:websocket_feed", cls.start_websocket_feed())
 
             return res
 

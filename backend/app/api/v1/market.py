@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_rate_limiter
+from app.core.security import RequestContext, get_current_context
 from app.database.connection import get_db
 from app.models.market import OHLCV, Exchange, Instrument, InstrumentAlias, QuoteSnapshot
 from app.models.regime_states import RegimeState
@@ -987,13 +988,21 @@ async def get_patterns(symbol: str):
 
 
 @router.post("/instruments/sync-upstox", tags=["instruments"])
-async def sync_upstox_instruments(force: bool = False):
-    """Trigger Upstox NSE+BSE instrument master seed.
+async def sync_upstox_instruments(
+    force: bool = False,
+    ctx: RequestContext = Depends(get_current_context),
+):
+    """Trigger Upstox NSE+BSE instrument master seed (organization admins only).
 
     Downloads instrument keys from Upstox's public CSV and upserts all
     EQ/INDEX rows into Exchange, Instrument, and InstrumentAlias tables.
     Pass ?force=true to re-seed even if already done this session.
     """
+    from app.api.v1.admin import _require_org_admin
+
+    # Was anonymous: anyone could make the server download and upsert the
+    # whole instrument master on demand.
+    _require_org_admin(ctx)
     try:
         from app.services.instrument_seeder import seed_all_exchanges
 
@@ -1006,14 +1015,17 @@ async def sync_upstox_instruments(force: bool = False):
 @router.get("/instruments/status", tags=["instruments"])
 async def instruments_status(db: AsyncSession = Depends(get_db)):
     """Check how many instruments and Upstox aliases exist."""
-    total_instruments = (await db.execute(select(Instrument))).scalars().all()
+    from sqlalchemy import func
+
+    # COUNT in SQL; this used to load every instrument row to call len().
+    total_instruments = (await db.execute(select(func.count(Instrument.id)))).scalar() or 0
     upstox_aliases = (
-        (await db.execute(select(InstrumentAlias).where(InstrumentAlias.provider == "upstox")))
-        .scalars()
-        .all()
-    )
+        await db.execute(
+            select(func.count(InstrumentAlias.id)).where(InstrumentAlias.provider == "upstox")
+        )
+    ).scalar() or 0
     return {
-        "total_instruments": len(total_instruments),
-        "upstox_aliases": len(upstox_aliases),
-        "upstox_ready": len(upstox_aliases) > 0,
+        "total_instruments": total_instruments,
+        "upstox_aliases": upstox_aliases,
+        "upstox_ready": upstox_aliases > 0,
     }

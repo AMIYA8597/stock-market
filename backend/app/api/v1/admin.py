@@ -67,7 +67,7 @@ async def list_users(
             "email": row.email,
             "full_name": row.full_name,
             "is_active": row.status == "active",
-            "role": "ADMIN" if row.role == "ADMIN" else "USER",
+            "role": "ADMIN" if row.role in ("OWNER", "ADMIN") else "USER",
         }
         for row in rows
     ]
@@ -115,6 +115,12 @@ async def update_user_role(
         )
 
     membership, target_user = row
+    # An ADMIN must not be able to make anyone (themself included) an OWNER,
+    # or demote the OWNER: that would hand over or take away the organization.
+    if ctx.organization_role != "OWNER" and (new_role == "OWNER" or membership.role == "OWNER"):
+        raise HTTPException(status_code=403, detail="Only the organization owner can change ownership.")
+    if str(target_user_id) == str(ctx.user_id):
+        raise HTTPException(status_code=400, detail="You cannot change your own role.")
     membership.role = new_role
     await db.commit()
     return {
@@ -122,7 +128,7 @@ async def update_user_role(
         "email": target_user.email,
         "full_name": target_user.full_name,
         "is_active": target_user.status == "active",
-        "role": "ADMIN" if new_role == "ADMIN" else "USER",
+        "role": "ADMIN" if new_role in ("OWNER", "ADMIN") else "USER",
     }
 
 
