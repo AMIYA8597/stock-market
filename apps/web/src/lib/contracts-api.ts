@@ -106,9 +106,10 @@ export interface WalletBalanceResponse {
 export interface PaymentHistoryItem {
   payment_id: string;
   intent_id: string;
-  amount: number;
+  // null for intents created before amount/method were recorded (never a fabricated 0).
+  amount: number | null;
   currency: string;
-  method: string;
+  method: string | null;
   status: string;
   created_at: string;
   completed_at?: string | null;

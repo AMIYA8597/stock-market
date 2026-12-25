@@ -2,14 +2,13 @@ FROM python:3.12-slim
 
 WORKDIR /app/backend
 
-# ENVIRONMENT is deliberately NOT set here (defaults to "development" --
-# see app/core/config.py). Setting it to "production" makes the app
-# refuse to boot at all without real UPSTOX_API_KEY/UPSTOX_API_SECRET
-# broker credentials (a deliberate safety check against accidentally
-# running live-trading mode on placeholder keys) -- paper trading, which
-# is all this deployment needs, doesn't require them. Override via this
-# host's own env var settings if you later add real broker credentials.
-ENV PYTHONUNBUFFERED=1 \
+# ENVIRONMENT defaults to production. The app's default is "development", and
+# development turns off every payment guard (webhooks accepted without a
+# signature, test-mode payments), so an image that forgot to set it would be
+# unsafe to expose. Production validation does not require broker keys
+# (paper trading needs none), so this boots as long as DATABASE_URL is set.
+ENV ENVIRONMENT=production \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PORT=7860
 
