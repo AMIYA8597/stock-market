@@ -27,6 +27,84 @@ from app.schemas.portfolio import (
 router = APIRouter(tags=["portfolio"])
 
 
+
+TRADING_DAYS = 252
+
+
+def compute_risk_metrics(port_vals: list[float], bench_vals: list[float]) -> dict[str, float]:
+    """Annualised risk metrics from daily portfolio and benchmark values.
+
+    - Sortino uses downside deviation sqrt(mean(min(r, 0)^2)) over all days,
+      not the std of the losing days around their own mean.
+    - Beta uses the same ddof for covariance and variance (was cov ddof=1 over
+      var ddof=0, inflating beta by n/(n-1)); a flat benchmark gives 0, not an
+      invented 1.0.
+    - Treynor and information ratio are computed instead of hard-coded 0.
+    """
+    import numpy as np
+
+    pv = np.asarray(port_vals, dtype=float)
+    bv = np.asarray(bench_vals, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        port_rets = np.diff(pv) / pv[:-1]
+        bench_rets = np.diff(bv) / bv[:-1]
+    port_rets = np.nan_to_num(port_rets, nan=0.0, posinf=0.0, neginf=0.0)
+    bench_rets = np.nan_to_num(bench_rets, nan=0.0, posinf=0.0, neginf=0.0)
+    ann = float(np.sqrt(TRADING_DAYS))
+
+    port_vol = float(np.std(port_rets, ddof=1) * ann) if len(port_rets) > 1 else 0.0
+    bench_vol = float(np.std(bench_rets, ddof=1) * ann) if len(bench_rets) > 1 else 0.0
+    mean_ret = float(np.mean(port_rets) * TRADING_DAYS) if len(port_rets) else 0.0
+    bench_mean = float(np.mean(bench_rets) * TRADING_DAYS) if len(bench_rets) else 0.0
+    sharpe = mean_ret / port_vol if port_vol > 0 else 0.0
+
+    peaks = np.maximum.accumulate(pv)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        drawdowns = np.where(peaks > 0, (peaks - pv) / peaks, 0.0)
+    max_dd = float(np.max(drawdowns)) if len(drawdowns) else 0.0
+
+    if len(port_rets) > 1:
+        var_bench = float(np.var(bench_rets, ddof=1))
+        cov = float(np.cov(port_rets, bench_rets, ddof=1)[0][1])
+        beta = cov / var_bench if var_bench > 0 else 0.0
+    else:
+        beta = 0.0
+    alpha = mean_ret - beta * bench_mean
+
+    downside_dev = (
+        float(np.sqrt(np.mean(np.minimum(port_rets, 0.0) ** 2)) * ann) if len(port_rets) else 0.0
+    )
+    sortino = mean_ret / downside_dev if downside_dev > 0 else 0.0
+
+    active = port_rets - bench_rets
+    tracking_error = float(np.std(active, ddof=1) * ann) if len(active) > 1 else 0.0
+    information_ratio = (
+        float(np.mean(active) * TRADING_DAYS) / tracking_error if tracking_error > 0 else 0.0
+    )
+    treynor = mean_ret / beta if beta != 0 else 0.0
+
+    if len(port_rets):
+        var_95 = float(np.percentile(port_rets, 5))
+        tail = port_rets[port_rets <= var_95]
+        cvar_95 = float(np.mean(tail)) if len(tail) else var_95
+    else:
+        var_95 = cvar_95 = 0.0
+
+    return {
+        "sharpe_ratio": sharpe,
+        "sortino_ratio": sortino,
+        "beta": beta,
+        "alpha": alpha,
+        "max_drawdown": max_dd,
+        "var_95": abs(var_95),
+        "cvar_95": abs(cvar_95),
+        "treynor_ratio": treynor,
+        "information_ratio": information_ratio,
+        "calmar_ratio": mean_ret / max_dd if max_dd > 0 else 0.0,
+        "portfolio_volatility": port_vol,
+        "benchmark_volatility": bench_vol,
+    }
+
 @router.get(
     "",
     summary="List portfolios for user",
@@ -453,7 +531,6 @@ async def get_risk_metrics(
         if not current_user:
             raise HTTPException(status_code=401, detail="Unauthorized")
 
-        import numpy as np
 
         # Calculate real performance
         perf = await get_performance(current_user=current_user, db=db)
@@ -478,43 +555,7 @@ async def get_risk_metrics(
         port_vals = [float(p.portfolio_value) for p in perf.series]
         bench_vals = [float(p.benchmark_value) for p in perf.series]
 
-        # Returns
-        port_rets = np.diff(port_vals) / np.array(port_vals[:-1])
-        bench_rets = np.diff(bench_vals) / np.array(bench_vals[:-1])
-
-        # Volatility
-        port_vol = float(np.std(port_rets) * np.sqrt(252))
-        bench_vol = float(np.std(bench_rets) * np.sqrt(252))
-
-        # Sharpe
-        mean_ret = float(np.mean(port_rets) * 252)
-        sharpe = mean_ret / port_vol if port_vol > 0 else 0.0
-
-        # Max DD
-        cumulative = np.maximum.accumulate(port_vals)
-        drawdowns = (cumulative - port_vals) / cumulative
-        max_dd = float(np.max(drawdowns))
-
-        # Beta
-        cov = np.cov(port_rets, bench_rets)[0][1]
-        var_bench = np.var(bench_rets)
-        beta = float(cov / var_bench) if var_bench > 0 else 1.0
-
-        # Alpha
-        alpha = mean_ret - beta * float(np.mean(bench_rets) * 252)
-
-        # Sortino (downside vol)
-        downside = port_rets[port_rets < 0]
-        down_vol = float(np.std(downside) * np.sqrt(252)) if len(downside) > 0 else 0.0
-        sortino = mean_ret / down_vol if down_vol > 0 else sharpe
-
-        # VaR & CVaR 95%
-        var_95 = float(np.percentile(port_rets, 5))
-        cvar_95 = (
-            float(np.mean(port_rets[port_rets <= var_95]))
-            if len(port_rets[port_rets <= var_95]) > 0
-            else var_95
-        )
+        m = compute_risk_metrics(port_vals, bench_vals)
 
         import math
 
@@ -523,20 +564,7 @@ async def get_risk_metrics(
                 return Decimal("0.0")
             return Decimal(str(round(val, 4)))
 
-        return RiskMetricsResponse(
-            sharpe_ratio=safe_decimal(sharpe),
-            sortino_ratio=safe_decimal(sortino),
-            beta=safe_decimal(beta),
-            alpha=safe_decimal(alpha),
-            max_drawdown=safe_decimal(max_dd),
-            var_95=safe_decimal(abs(var_95)),
-            cvar_95=safe_decimal(abs(cvar_95)),
-            treynor_ratio=Decimal("0.0"),
-            information_ratio=Decimal("0.0"),
-            calmar_ratio=safe_decimal(mean_ret / max_dd if max_dd > 0 else 0.0),
-            portfolio_volatility=safe_decimal(port_vol),
-            benchmark_volatility=safe_decimal(bench_vol),
-        )
+        return RiskMetricsResponse(**{k: safe_decimal(v) for k, v in m.items()})
     except Exception as exc:
         raise HTTPException(
             status_code=500,

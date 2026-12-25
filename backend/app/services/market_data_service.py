@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import yfinance as yf
 
+from app.core.background import spawn
 from app.core.logging import get_logger
 from app.services.stock_universe import (
     ALL_STOCKS as _ALL_STOCKS,
@@ -313,9 +314,7 @@ class MarketDataService:
             valid_quotes = {k: v for k, v in batch_res.items() if v and isinstance(v, dict)}
             if valid_quotes:
                 try:
-                    asyncio.create_task(
-                        MarketDataService.persist_quote_snapshots_batch(valid_quotes)
-                    )
+                    spawn(MarketDataService.persist_quote_snapshots_batch(valid_quotes))
                 except Exception:
                     pass
 

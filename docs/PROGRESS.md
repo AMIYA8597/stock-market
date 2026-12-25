@@ -118,3 +118,24 @@
   3. HMM `max_iter=500`/`tol` never converges — modelling decision for the owner.
   4. `backend/.env` holds the PRODUCTION Supabase `DATABASE_URL`; local runs must override it (owner to switch it to docker-compose).
   5. Then items 3–12 of the previous session's list (price discrepancy, TATAMOTORS, NSE/heatmap, `/ready` Redis, debug `/ws_url`, ESLint, old SendGrid secrets, stash, security + UI pass, LinkedIn post).
+
+## Session: 2026-12-25 — second full-repo audit
+- **Branch / PR**: `fix/full-repo-audit-2` (link in the PR list; follows #87).
+- **Fixed (each has a regression test in `backend/tests/unit/test_audit2_*.py`)**:
+  - Authz: `/backtest/status|results/{job_id}` returned any user's job (now owner-scoped, 404 otherwise). `PATCH /admin/users/{id}/role` let an ADMIN make anyone OWNER or demote the OWNER, and change their own role. Invitations accepted any role string. `POST /market/instruments/sync-upstox` was anonymous (now org admin).
+  - Upstox OAuth: no `state` (anyone could replace the server-wide broker session); `login-url` was anonymous; `/auth/upstox/status` showed the operator's broker profile to every user (now admins only).
+  - `/ws/backtest-progress` crashed on every connection (imported a `BACKTEST_PROGRESS` that did not exist) and sent a fabricated `equity_value`. Backtests ran synchronously on the API event loop (froze all requests); now `asyncio.to_thread` with thread-safe progress.
+  - Fire-and-forget `asyncio.create_task` (could be GC'd mid-run) → `app/core/background.spawn`; stale-cache refreshes deduped with `spawn_once` (was one upstream fetch per request while stale).
+  - Alerts: web form created `RSI_OB` (never evaluated) or `PRICE_ABOVE ₹5` (fires instantly); UI offered volume/pattern/AI/cooldown options that do not exist; triggers wrote no AlertEvent/notification (history always empty); production evaluator ignored PERCENT_UP/DOWN. Now one shared rule module, API validation, AlertEvent + Notification on trigger, honest form. Terminal alerts pane appended the POST response as a row.
+  - Portfolio risk metrics: Sortino used std of losing days; beta mixed ddof (n/(n−1) bias) and invented 1.0 on a flat benchmark; Treynor/IR hard-coded 0. Screener RSI was Cutler's (not Wilder's) and read 100 on a flat series.
+  - WebSocket manager double-decremented the per-IP counter (freeing other connections' slots); IP map never shrank.
+  - `/readiness` returned 200 when the DB was down; `/api/v1/ready` was a permanent 503 in production (Redis intentionally unset); debug `/ws_url` returned `ws://localhost`.
+  - Dashboard performance chart leaked its chart + resize listener and never redrew on new data.
+  - `/market/instruments/status` loaded every instrument row to count them.
+- **Local CI**: ruff clean · mypy 161 files clean · pytest 478 passed · honesty guard passed · type-check + build passed · Playwright 21 passed. `alembic check` NOT run (Docker Desktop still unavailable); CI runs it. Tests were run with DATABASE_URL/MIGRATIONS_DATABASE_URL/INGEST_DATABASE_URL overridden to local SQLite because `backend/.env` still holds the production Supabase URL.
+- **Not fixed / open**:
+  1. `backend/.env` still points at production Supabase (owner to switch it to docker-compose).
+  2. `/portfolio/performance` fabricates a flat 100000 benchmark on calendar days when the benchmark fetch fails; needs an explicit "benchmark unavailable" field and UI label.
+  3. Organization invitations have no accept flow and return the raw token in the response.
+  4. Alert evaluation reads the latest QuoteSnapshot without a freshness bound.
+  5. Items 3–12 of the 2026-12-05 list still stand (price discrepancy, TATAMOTORS, NSE/heatmap, ESLint, old SendGrid secrets, stash, UI pass, LinkedIn post).

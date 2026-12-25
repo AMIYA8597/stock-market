@@ -9,6 +9,7 @@ import numpy as np
 from celery import shared_task
 from sqlalchemy import select
 
+from app.core.background import spawn
 from app.database.connection import async_session_factory
 from app.models.backtest import BacktestJob
 from app.models.market import OHLCV, Instrument
@@ -27,6 +28,10 @@ from research.backtesting.analytics import (
 from research.backtesting.engine import EventDrivenBacktester
 
 logger = logging.getLogger(__name__)
+
+# Latest progress (0-100) per job id for /ws/backtest-progress. Process-local:
+# readers fall back to the job row's status when the id is not here.
+BACKTEST_PROGRESS: dict[str, int] = {}
 
 
 async def run_backtest_async(job_id: str) -> None:
@@ -178,13 +183,20 @@ async def run_backtest_async(job_id: str) -> None:
                     kellys = np.ones(len(dates)) * 0.10
 
             # 4. Run Event-Driven Engine
-            def progress_cb(pct: int):
-                asyncio.create_task(
+            loop = asyncio.get_running_loop()
+
+            def _broadcast_progress(pct: int) -> None:
+                BACKTEST_PROGRESS[job_id] = pct
+                spawn(
                     ws_manager.broadcast(
                         "signals:backtest-progress",
                         {"job_id": job_id, "status": "RUNNING", "progress": pct},
                     )
                 )
+
+            def progress_cb(pct: int) -> None:
+                # Called from the worker thread below; hop back onto the loop.
+                loop.call_soon_threadsafe(_broadcast_progress, pct)
 
             backtester = EventDrivenBacktester(
                 prices=prices,
@@ -195,7 +207,9 @@ async def run_backtest_async(job_id: str) -> None:
                 target_vol=0.15,
             )
 
-            result = backtester.run(progress_callback=progress_cb)
+            # The engine is synchronous CPU work. Running it on the event loop
+            # froze every other request in the API process for the whole run.
+            result = await asyncio.to_thread(backtester.run, progress_callback=progress_cb)
 
             # 5. Compute Metrics
             dd, dd_dur = max_drawdown(result.equity_curve)
@@ -316,6 +330,7 @@ async def run_backtest_async(job_id: str) -> None:
             job.completed_at = datetime.now(UTC)
 
             await db.commit()
+            BACKTEST_PROGRESS.pop(job_id, None)
             await ws_manager.broadcast(
                 "signals:backtest-progress",
                 {"job_id": job_id, "status": "DONE", "progress": 100, "metrics": metrics},
@@ -329,6 +344,7 @@ async def run_backtest_async(job_id: str) -> None:
             job.results = {"error": str(e)}
             job.completed_at = datetime.now(UTC)
             await db.commit()
+            BACKTEST_PROGRESS.pop(job_id, None)
             await ws_manager.broadcast(
                 "signals:backtest-progress",
                 {"job_id": job_id, "status": "FAILED", "progress": 100, "error": str(e)},

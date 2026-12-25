@@ -443,7 +443,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
       }
     },
     "/api/v1/auth/upstox/status": {
@@ -503,6 +511,22 @@
                 }
               ],
               "title": "Error"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
             }
           }
         ],
@@ -2030,6 +2054,8 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
               "default": 20,
               "title": "Limit"
             }
@@ -2627,8 +2653,16 @@
           "instruments"
         ],
         "summary": "Sync Upstox Instruments",
-        "description": "Trigger Upstox NSE+BSE instrument master seed.\n\nDownloads instrument keys from Upstox's public CSV and upserts all\nEQ/INDEX rows into Exchange, Instrument, and InstrumentAlias tables.\nPass ?force=true to re-seed even if already done this session.",
+        "description": "Trigger Upstox NSE+BSE instrument master seed (organization admins only).\n\nDownloads instrument keys from Upstox's public CSV and upserts all\nEQ/INDEX rows into Exchange, Instrument, and InstrumentAlias tables.\nPass ?force=true to re-seed even if already done this session.",
         "operationId": "sync_upstox_instruments_api_v1_market_instruments_sync_upstox_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
             "name": "force",
@@ -2690,7 +2724,7 @@
           "debug"
         ],
         "summary": "Get Ws Url",
-        "description": "Return the WebSocket URL for clients.\n\nAllows front\u2011end to query the backend for the correct WS endpoint,\nwhich can be overridden via the `WEBSOCKET_URL` environment variable.",
+        "description": "Return the WebSocket URL for clients.\n\nUses `WEBSOCKET_URL` when it is configured. When it is still the localhost\ndevelopment default, derive the URL from the host that served this request\nso a deployed backend never tells clients to connect to ws://localhost.",
         "operationId": "get_ws_url_api_v1_websocket_url_ws_url_get",
         "responses": {
           "200": {
@@ -4991,17 +5025,15 @@
           "ai"
         ],
         "summary": "Train Endpoint",
-        "description": "Launch model training. Returns 503 if engine not available.",
+        "description": "Run ensemble training synchronously and report what actually trained.\n\nReturns 503 if the engine is unavailable. The response counts are measured\nduring this request; nothing is reported as started that did not run.",
         "operationId": "train_endpoint_api_v1_ai_train_post",
         "responses": {
-          "202": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
+                  "additionalProperties": true,
                   "type": "object",
                   "title": "Response Train Endpoint Api V1 Ai Train Post"
                 }
@@ -5134,10 +5166,6 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object",
                   "title": "Response Readiness Readiness Get"
                 }
               }
@@ -5177,6 +5205,7 @@
           },
           "threshold": {
             "type": "number",
+            "exclusiveMinimum": 0.0,
             "title": "Threshold"
           }
         },
@@ -5215,7 +5244,8 @@
           "threshold": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "null"
@@ -7487,8 +7517,15 @@
             "title": "Models"
           },
           "benchmark_ensemble_accuracy": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Benchmark Ensemble Accuracy"
           },
           "generated_at": {
@@ -7500,7 +7537,6 @@
         "type": "object",
         "required": [
           "models",
-          "benchmark_ensemble_accuracy",
           "generated_at"
         ],
         "title": "ModelAccuracyResponse",

@@ -49,40 +49,41 @@ async def readiness_check():
     dependencies: dict[str, str] = {"database": "down", "redis": "down"}
 
     db_ok = False
-    redis_ok = False
 
     from app.core.config import get_settings
 
-    get_settings()
-
-    # 1. Test SQLite connection (primary DB)
     try:
         async for db in get_db():
             await db.execute(text("SELECT 1"))
             db_ok = True
             break
     except Exception as e:
-        logger.warning(f"SQLite health check failed: {e}")
+        logger.warning(f"Database readiness check failed: {e}")
         db_ok = False
 
-    # 3. Test Redis connection (optional)
-    try:
-        redis = await get_redis()
-        redis_ok = bool(await redis.ping())
-        from app.database.redis_client import InMemoryCache
+    settings = get_settings()
+    # Production deliberately runs without Redis (REDIS_URL=""): rate limiting
+    # and caches use per-process fallbacks. Only a Redis that IS configured but
+    # unreachable makes the service not ready.
+    redis_configured = bool((settings.REDIS_URL or "").strip())
+    redis_ok = False
+    if redis_configured:
+        try:
+            from app.database.redis_client import InMemoryCache
 
-        if get_settings().is_production and isinstance(redis, InMemoryCache):
+            redis = await get_redis()
+            redis_ok = bool(await redis.ping()) and not isinstance(redis, InMemoryCache)
+        except Exception:
             redis_ok = False
-    except Exception:
-        redis_ok = False
 
     dependencies["database"] = "up" if db_ok else "down"
-    dependencies["redis"] = "up" if redis_ok else "down"
+    if not redis_configured:
+        dependencies["redis"] = "not_configured"
+    else:
+        dependencies["redis"] = "up" if redis_ok else "down"
 
-    # Production requires a shared Redis instance for rate limiting, pub/sub,
-    # and live-data fan-out. An in-memory fallback is not safe across Cloud Run
-    # instances and must not be reported as ready.
-    overall = "ready" if db_ok and (redis_ok or not get_settings().is_production) else "not_ready"
+    redis_blocks = settings.is_production and redis_configured and not redis_ok
+    overall = "ready" if db_ok and not redis_blocks else "not_ready"
     payload = {
         "status": overall,
         "dependencies": dependencies,

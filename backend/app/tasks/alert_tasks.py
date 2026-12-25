@@ -10,6 +10,7 @@ from app.database.connection import async_session_factory
 from app.models.alerts import Alert
 from app.models.instrument import Instrument
 from app.models.market import QuoteSnapshot
+from app.services.alert_rules import alert_condition_met, record_alert_trigger
 
 logger = logging.getLogger(__name__)
 
@@ -44,33 +45,15 @@ async def _evaluate_alerts():
                     continue
 
                 price = float(quote.price)
-                threshold = float(alert.threshold) if alert.threshold else None
+                prev = float(quote.previous_close) if quote.previous_close else None
+                threshold = float(alert.threshold) if alert.threshold is not None else None
 
-                triggered = False
-                if alert.alert_type == "PRICE_ABOVE" and threshold is not None:
-                    if price >= threshold:
-                        triggered = True
-                elif alert.alert_type == "PRICE_BELOW" and threshold is not None:
-                    if price <= threshold:
-                        triggered = True
-                elif alert.alert_type == "PERCENT_UP":
-                    base_price = float(quote.previous_close or 0)
-                    if base_price > 0 and ((price - base_price) / base_price * 100) >= threshold:
-                        triggered = True
-                elif alert.alert_type == "PERCENT_DOWN":
-                    base_price = float(quote.previous_close or 0)
-                    if base_price > 0 and ((base_price - price) / base_price * 100) >= threshold:
-                        triggered = True
-
-                if triggered:
-                    alert.is_active = False
-                    alert.last_triggered_at = datetime.now(UTC)
+                if alert_condition_met(alert.alert_type, threshold, price, prev):
+                    await record_alert_trigger(session, alert, symbol, price)
                     await session.commit()
 
                     logger.info(f"Alert {alert.id} TRIGGERED for {symbol} at {price}")
 
-                    # Deduplication / Notification state is saved as is_triggered=True
-                    # Notification Delivery
                     user_id = str(alert.user_id)
                     event_payload = {
                         "type": "alert.triggered",

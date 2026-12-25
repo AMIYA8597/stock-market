@@ -5,7 +5,7 @@ import time
 import uuid
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.config import get_settings
 from app.core.dependencies import get_current_user
@@ -78,14 +78,22 @@ def verify_ws_ticket(ticket: str) -> str | None:
 
 
 @router.get("/ws_url", tags=["debug"])
-async def get_ws_url() -> dict[str, str]:
+async def get_ws_url(request: Request) -> dict[str, str]:
     """Return the WebSocket URL for clients.
 
-    Allows front‑end to query the backend for the correct WS endpoint,
-    which can be overridden via the `WEBSOCKET_URL` environment variable.
+    Uses `WEBSOCKET_URL` when it is configured. When it is still the localhost
+    development default, derive the URL from the host that served this request
+    so a deployed backend never tells clients to connect to ws://localhost.
     """
-    settings = get_settings()
-    return {"ws_url": settings.WEBSOCKET_URL}
+    configured = get_settings().WEBSOCKET_URL
+    if "localhost" not in configured and "127.0.0.1" not in configured:
+        return {"ws_url": configured}
+    host = request.headers.get("x-forwarded-host") or request.url.netloc
+    if host.split(":")[0] in {"localhost", "127.0.0.1", "testserver"}:
+        return {"ws_url": configured}
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
+    ws_scheme = "wss" if proto in {"https", "wss"} else "ws"
+    return {"ws_url": f"{ws_scheme}://{host}/ws"}
 
 
 @router.post("/ticket", tags=["websocket"])

@@ -98,6 +98,16 @@ async def get_backtest_strategies():
     }
 
 
+_BACKGROUND_TASKS: set = set()
+
+
+def _caller_id(current_user) -> UUID:
+    """UUID of the authenticated caller (a User row, or a JWT-claims dict)."""
+    if isinstance(current_user, dict):
+        return UUID(str(current_user.get("sub")))
+    return UUID(str(getattr(current_user, "id", None) or current_user.user_id))
+
+
 @router.post("/run", response_model=BacktestRunResponse, status_code=202)
 async def post_backtest_run(
     request: BacktestRequest,
@@ -108,16 +118,10 @@ async def post_backtest_run(
     # organization, so every non-paying user got a 403.
     _rate_limit: None = Depends(get_rate_limiter(requests=2, window=60)),
 ) -> BacktestRunResponse:
-    user_id_str = (
-        str(current_user.get("sub"))
-        if isinstance(current_user, dict)
-        else str(getattr(current_user, "user_id", getattr(current_user, "id", None)))
-    )
-
     job_id = uuid4()
     new_job = BacktestJob(
         id=job_id,
-        user_id=UUID(user_id_str),
+        user_id=_caller_id(current_user),
         strategy_name=request.strategy_name,
         strategy_params=request.strategy_params or {},
         universe=request.universe,
@@ -137,7 +141,11 @@ async def post_backtest_run(
 
         from app.tasks.backtest_tasks import run_backtest_async
 
-        asyncio.create_task(run_backtest_async(str(job_id)))
+        # Keep a strong reference: the event loop only holds weak references
+        # to tasks, so an unreferenced task can be garbage-collected mid-run.
+        task = asyncio.create_task(run_backtest_async(str(job_id)))
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_TASKS.discard)
 
     days = max((request.date_to - request.date_from).days, 1)
     estimate = min(3600, 30 + len(request.universe) * days // 20)
@@ -163,7 +171,11 @@ async def get_backtest_status(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid job ID format.")
 
-    stmt = select(BacktestJob).where(BacktestJob.id == job_uuid)
+    # Scope to the caller: a job id alone must not expose another user's
+    # backtest (404, not 403, so ids of other users' jobs are not confirmed).
+    stmt = select(BacktestJob).where(
+        BacktestJob.id == job_uuid, BacktestJob.user_id == _caller_id(current_user)
+    )
     res = await db.execute(stmt)
     job = res.scalar_one_or_none()
 
@@ -193,7 +205,11 @@ async def get_backtest_results(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid job ID format.")
 
-    stmt = select(BacktestJob).where(BacktestJob.id == job_uuid)
+    # Scope to the caller: a job id alone must not expose another user's
+    # backtest (404, not 403, so ids of other users' jobs are not confirmed).
+    stmt = select(BacktestJob).where(
+        BacktestJob.id == job_uuid, BacktestJob.user_id == _caller_id(current_user)
+    )
     res = await db.execute(stmt)
     job = res.scalar_one_or_none()
 

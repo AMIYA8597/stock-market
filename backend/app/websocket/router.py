@@ -268,9 +268,9 @@ async def ws_backtest_progress(websocket: WebSocket, ticket: str):
 
     from sqlalchemy import select
 
-    from app.api.v1.backtest import BACKTEST_PROGRESS
     from app.database.connection import async_session_factory
     from app.models.backtest import BacktestJob
+    from app.tasks.backtest_tasks import BACKTEST_PROGRESS
     from app.websocket.ws_auth import authenticate_ws
 
     user_id_str = await authenticate_ws(websocket, ticket)
@@ -320,12 +320,10 @@ async def ws_backtest_progress(websocket: WebSocket, ticket: str):
                             res = await session.execute(stmt)
                             job = res.scalar_one_or_none()
                             if job:
-                                if job.status in ("COMPLETED", "DONE"):
-                                    pct = 100
-                                elif job.status == "FAILED":
+                                if job.status in ("COMPLETED", "DONE", "FAILED"):
                                     pct = 100
                                 else:
-                                    pct = 0
+                                    pct = int(job.progress or 0)
                             else:
                                 pct = 0
                     except Exception:
@@ -340,7 +338,6 @@ async def ws_backtest_progress(websocket: WebSocket, ticket: str):
                             "job_id": subscribed_job_id,
                             "pct": pct,
                             "current_date": datetime.now(UTC).date().isoformat(),
-                            "equity_value": round(1_000_000 * (1 + pct / 1000), 2),
                         },
                         "ts": datetime.now(UTC).isoformat(),
                         "source": "system",

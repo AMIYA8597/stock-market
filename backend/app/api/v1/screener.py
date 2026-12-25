@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_db
+from app.core.numeric import wilder_rsi
 from app.schemas.errors import ErrorCode, ErrorResponse
 from app.schemas.screener import (
     ScreenerPreset,
@@ -99,20 +100,8 @@ async def post_screener_run(
                     ((latest_price - prev_price) / prev_price * 100.0) if prev_price > 0 else 0.0
                 )
 
-                # Compute RSI-14
-                deltas = np.diff(closes)
-                if len(deltas) >= 14:
-                    gains = np.where(deltas > 0, deltas, 0.0)
-                    losses = np.where(deltas < 0, -deltas, 0.0)
-                    avg_gain = np.mean(gains[-14:])
-                    avg_loss = np.mean(losses[-14:])
-                    if avg_loss == 0:
-                        rsi_val = 100.0
-                    else:
-                        rs = avg_gain / avg_loss
-                        rsi_val = 100.0 - (100.0 / (1.0 + rs))
-                else:
-                    rsi_val = 50.0
+                # Compute RSI-14 (Wilder, matching charting RSI)
+                rsi_val = wilder_rsi(closes, 14)
 
                 # Compute momentum_21d
                 momentum_21d = (closes[-1] / closes[-22] - 1.0) if len(closes) >= 22 else 0.0
@@ -178,19 +167,7 @@ async def post_screener_run(
                         else 0.0
                     )
 
-                    deltas = np.diff(closes)
-                    if len(deltas) >= 14:
-                        gains = np.where(deltas > 0, deltas, 0.0)
-                        losses = np.where(deltas < 0, -deltas, 0.0)
-                        avg_gain = np.mean(gains[-14:])
-                        avg_loss = np.mean(losses[-14:])
-                        rsi_val = (
-                            100.0
-                            if avg_loss == 0
-                            else 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
-                        )
-                    else:
-                        rsi_val = 50.0
+                    rsi_val = wilder_rsi(closes, 14)
 
                     momentum_21d = (closes[-1] / closes[-22] - 1.0) if len(closes) >= 22 else 0.0
                     volume_ratio = (

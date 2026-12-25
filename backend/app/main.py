@@ -18,6 +18,7 @@ if _backend_root_str not in sys.path:
     sys.path.insert(0, _backend_root_str)
 
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -168,14 +169,20 @@ def create_app() -> FastAPI:
         return {"status": "running"}
 
     @_app.get("/readiness", tags=["health"])
-    async def readiness() -> dict[str, str]:
+    async def readiness() -> Any:
         try:
             from sqlalchemy import text
 
             async with async_session_factory() as session:
                 await session.execute(text("SELECT 1"))
         except Exception:
-            return {"status": "not_ready", "database": "unavailable"}
+            # A probe only looks at the status code: a 200 here would route
+            # traffic to an instance that cannot reach its database.
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=503, content={"status": "not_ready", "database": "unavailable"}
+            )
         return {"status": "ready", "database": "ok"}
 
     # Health check endpoint. Provider diagnostics are intentionally excluded:

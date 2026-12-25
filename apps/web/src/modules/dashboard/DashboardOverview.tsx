@@ -1,11 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { BellRing, BrainCircuit, ShieldCheck, TrendingUp, Wallet } from "lucide-react";
 import { createChart, ColorType, AreaSeries, LineSeries } from "lightweight-charts";
-import type { IChartApi, Time } from "lightweight-charts";
+import type { IChartApi, ISeriesApi, Time } from "lightweight-charts";
 
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input, Modal, Table, TableCell, TableHead, TableRow } from "@neuroquant/ui";
 import { alertsApi, paperTradingApi, portfolioApi } from "@/lib/api-client";
@@ -47,6 +47,57 @@ function formatRatio(value: number | null | undefined): string {
     return "--";
   }
   return Number(value).toFixed(2);
+}
+
+
+type PerformancePointView = { date: string; value: number; benchmark: number };
+
+// One chart per mount; data updates in place, and the chart plus its resize
+// listener are removed on unmount (the old inline ref leaked both and never
+// redrew when the performance data changed).
+function PerformanceChart({ series }: { series: PerformancePointView[] }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const benchRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const portRef = useRef<ISeriesApi<"Area"> | null>(null);
+
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    const chart = createChart(node, {
+      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)' },
+      grid: { vertLines: { color: 'rgba(255,255,255,0.08)' }, horzLines: { color: 'rgba(255,255,255,0.08)' } },
+      rightPriceScale: { borderVisible: false },
+      timeScale: { borderVisible: false, timeVisible: true },
+    });
+    chartRef.current = chart;
+    benchRef.current = chart.addSeries(LineSeries, { color: '#8B9BB4', lineWidth: 2 });
+    portRef.current = chart.addSeries(AreaSeries, {
+      lineColor: '#00D4F5', topColor: 'rgba(0, 212, 245, 0.35)', bottomColor: 'rgba(0, 212, 245, 0.02)', lineWidth: 2,
+    });
+    const resize = () => { chart.applyOptions({ width: node.clientWidth }); };
+    window.addEventListener('resize', resize);
+    return () => {
+      window.removeEventListener('resize', resize);
+      chart.remove();
+      chartRef.current = null;
+      benchRef.current = null;
+      portRef.current = null;
+    };
+  }, []);
+
+  const dataKey = series.map((d) => `${d.date}:${d.value}:${d.benchmark}`).join('|');
+  useEffect(() => {
+    if (!chartRef.current || !benchRef.current || !portRef.current) return;
+    // Use the real observation date as the time axis, not the array index.
+    const toTime = (isoDate: string): Time => isoDate.slice(0, 10) as Time;
+    benchRef.current.setData(series.map((d) => ({ time: toTime(d.date), value: d.benchmark })));
+    portRef.current.setData(series.map((d) => ({ time: toTime(d.date), value: d.value })));
+    chartRef.current.timeScale().fitContent();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataKey]);
+
+  return <div className="h-[320px]" ref={containerRef} />;
 }
 
 export function DashboardOverview(): JSX.Element {
@@ -294,40 +345,7 @@ export function DashboardOverview(): JSX.Element {
           </CardHeader>
           <CardContent>
             <div className="h-[320px]">
-              <div className="h-[320px]" ref={(node) => {
-                if (node) {
-                  // Only run once when the node mounts or data changes
-                  const nodeWithChart = node as HTMLDivElement & { _chart?: IChartApi };
-                  if (nodeWithChart._chart) return;
-                  const chart = createChart(node, {
-                    layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)' },
-                    grid: { vertLines: { color: 'rgba(255,255,255,0.08)' }, horzLines: { color: 'rgba(255,255,255,0.08)' } },
-                    rightPriceScale: { borderVisible: false },
-                    timeScale: { borderVisible: false, timeVisible: true }
-                  });
-                  nodeWithChart._chart = chart;
-
-                  const benchmarkSeries = chart.addSeries(LineSeries, {
-                    color: '#8B9BB4', lineWidth: 2
-                  });
-                  const portfolioSeries = chart.addSeries(AreaSeries, {
-                    lineColor: '#00D4F5', topColor: 'rgba(0, 212, 245, 0.35)', bottomColor: 'rgba(0, 212, 245, 0.02)', lineWidth: 2
-                  });
-
-                  // Use the real observation date as the chart's time axis, not
-                  // the array index — an index has no relationship to actual
-                  // elapsed time and would misrepresent uneven-interval data.
-                  const toTime = (isoDate: string): Time => isoDate.slice(0, 10) as Time;
-                  const benchData = performanceSeries.map((d) => ({ time: toTime(d.date), value: d.benchmark }));
-                  const portData = performanceSeries.map((d) => ({ time: toTime(d.date), value: d.value }));
-                  benchmarkSeries.setData(benchData);
-                  portfolioSeries.setData(portData);
-                  chart.timeScale().fitContent();
-
-                  const resize = () => { chart.applyOptions({ width: node.clientWidth }); };
-                  window.addEventListener('resize', resize);
-                }
-              }} />
+              <PerformanceChart series={performanceSeries} />
             </div>
           </CardContent>
         </Card>

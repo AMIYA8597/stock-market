@@ -5,6 +5,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.core.background import spawn_once
 from app.core.config import get_settings
 from app.database.redis_client import cache_get, cache_set, get_redis_client
 from app.services.ingestion.base import (
@@ -65,7 +66,7 @@ class ProviderManager:
             )
             if (datetime.now(UTC) - as_of).total_seconds() > self.ttls["quote"]:
                 # Stale: kick off background refresh, return stale for now
-                asyncio.create_task(self._fetch_and_cache_quote(symbol, cache_key))
+                spawn_once(f"refresh:{cache_key}", self._fetch_and_cache_quote(symbol, cache_key))
             return Quote(
                 symbol=cached["symbol"],
                 price=cached["price"],
@@ -119,8 +120,9 @@ class ProviderManager:
         if cached:
             as_of = datetime.fromisoformat(cached["as_of"])
             if (datetime.now(UTC) - as_of).total_seconds() > ttl_seconds:
-                asyncio.create_task(
-                    self._fetch_and_cache_ohlcv(symbol, interval, start, end, cache_key)
+                spawn_once(
+                    f"refresh:{cache_key}",
+                    self._fetch_and_cache_ohlcv(symbol, interval, start, end, cache_key),
                 )
 
             bars = []
