@@ -7,7 +7,7 @@ Only the conditions below are evaluated anywhere. The API rejects any other
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -18,6 +18,38 @@ SUPPORTED_ALERT_TYPES: dict[str, str] = {
     "PERCENT_UP": "Up % from previous close",
     "PERCENT_DOWN": "Down % from previous close",
 }
+
+
+# A quote older than this is not evidence of the current price. Without a bound
+# an alert created on a symbol whose ingestion stopped days ago would fire on
+# that old price the moment it was created.
+MAX_QUOTE_AGE = timedelta(minutes=15)
+
+
+def _as_utc(ts: datetime) -> datetime:
+    return ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts
+
+
+def quote_is_fresh(
+    observed_at: datetime | None,
+    provider_timestamp: datetime | None = None,
+    now: datetime | None = None,
+    max_age: timedelta = MAX_QUOTE_AGE,
+) -> bool:
+    """True when a stored quote may be used to trigger alerts.
+
+    ``observed_at`` is when we fetched it; ``provider_timestamp`` is when the
+    provider says the price happened (a cached provider quote can be hours old
+    even though we fetched it just now). The older of the two must be within
+    ``max_age``. Naive timestamps (SQLite) are treated as UTC; timestamps more
+    than a minute in the future are rejected as clock errors.
+    """
+    stamps = [_as_utc(t) for t in (observed_at, provider_timestamp) if t is not None]
+    if not stamps:
+        return False
+    now = now or datetime.now(UTC)
+    age = now - min(stamps)
+    return timedelta(minutes=-1) <= age <= max_age
 
 
 def alert_condition_met(

@@ -4,16 +4,31 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, EmailStr
-from sqlalchemy import select
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import require_role
-from app.core.security import RequestContext, get_current_context
+from app.core.security import (
+    RequestContext,
+    get_current_context,
+    invalidate_auth_context_cache,
+)
 from app.database.connection import get_db
 from app.models.identity import ApiKey, Invitation, Organization, OrgMember, User
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
+
+INVITATION_TTL = timedelta(days=7)
+
+
+def _normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def _as_utc(ts: datetime) -> datetime:
+    # SQLite returns naive datetimes; they are stored as UTC.
+    return ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts
 
 class OrganizationResponse(BaseModel):
     id: str
@@ -102,13 +117,30 @@ async def invite_member(
     if role == "OWNER" and ctx.organization_role != "OWNER":
         raise HTTPException(status_code=403, detail="Only the organization owner can invite an owner.")
 
-    # Check if already invited
+    email = _normalize_email(payload.email)
     org_uuid = uuid.UUID(org_id)
-    existing_invite = await db.execute(
-        select(Invitation).where(Invitation.organization_id == org_uuid, Invitation.email == payload.email, Invitation.status == "pending")
+    now = datetime.now(UTC)
+
+    already_member = await db.execute(
+        select(OrgMember.id)
+        .join(User, User.id == OrgMember.user_id)
+        .where(OrgMember.organization_id == org_uuid, func.lower(User.email) == email)
     )
-    if existing_invite.first():
-        raise HTTPException(status_code=409, detail="Invitation already pending")
+    if already_member.first():
+        raise HTTPException(status_code=409, detail="User is already a member")
+
+    # A pending invitation that has expired must not block a fresh one.
+    existing = await db.execute(
+        select(Invitation).where(
+            Invitation.organization_id == org_uuid,
+            func.lower(Invitation.email) == email,
+            Invitation.status == "pending",
+        )
+    )
+    for inv in existing.scalars().all():
+        if _as_utc(inv.expires_at) > now:
+            raise HTTPException(status_code=409, detail="Invitation already pending")
+        inv.status = "expired"
 
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
@@ -116,17 +148,158 @@ async def invite_member(
     invitation = Invitation(
         organization_id=org_uuid,
         inviter_id=uuid.UUID(ctx.user_id),
-        email=payload.email,
+        email=email,
         role=role,
         token_hash=token_hash,
         status="pending",
-        expires_at=datetime.now(UTC) + timedelta(days=7)
+        expires_at=now + INVITATION_TTL,
     )
     db.add(invitation)
     await db.commit()
 
-    # In real world, send email with `token` here
-    return {"success": True, "message": "Invitation created", "token": token}
+    # No invitation email is sent: the platform has no outbound mail
+    # configured. The inviting admin gets the code exactly once (only its
+    # SHA-256 is stored) and shares it; the invitee redeems it with
+    # POST /organizations/invitations/accept while signed in with this email.
+    return {
+        "success": True,
+        "message": "Invitation created. No email was sent; share this one-time code with the invitee.",
+        "invitation_id": str(invitation.id),
+        "email_sent": False,
+        "token": token,
+        "expires_at": invitation.expires_at.isoformat(),
+    }
+
+
+class InvitationResponse(BaseModel):
+    id: str
+    email: str
+    role: str
+    status: str
+    expires_at: datetime
+    created_at: datetime | None
+
+
+def _effective_status(inv: Invitation, now: datetime) -> str:
+    if inv.status == "pending" and _as_utc(inv.expires_at) <= now:
+        return "expired"
+    return inv.status
+
+
+@router.get("/{org_id}/invitations", response_model=list[InvitationResponse])
+async def list_invitations(
+    org_id: str,
+    ctx: RequestContext = Depends(require_role("ADMIN")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Invitations of the caller's organization. Codes are never returned again."""
+    if ctx.organization_id != org_id:
+        raise HTTPException(status_code=403, detail="Cross-organization access denied")
+    result = await db.execute(
+        select(Invitation)
+        .where(Invitation.organization_id == uuid.UUID(org_id))
+        .order_by(Invitation.created_at.desc())
+    )
+    now = datetime.now(UTC)
+    return [
+        InvitationResponse(
+            id=str(inv.id),
+            email=inv.email,
+            role=inv.role,
+            status=_effective_status(inv, now),
+            expires_at=inv.expires_at,
+            created_at=inv.created_at,
+        )
+        for inv in result.scalars().all()
+    ]
+
+
+@router.delete("/{org_id}/invitations/{invitation_id}")
+async def revoke_invitation(
+    org_id: str,
+    invitation_id: str,
+    ctx: RequestContext = Depends(require_role("ADMIN")),
+    db: AsyncSession = Depends(get_db),
+):
+    if ctx.organization_id != org_id:
+        raise HTTPException(status_code=403, detail="Cross-organization access denied")
+    try:
+        inv_uuid = uuid.UUID(invitation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Invitation not found") from exc
+    result = await db.execute(
+        select(Invitation).where(
+            Invitation.id == inv_uuid, Invitation.organization_id == uuid.UUID(org_id)
+        )
+    )
+    inv = result.scalars().first()
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    if inv.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Invitation is already {inv.status}")
+    inv.status = "revoked"
+    await db.commit()
+    return {"success": True, "status": "revoked"}
+
+
+class AcceptInvitationRequest(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+
+
+@router.post("/invitations/accept")
+async def accept_invitation(
+    payload: AcceptInvitationRequest,
+    ctx: RequestContext = Depends(get_current_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Redeem an invitation code. The signed-in user's email must match the invite."""
+    if not ctx.user_id:
+        raise HTTPException(status_code=401, detail="Sign in to accept an invitation")
+    user = await db.get(User, uuid.UUID(ctx.user_id))
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to accept an invitation")
+
+    token_hash = hashlib.sha256(payload.token.strip().encode()).hexdigest()
+    result = await db.execute(select(Invitation).where(Invitation.token_hash == token_hash))
+    inv = result.scalars().first()
+    # Same answer for unknown codes and other people's codes so codes cannot be probed.
+    if inv is None or _normalize_email(inv.email) != _normalize_email(user.email):
+        raise HTTPException(status_code=404, detail="Invitation not found")
+
+    now = datetime.now(UTC)
+    if inv.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Invitation is already {inv.status}")
+    if _as_utc(inv.expires_at) <= now:
+        inv.status = "expired"
+        await db.commit()
+        raise HTTPException(status_code=410, detail="Invitation has expired")
+
+    existing = await db.execute(
+        select(OrgMember).where(
+            OrgMember.organization_id == inv.organization_id, OrgMember.user_id == user.id
+        )
+    )
+    if existing.scalars().first() is not None:
+        raise HTTPException(status_code=409, detail="You are already a member of this organization")
+
+    db.add(
+        OrgMember(
+            organization_id=inv.organization_id,
+            user_id=user.id,
+            role=inv.role.upper(),
+            status="active",
+        )
+    )
+    inv.status = "accepted"
+    inv.accepted_by_id = user.id
+    inv.accepted_at = now
+    await db.commit()
+    invalidate_auth_context_cache()
+    return {
+        "success": True,
+        "organization_id": str(inv.organization_id),
+        "role": inv.role.upper(),
+    }
 
 # API Keys
 class ApiKeyCreate(BaseModel):
