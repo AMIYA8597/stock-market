@@ -75,9 +75,10 @@ class PerformancePoint(BaseModel):
 
     date: datetime
     portfolio_value: Decimal = Field(...)
-    benchmark_value: Decimal = Field(...)
+    # None when the benchmark history could not be fetched; never a placeholder.
+    benchmark_value: Decimal | None = Field(None)
     daily_return: Decimal = Field(...)
-    benchmark_return: Decimal = Field(...)
+    benchmark_return: Decimal | None = Field(None)
 
 
 class PerformanceResponse(BaseModel):
@@ -87,8 +88,12 @@ class PerformanceResponse(BaseModel):
     start_date: datetime
     end_date: datetime
     total_return: Decimal = Field(...)
-    benchmark_return: Decimal = Field(...)
-    excess_return: Decimal = Field(...)
+    benchmark_return: Decimal | None = Field(None)
+    excess_return: Decimal | None = Field(None)
+    benchmark_symbol: str = Field("^NSEI", description="Benchmark index ticker")
+    benchmark_available: bool = Field(
+        True, description="False when benchmark history was unavailable; benchmark fields are null"
+    )
 
 
 # ─────────────────────────────────────────────────────────────━━
@@ -101,16 +106,18 @@ class RiskMetricsResponse(BaseModel):
 
     sharpe_ratio: Decimal = Field(...)
     sortino_ratio: Decimal = Field(...)
-    beta: Decimal = Field(...)
-    alpha: Decimal = Field(...)
+    # Benchmark-relative fields are None when the benchmark is unavailable.
+    beta: Decimal | None = Field(None)
+    alpha: Decimal | None = Field(None)
     max_drawdown: Decimal = Field(...)
     var_95: Decimal = Field(..., description="Value at Risk 95%")
     cvar_95: Decimal = Field(..., description="Conditional VaR 95% (Expected Shortfall)")
-    treynor_ratio: Decimal = Field(...)
-    information_ratio: Decimal = Field(...)
+    treynor_ratio: Decimal | None = Field(None)
+    information_ratio: Decimal | None = Field(None)
     calmar_ratio: Decimal = Field(...)
     portfolio_volatility: Decimal = Field(..., ge=0)
-    benchmark_volatility: Decimal = Field(..., ge=0)
+    benchmark_volatility: Decimal | None = Field(None, ge=0)
+    benchmark_available: bool = Field(True)
 
 
 # ─────────────────────────────────────────────────────────────━━

@@ -50,7 +50,7 @@ function formatRatio(value: number | null | undefined): string {
 }
 
 
-type PerformancePointView = { date: string; value: number; benchmark: number };
+type PerformancePointView = { date: string; value: number; benchmark: number | null };
 
 // One chart per mount; data updates in place, and the chart plus its resize
 // listener are removed on unmount (the old inline ref leaked both and never
@@ -91,7 +91,12 @@ function PerformanceChart({ series }: { series: PerformancePointView[] }) {
     if (!chartRef.current || !benchRef.current || !portRef.current) return;
     // Use the real observation date as the time axis, not the array index.
     const toTime = (isoDate: string): Time => isoDate.slice(0, 10) as Time;
-    benchRef.current.setData(series.map((d) => ({ time: toTime(d.date), value: d.benchmark })));
+    // Days without a benchmark value are left out, never plotted as a placeholder.
+    benchRef.current.setData(
+      series
+        .filter((d): d is PerformancePointView & { benchmark: number } => d.benchmark !== null)
+        .map((d) => ({ time: toTime(d.date), value: d.benchmark }))
+    );
     portRef.current.setData(series.map((d) => ({ time: toTime(d.date), value: d.value })));
     chartRef.current.timeScale().fitContent();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -243,7 +248,7 @@ export function DashboardOverview(): JSX.Element {
         date: point.date,
         day: new Date(point.date).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
         value: Number(point.portfolio_value ?? 0),
-        benchmark: Number(point.benchmark_value ?? 0),
+        benchmark: point.benchmark_value,
       }))
     : [];
 
@@ -338,9 +343,18 @@ export function DashboardOverview(): JSX.Element {
             <div className="flex items-center justify-between gap-4">
               <div>
                 <CardTitle>Equity Curve</CardTitle>
-                <CardDescription>Live portfolio value vs benchmark, using the current backend contract.</CardDescription>
+                <CardDescription>
+                  {performance && !performance.benchmark_available
+                    ? "Current holdings revalued over recent sessions. Benchmark (NIFTY 50) data unavailable — not shown."
+                    : "Current holdings revalued over recent sessions vs NIFTY 50."}
+                </CardDescription>
               </div>
-              <Badge variant="secondary">{performanceSeries.length} points</Badge>
+              <div className="flex items-center gap-2">
+                {performance && !performance.benchmark_available ? (
+                  <Badge variant="warning">Benchmark unavailable</Badge>
+                ) : null}
+                <Badge variant="secondary">{performanceSeries.length} points</Badge>
+              </div>
             </div>
           </CardHeader>
           <CardContent>

@@ -525,6 +525,33 @@ export const predictionsApi = {
 
 // ─── Portfolio ──────────────────────────────────────
 
+
+export interface PortfolioPerformancePointView {
+  date: string;
+  portfolio_value: number;
+  benchmark_value: number | null;
+  daily_return: number;
+  benchmark_return: number | null;
+}
+
+export interface PortfolioPerformance {
+  series: PortfolioPerformancePointView[];
+  start_date: string;
+  end_date: string;
+  total_return: number;
+  benchmark_return: number | null;
+  excess_return: number | null;
+  benchmark_symbol: string;
+  benchmark_available: boolean;
+}
+
+/** Number from a JSON number or numeric string; null for null/empty/non-numeric. */
+export function toNumberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 export const portfolioApi = {
   list(): Promise<Portfolio[]> {
     return fetchApi("/portfolio");
@@ -534,8 +561,25 @@ export const portfolioApi = {
     return fetchApi(`/portfolio/${id}`);
   },
 
-  getPerformance(): Promise<{series: any[], start_date: string, end_date: string, total_return: number, benchmark_return: number, excess_return: number}> {
-    return fetchApi("/portfolio/performance");
+  getPerformance(): Promise<PortfolioPerformance> {
+    // Decimals arrive as JSON strings; benchmark fields are null when the
+    // benchmark history was unavailable (never a placeholder value).
+    return fetchApi<UnknownRecord>("/portfolio/performance").then((raw) => ({
+      series: (Array.isArray(raw.series) ? (raw.series as UnknownRecord[]) : []).map((p) => ({
+        date: String(p.date ?? ""),
+        portfolio_value: toNumberOrNull(p.portfolio_value) ?? 0,
+        benchmark_value: toNumberOrNull(p.benchmark_value),
+        daily_return: toNumberOrNull(p.daily_return) ?? 0,
+        benchmark_return: toNumberOrNull(p.benchmark_return),
+      })),
+      start_date: String(raw.start_date ?? ""),
+      end_date: String(raw.end_date ?? ""),
+      total_return: toNumberOrNull(raw.total_return) ?? 0,
+      benchmark_return: toNumberOrNull(raw.benchmark_return),
+      excess_return: toNumberOrNull(raw.excess_return),
+      benchmark_symbol: typeof raw.benchmark_symbol === "string" ? raw.benchmark_symbol : "^NSEI",
+      benchmark_available: raw.benchmark_available !== false,
+    }));
   },
 
 
@@ -560,8 +604,22 @@ export const portfolioApi = {
     });
   },
 
-  getRisk(portfolioId: number): Promise<RiskMetrics> {
-    return fetchApi(`/portfolio/${portfolioId}/risk-metrics`);
+  getRisk(portfolioId: number): Promise<RiskMetrics & { benchmark_available: boolean }> {
+    // The backend sends Decimals as strings ("1.25"); without converting them
+    // Number.isFinite()/typeof checks in the UI rejected every value and the
+    // Sharpe/Sortino/Beta tiles always showed "--".
+    return fetchApi<UnknownRecord>(`/portfolio/${portfolioId}/risk-metrics`).then((raw) => ({
+      var_95: toNumberOrNull(raw.var_95) ?? 0,
+      var_99: toNumberOrNull(raw.var_99) ?? 0,
+      cvar_95: toNumberOrNull(raw.cvar_95) ?? 0,
+      max_drawdown: toNumberOrNull(raw.max_drawdown) ?? 0,
+      sharpe_ratio: toNumberOrNull(raw.sharpe_ratio),
+      sortino_ratio: toNumberOrNull(raw.sortino_ratio),
+      beta: toNumberOrNull(raw.beta),
+      alpha: toNumberOrNull(raw.alpha),
+      correlation_matrix: null,
+      benchmark_available: raw.benchmark_available !== false,
+    }));
   },
 
   optimize(data: OptimizeRequest): Promise<OptimizeResponse> {
