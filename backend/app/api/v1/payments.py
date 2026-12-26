@@ -4,6 +4,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -179,6 +180,177 @@ async def cancel_subscription(
     return {"status": "pending_cancellation", "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None}
 
 
+# Razorpay sends these for a one-time order once the money has been taken.
+# payment.authorized is deliberately absent: an authorized payment can still be
+# released without capture, so it must not grant a plan.
+PAID_ORDER_EVENTS = frozenset({"order.paid", "payment.captured"})
+SUBSCRIPTION_EVENTS = frozenset(
+    {"subscription.activated", "subscription.charged", "subscription.cancelled", "subscription.halted"}
+)
+
+
+def _entity(inner: dict[str, Any], name: str) -> dict[str, Any]:
+    """Return ``payload.<name>.entity`` of a webhook body, tolerating explicit nulls."""
+    wrapper = inner.get(name)
+    entity = wrapper.get("entity") if isinstance(wrapper, dict) else None
+    return entity if isinstance(entity, dict) else {}
+
+
+def _mark(audit: PaymentEvent, status: str, error: str | None = None) -> None:
+    audit.processing_status = status
+    audit.error_message = error[:1024] if error else None
+    if status == "processed":
+        audit.processed_at = datetime.now(UTC)
+
+
+async def _activate_intent(db: AsyncSession, intent: PaymentEvent, razorpay_payment_id: str) -> None:
+    """Mark a paid intent processed and give its organization the plan it paid for.
+
+    /confirm and the webhook both call this with the intent row locked
+    (SELECT ... FOR UPDATE), so whichever arrives second sees "processed" and
+    does not activate again.
+
+    ``provider_subscription_id`` keeps the id of the order that created the
+    subscription. This integration sells one-time Razorpay orders, so there is
+    no Razorpay subscription id to store; order events never read this column,
+    they are matched through the intent's ``provider_order_id`` instead.
+    """
+    payload: dict[str, Any] = dict(intent.payload) if isinstance(intent.payload, dict) else {}
+    payload["razorpay_payment_id"] = razorpay_payment_id
+    intent.payload = payload
+    intent.processing_status = "processed"
+    intent.processed_at = datetime.now(UTC)
+    intent.error_message = None
+
+    plan_id = payload.get("plan_id")
+    organization_id = payload.get("organization_id")
+    if not plan_id or not organization_id:
+        return
+    org_id = uuid.UUID(str(organization_id))
+    sub_result = await db.execute(
+        select(OrganizationSubscription).where(OrganizationSubscription.organization_id == org_id)
+    )
+    sub = sub_result.scalar_one_or_none()
+    if sub is None:
+        db.add(
+            OrganizationSubscription(
+                organization_id=org_id,
+                plan_id=uuid.UUID(str(plan_id)),
+                status="active",
+                provider="razorpay",
+                provider_subscription_id=payload.get("provider_order_id") or None,
+            )
+        )
+    else:
+        sub.plan_id = uuid.UUID(str(plan_id))
+        sub.status = "active"
+
+
+async def _apply_paid_order_event(db: AsyncSession, audit: PaymentEvent, inner: dict[str, Any]) -> None:
+    """Grant the plan for a Razorpay order that has been paid.
+
+    The browser normally confirms a payment through /confirm, but that call
+    never happens if the tab closes or the network drops after checkout. This
+    event is Razorpay's server-to-server record of the same payment.
+    """
+    payment = _entity(inner, "payment")
+    order = _entity(inner, "order")
+    order_id = str(payment.get("order_id") or order.get("id") or "")
+    payment_id = str(payment.get("id") or "")
+    if not order_id or not payment_id:
+        _mark(audit, "ignored", "Event has no order id or payment id")
+        return
+    if payment.get("status") != "captured":
+        _mark(audit, "ignored", f"Payment {payment_id} is not captured")
+        return
+
+    intent_result = await db.execute(
+        select(PaymentEvent)
+        .where(
+            PaymentEvent.event_type == "intent.created",
+            PaymentEvent.payload["provider_order_id"].as_string() == order_id,
+        )
+        .with_for_update()
+    )
+    intent = intent_result.scalar_one_or_none()
+    if intent is None:
+        _mark(audit, "ignored", f"No payment intent for order {order_id}")
+        return
+    intent_payload: dict[str, Any] = intent.payload if isinstance(intent.payload, dict) else {}
+    if intent.processing_status == "processed":
+        recorded = intent_payload.get("razorpay_payment_id")
+        if recorded and recorded != payment_id:
+            # A second captured payment for an order that was already paid: the
+            # customer may have been charged twice, and a person has to refund it.
+            logger.critical(
+                "Razorpay order %s was already paid by %s; payment %s was also captured and needs review",
+                order_id,
+                recorded,
+                payment_id,
+            )
+            _mark(audit, "failed", f"Order {order_id} was already paid by {recorded}; {payment_id} needs review")
+            return
+        # /confirm, or an earlier event for the same payment, already granted it.
+        _mark(audit, "processed")
+        return
+    if intent.processing_status not in ("pending", "failed"):
+        # test_mode intents have no real Razorpay order behind them and are never
+        # activated from here. "failed" only means the browser sent a bad or
+        # missing checkout signature; a captured payment for this order still
+        # proves it was paid.
+        _mark(audit, "ignored", f"Intent {intent.provider_event_id} is {intent.processing_status}")
+        return
+
+    amount_inr = intent_payload.get("amount_inr")
+    # Intents created before amount_inr was recorded have no amount to compare;
+    # Razorpay itself refuses payments that differ from the order amount.
+    expected = int(round(float(amount_inr) * 100)) if amount_inr is not None else None
+    try:
+        paid: int | None = int(payment.get("amount"))
+    except (TypeError, ValueError):
+        paid = None
+    currency = payment.get("currency")
+    expected_currency = intent_payload.get("currency", "INR")
+    if (expected is not None and paid != expected) or (currency and currency != expected_currency):
+        logger.critical(
+            "Razorpay payment %s for order %s does not match its intent: paid %s %s, expected %s %s",
+            payment_id,
+            order_id,
+            paid,
+            currency,
+            expected,
+            expected_currency,
+        )
+        _mark(audit, "failed", f"Paid {paid} {currency}, intent expects {expected} {expected_currency}")
+        return
+
+    await _activate_intent(db, intent, payment_id)
+    _mark(audit, "processed")
+
+
+async def _apply_subscription_event(
+    db: AsyncSession, audit: PaymentEvent, event_type: str, inner: dict[str, Any]
+) -> None:
+    """Razorpay Subscriptions events.
+
+    This integration creates one-time orders, not Razorpay subscriptions, so
+    these arrive only if Razorpay Subscriptions are adopted later.
+    """
+    sub_id = _entity(inner, "subscription").get("id")
+    if not sub_id:
+        _mark(audit, "ignored", "Event has no subscription id")
+        return
+    sub_result = await db.execute(
+        select(OrganizationSubscription).where(OrganizationSubscription.provider_subscription_id == str(sub_id))
+    )
+    sub = sub_result.scalar_one_or_none()
+    if sub is None:
+        _mark(audit, "ignored", f"Subscription {sub_id} not found")
+        return
+    sub.status = "active" if event_type in ("subscription.activated", "subscription.charged") else "cancelled"
+    _mark(audit, "processed")
+
+
 @router.post("/webhook")
 async def razorpay_webhook(
     request: Request,
@@ -217,20 +389,31 @@ async def razorpay_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Invalid webhook payload")
 
-    event_type = str(payload.get("event", "unknown"))
-    provider_event_id = str(payload.get("id") or f"unverified_{uuid.uuid4()}")
+    event_type = str(payload.get("event") or "unknown")[:100]
+    # Razorpay identifies an event by the x-razorpay-event-id header, which its
+    # automatic retries keep; event bodies have no top-level "id" (the body id
+    # stays as a fallback for other senders). An unverified request gets a
+    # random id, so it can never occupy, and thereby suppress, a real event's id.
+    claimed_event_id = str(request.headers.get("x-razorpay-event-id") or payload.get("id") or "").strip()
+    if not is_verified:
+        provider_event_id = f"unverified_{uuid.uuid4()}"
+    elif claimed_event_id:
+        provider_event_id = claimed_event_id[:255]
+    else:
+        provider_event_id = f"no_event_id_{uuid.uuid4()}"
     logger.info(f"Billing webhook received: event={event_type}, verified={is_verified}")
 
-    # Razorpay redelivers events on any non-2xx or timeout. provider_event_id is
-    # unique, so a redelivery must be acknowledged here, not re-inserted (which
-    # would fail with an IntegrityError and trigger more redeliveries).
-    existing = await db.execute(
-        select(PaymentEvent.id).where(PaymentEvent.provider_event_id == provider_event_id)
-    )
-    if existing.first() is not None:
-        return {"status": "duplicate"}
+    if is_verified:
+        # Razorpay redelivers events on any non-2xx or timeout. provider_event_id
+        # is unique, so a redelivery must be acknowledged here, not re-inserted
+        # (which would fail with an IntegrityError and trigger more redeliveries).
+        existing = await db.execute(
+            select(PaymentEvent.id).where(PaymentEvent.provider_event_id == provider_event_id)
+        )
+        if existing.first() is not None:
+            return {"status": "duplicate"}
 
-    # 2. Log to Audit Table (regardless of verification)
+    # Every request is recorded, verified or not.
     audit = PaymentEvent(
         provider="razorpay",
         provider_event_id=provider_event_id,
@@ -245,38 +428,25 @@ async def razorpay_webhook(
         await db.commit()
         raise HTTPException(status_code=400, detail="Invalid webhook signature")
 
-    # 3. Process events (tolerate explicit nulls anywhere in the nested body)
-    inner = payload.get("payload") or {}
-    sub_entity = ((inner.get("subscription") or {}).get("entity")) or {}
-    sub_id = sub_entity.get("id") if isinstance(sub_entity, dict) else None
-
-    if sub_id and event_type in [
-        "subscription.activated",
-        "subscription.charged",
-        "subscription.cancelled",
-        "subscription.halted",
-    ]:
-        sub_result = await db.execute(
-            select(OrganizationSubscription).where(OrganizationSubscription.provider_subscription_id == sub_id)
-        )
-        sub = sub_result.scalar_one_or_none()
-        if sub:
-            if event_type in ["subscription.activated", "subscription.charged"]:
-                sub.status = "active"
-            elif event_type in ["subscription.cancelled", "subscription.halted"]:
-                sub.status = "cancelled"
-            audit.processing_status = "processed"
-            audit.processed_at = datetime.now(UTC)
-        else:
-            audit.processing_status = "ignored"
-            audit.error_message = f"Subscription {sub_id} not found"
+    # Tolerate explicit nulls anywhere in the nested body.
+    inner = payload.get("payload")
+    inner = inner if isinstance(inner, dict) else {}
+    if event_type in PAID_ORDER_EVENTS:
+        await _apply_paid_order_event(db, audit, inner)
+    elif event_type in SUBSCRIPTION_EVENTS:
+        await _apply_subscription_event(db, audit, event_type, inner)
+    else:
+        _mark(audit, "ignored", f"Unhandled event type {event_type}")
 
     await db.commit()
     return {"status": "ok"}  # honesty: allow (returned after a real webhook state transition + commit above)
 
 class IntentPayload(BaseModel):
     plan_id: str
-    method: str
+    # The customer picks UPI, card or netbanking inside Razorpay Checkout, after
+    # the order exists, so the web client does not send this. It was required,
+    # which made every web checkout fail validation with a 422.
+    method: str | None = None
     currency: str = "INR"
     description: str | None = None
 
@@ -307,6 +477,11 @@ async def create_intent(
         plan_uuid = uuid.UUID(payload.plan_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid plan_id") from exc
+    # Plan prices are rupees and the order amount is computed in paise. Taking the
+    # currency from the client would charge that many minor units of whatever
+    # currency it names, some of them worth a small fraction of a paisa.
+    if payload.currency.strip().upper() != "INR":
+        raise HTTPException(status_code=400, detail="Only INR payments are supported")
 
     plan_result = await db.execute(select(Plan).where(Plan.id == plan_uuid, Plan.is_active))
     plan = plan_result.scalar_one_or_none()
@@ -344,7 +519,7 @@ async def create_intent(
                     auth=(key_id, key_secret),
                     json={
                         "amount": amount_paise,
-                        "currency": payload.currency,
+                        "currency": "INR",
                         "receipt": intent_id,
                         "notes": {"plan_id": payload.plan_id, "organization_id": ctx.organization_id},
                     },
@@ -365,7 +540,7 @@ async def create_intent(
             "plan_id": payload.plan_id,
             "organization_id": ctx.organization_id,
             "provider_order_id": provider_order_id,
-            "currency": payload.currency,
+            "currency": "INR",
             "amount_inr": float(plan.price_inr),
             "method": payload.method,
         },
@@ -394,11 +569,15 @@ async def confirm_intent(
     skips signature verification outside the same explicit test-mode used
     by the webhook handler above.
     """
+    # Locked so this and the order.paid / payment.captured webhook cannot both
+    # activate the same intent.
     event_result = await db.execute(
-        select(PaymentEvent).where(
+        select(PaymentEvent)
+        .where(
             PaymentEvent.provider_event_id == payload.intent_id,
             PaymentEvent.event_type == "intent.created",
         )
+        .with_for_update()
     )
     intent = event_result.scalar_one_or_none()
     if intent is None:
@@ -410,6 +589,18 @@ async def confirm_intent(
         raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
     if intent.processing_status == "test_mode" and _is_production():
         raise HTTPException(status_code=409, detail="Test-mode intents cannot be confirmed in production")
+    if intent.processing_status == "processed":
+        # The webhook can land before the browser's confirm call. For the same
+        # payment, report the success that already happened: a 409 here is shown
+        # to a paying customer as "Payment verification failed".
+        recorded = intent.payload.get("razorpay_payment_id") if isinstance(intent.payload, dict) else None
+        if recorded and recorded == payload.razorpay_payment_id:
+            return {
+                "intent_id": payload.intent_id,
+                "status": "success",
+                "completed_at": intent.processed_at.isoformat() if intent.processed_at else None,
+            }
+        raise HTTPException(status_code=409, detail="Intent already processed")
     if intent.processing_status not in ("pending", "test_mode"):
         raise HTTPException(status_code=409, detail=f"Intent already {intent.processing_status}")
 
@@ -435,32 +626,7 @@ async def confirm_intent(
             await db.commit()
             raise HTTPException(status_code=400, detail="Payment signature verification failed")
 
-    intent.processing_status = "processed"
-    intent.processed_at = datetime.now(UTC)
-    intent.payload = {**intent.payload, "razorpay_payment_id": payload.razorpay_payment_id}
-
-    plan_id = intent.payload.get("plan_id")
-    if plan_id and ctx.organization_id:
-        org_id = uuid.UUID(ctx.organization_id)
-        sub_result = await db.execute(
-            select(OrganizationSubscription).where(
-                OrganizationSubscription.organization_id == org_id
-            )
-        )
-        sub = sub_result.scalar_one_or_none()
-        if sub is None:
-            sub = OrganizationSubscription(
-                organization_id=org_id,
-                plan_id=uuid.UUID(plan_id),
-                status="active",
-                provider="razorpay",
-                provider_subscription_id=provider_order_id or None,
-            )
-            db.add(sub)
-        else:
-            sub.plan_id = uuid.UUID(plan_id)
-            sub.status = "active"
-
+    await _activate_intent(db, intent, payload.razorpay_payment_id)
     await db.commit()
 
     return {
