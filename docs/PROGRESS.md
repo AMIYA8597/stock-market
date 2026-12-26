@@ -119,6 +119,31 @@
   4. `backend/.env` holds the PRODUCTION Supabase `DATABASE_URL`; local runs must override it (owner to switch it to docker-compose).
   5. Then items 3–12 of the previous session's list (price discrepancy, TATAMOTORS, NSE/heatmap, `/ready` Redis, debug `/ws_url`, ESLint, old SendGrid secrets, stash, security + UI pass, LinkedIn post).
 
+## Session: 2026-12-25 (morning) — first full-repo audit
+- **PR**: #87 https://github.com/AMIYA8597/stock-market/pull/87 — squash-merged 2026-12-25 06:46 UTC as `bd672ff`, every check green. `main` requires linear history, so `gh pr merge <n> --merge` (CLAUDE.md) is refused with "Merge commits are not allowed on this repository"; PRs here are squash-merged.
+- **Fixed** (regression tests: `backend/tests/unit/test_audit_security_fixes.py`, `test_audit_correctness_fixes.py`, `test_audit_paper_cancel.py`):
+  - Payments: test-mode intents could be confirmed in production without a payment signature; confirm did not check the intent's organization; `/payments/history` had no organization filter and raised on every call (it ordered by a column that does not exist); webhook redeliveries returned 500. Production now refuses to create an intent without real Razorpay keys (503).
+  - WebSocket tickets were signed with a public fallback key, so anyone could mint one for any user id. The key is now `WS_TICKET_SECRET`, else `SUPABASE_JWT_SECRET`; production with neither refuses tickets.
+  - Registration orphan cleanup could delete confirmed Supabase accounts. Rate limiting compared per-instance monotonic clocks and failed open on Redis errors. `/ai/train` needed no sign-in (now org admin). `ENVIRONMENT` is normalised before production checks; JWKS fetches are cached; a short email local part no longer rejects valid passwords.
+  - Paper trading: realized P&L subtracted slippage twice; cancelling a limit BUY never released its reserved cash; FILLED orders could be cancelled and the owner check was optional; concurrent price ticks could fill one order twice (now `FOR UPDATE SKIP LOCKED`). Sortino uses the target downside deviation; CAGR uses n−1 periods.
+  - Infra: there was no `.dockerignore`, so env files and local databases were copied into images; the image defaulted to `ENVIRONMENT=development`; the web image ran as root; the deploy never passed `RAZORPAY_WEBHOOK_SECRET`. e2e: backend readiness wait 60 s → 180 s, plus a route warm-up (`apps/web/e2e/global-setup.ts`).
+- **Local CI at last push (`2e85d30`, same tree as `bd672ff`)**: ruff clean · mypy 159 files clean · pytest unit 392 passed · alembic upgrade/check/downgrade/upgrade passed on a local Postgres database · DB integration tests 2 passed · honesty guard passed · type-check, Vitest (2 files) and build passed · Playwright 21 passed from a cold dev server.
+- **Deploy (2026-12-25)**: Cloud Run revision `neuroquant-api-00124-mfr` took all traffic; CI on `main` and Vercel green.
+- **Smoke tests are not running**: the post-deploy smoke runs for #87 and #90 skipped their test step ("SMOKE_TEST_EMAIL or SMOKE_TEST_PASSWORD not set"), and neither secret exists, so a green smoke run currently only means the workflow started.
+- **Production (2026-12-26, GET only)**: `/liveness` 200 in 0.43 s; `/health` 200 in 3.15 s with `status: degraded` (Redis on the intended in-memory fallback), db ok, schema at head `c0698f36e21e`.
+- **Production config gaps** (deploy log "Optional secrets not set" and `gh secret list`): `WS_TICKET_SECRET`, `SUPABASE_JWT_SECRET` and `RAZORPAY_WEBHOOK_SECRET` are unset. From the code, WebSocket ticket requests therefore return 503 in production and Razorpay webhooks are refused (not measured: both need a signed-in or signed request).
+- **Still open from this audit (checked on `main` at `f473c89`)**:
+  1. The Razorpay webhook looks subscriptions up by subscription id (`payments.py:260`), but confirm stores the order id in `provider_subscription_id` (`payments.py:457`), so webhook state changes never find the subscription.
+  2. `POST /ai/predict` is anonymous (rate-limited only).
+  3. 39 `except Exception:` blocks in `backend/app` whose body is just `pass`.
+  4. Found in this audit and not in the #88–#90 fix lists: model artifacts are loaded with pickle; the OTP attempt counter is not atomic; forgot-password and register return 503 only for existing accounts when email delivery fails (reveals which emails have accounts); `ensure_personal_organization` can race; a rotated JWKS key is picked up only after the 1 h cache expires.
+- **Owner actions**:
+  1. Add the GitHub secret `CLOUDRUN_WS_TICKET_SECRET` (a random string of at least 32 characters); it takes effect at the next backend deploy.
+  2. Add `CLOUDRUN_RAZORPAY_WEBHOOK_SECRET` with the webhook secret configured in the Razorpay dashboard.
+  3. Create a dedicated production test account and add `SMOKE_TEST_EMAIL` / `SMOKE_TEST_PASSWORD`, so the smoke workflow actually runs.
+  4. Change CLAUDE.md's merge step to `--squash`, or turn off "Require linear history" on `main`.
+- **Local notes**: `alembic upgrade head` fails on the local `testdb` (it has an unrelated `users` table and no `alembic_version`); this session used a fresh local database `nq_audit_verify` (safe to drop). `apps/web/.env.local` points Supabase at the real project, so run local e2e with CI's placeholder env. With several sessions running, the 7.8 GB machine ran out of memory (0.1 GB RAM and 0.3 GB commit free; `gh` crashed with "out of memory allocating heap arena map"), so run heavy suites one session at a time.
+
 ## Session: 2026-12-25 — second full-repo audit
 - **Branch / PR**: `fix/full-repo-audit-2` (link in the PR list; follows #87).
 - **Fixed (each has a regression test in `backend/tests/unit/test_audit2_*.py`)**:
