@@ -7292,7 +7292,14 @@
             "title": "Plan Id"
           },
           "method": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Method"
           },
           "currency": {
@@ -7314,8 +7321,7 @@
         },
         "type": "object",
         "required": [
-          "plan_id",
-          "method"
+          "plan_id"
         ],
         "title": "IntentPayload"
       },
