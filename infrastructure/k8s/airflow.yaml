@@ -23,6 +23,7 @@ spec:
         image: apache/airflow:2.10.4
         securityContext:
           allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
           capabilities:
             drop: ["ALL"]
         ports:
@@ -50,6 +51,16 @@ spec:
         - name: AIRFLOW__CORE__LOAD_EXAMPLES
           value: "False"
         command: ["bash", "-c", "airflow db migrate && airflow webserver"]
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: airflow-logs
+          mountPath: /opt/airflow/logs
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: airflow-logs
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

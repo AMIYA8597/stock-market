@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@neuroquant/ui': path.resolve(__dirname, '../../packages/ui/src/index.ts'),
     },
   },
   test: {
