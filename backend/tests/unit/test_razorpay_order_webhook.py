@@ -54,6 +54,7 @@ def production_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest_asyncio.fixture
 async def session(monkeypatch: pytest.MonkeyPatch):
+    from app.core.celery_app import celery_app
     from app.tasks import webhook_tasks
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -62,6 +63,9 @@ async def session(monkeypatch: pytest.MonkeyPatch):
         await conn.run_sync(lambda c: Plan.metadata.create_all(c, tables=tables))
     factory = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(webhook_tasks, "async_session_factory", factory)
+    # Run inline so these unit tests stay deterministic even when a real Redis
+    # broker is running (e.g. GitHub Actions redis:7 service container).
+    monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
     async with factory() as s:
         yield s
     await engine.dispose()

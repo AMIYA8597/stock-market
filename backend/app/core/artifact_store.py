@@ -19,8 +19,9 @@ import base64
 import hashlib
 import os
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
+from app.core.artifact_integrity import compute_bytes_sha256, verify_bytes_sha256
 from app.core.config import get_settings
 from app.core.logging import get_logger
 
@@ -32,7 +33,7 @@ CANONICAL_DATA_DIR: Final[Path] = BACKEND_ROOT / "data"
 
 
 def get_model_dir() -> Path:
-    """Return the single canonical model directory, honoring ``settings.MODEL_DIR``."""
+    """Return the single canonical model directory, honoring ``settings.MODEL_DIR`` dynamically."""
     try:
         configured = (get_settings().MODEL_DIR or "").strip()
     except Exception:
@@ -43,10 +44,19 @@ def get_model_dir() -> Path:
     return CANONICAL_DATA_DIR / "models"
 
 
-MODEL_DIR: Path = get_model_dir()
-CANONICAL_MODEL_DIR: Final[Path] = MODEL_DIR
+if TYPE_CHECKING:
+    MODEL_DIR: Path
+    CANONICAL_MODEL_DIR: Path
+
 CANONICAL_ARTIFACT_DIR: Final[Path] = CANONICAL_DATA_DIR / "artifacts"
 ARTIFACT_DIR: Final[Path] = CANONICAL_ARTIFACT_DIR
+
+
+def __getattr__(name: str) -> Path:
+    """Resolve ``MODEL_DIR`` / ``CANONICAL_MODEL_DIR`` dynamically on access."""
+    if name in ("MODEL_DIR", "CANONICAL_MODEL_DIR"):
+        return get_model_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 DEFAULT_ARTIFACT_BUCKET: Final[str] = os.getenv("ARTIFACT_STORAGE_BUCKET", "ml-artifacts")
 ONLINE_STATE_TTL_SECONDS: Final[int] = 7 * 86400  # 7 days
@@ -170,17 +180,18 @@ class ArtifactStore:
             resp.raise_for_status()
             return resp.content
 
-        try:
-            target = _safe_local_path(CANONICAL_DATA_DIR, uri_or_key)
-        except ValueError:
-            target_path = Path(uri_or_key)
-            if target_path.is_absolute():
-                resolved = target_path.resolve()
-                if CANONICAL_DATA_DIR.resolve() not in resolved.parents:
-                    logger.warning("artifact_path_rejected path=%s", uri_or_key)
-                    return None
-                target = resolved
-            else:
+        candidate_path = Path(uri_or_key)
+        if candidate_path.is_absolute():
+            resolved = candidate_path.resolve()
+            allowed_roots = (self.local_root.resolve(), CANONICAL_DATA_DIR.resolve())
+            if not any(root == resolved or root in resolved.parents for root in allowed_roots):
+                logger.warning("artifact_path_rejected path=%s", uri_or_key)
+                return None
+            target = resolved
+        else:
+            try:
+                target = _safe_local_path(CANONICAL_DATA_DIR, uri_or_key)
+            except ValueError:
                 return None
 
         if not target.is_file():
@@ -193,14 +204,16 @@ class ArtifactStore:
 
 
 async def save_online_learner_state(symbol: str, payload: bytes) -> bool:
-    """Persist online learner state in Redis (never racing local pickle writes)."""
+    """Persist online learner state and its SHA-256 digest in Redis."""
     from app.database.redis_client import get_redis_client
 
     try:
         redis = await get_redis_client()
         encoded = base64.b64encode(payload).decode("ascii")
+        digest = compute_bytes_sha256(payload)
         key = f"nq:v1:online_learner:{symbol.upper().strip()}"
         await redis.setex(key, ONLINE_STATE_TTL_SECONDS, encoded)
+        await redis.setex(f"{key}:sha256", ONLINE_STATE_TTL_SECONDS, digest)
         return True
     except Exception as exc:
         logger.debug("online_learner_redis_save_failed symbol=%s err=%s", symbol, str(exc))
@@ -208,21 +221,40 @@ async def save_online_learner_state(symbol: str, payload: bytes) -> bool:
 
 
 async def load_online_learner_state(symbol: str) -> bytes | None:
-    """Load online learner state bytes from Redis if available."""
+    """Load and SHA-256 verify online learner state bytes from Redis if available.
+
+    Raises ``ValueError`` if the SHA-256 digest check fails (or is missing when
+    required in production).
+    """
     from app.database.redis_client import get_redis_client
 
+    key = f"nq:v1:online_learner:{symbol.upper().strip()}"
     try:
         redis = await get_redis_client()
-        key = f"nq:v1:online_learner:{symbol.upper().strip()}"
         raw = await redis.get(key)
         if not raw:
             return None
-        if isinstance(raw, bytes):
-            raw = raw.decode("ascii")
-        return base64.b64decode(raw)
+        digest_raw = await redis.get(f"{key}:sha256")
     except Exception as exc:
         logger.debug("online_learner_redis_load_failed symbol=%s err=%s", symbol, str(exc))
         return None
+
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii")
+    if isinstance(digest_raw, bytes):
+        digest_raw = digest_raw.decode("ascii")
+
+    try:
+        payload = base64.b64decode(raw, validate=True)
+    except Exception as exc:
+        raise ValueError(f"Corrupt base64 online learner state in Redis for {key}") from exc
+
+    verify_bytes_sha256(
+        payload,
+        digest_raw if isinstance(digest_raw, str) else None,
+        label=f"redis:{key}",
+    )
+    return payload
 
 
 def validate_artifact_path(raw_path: str | Path) -> Path | None:
@@ -231,7 +263,7 @@ def validate_artifact_path(raw_path: str | Path) -> Path | None:
         resolved = Path(raw_path).resolve()
     except Exception:
         return None
-    allowed_roots = (CANONICAL_DATA_DIR.resolve(),)
+    allowed_roots = (CANONICAL_DATA_DIR.resolve(), get_model_dir().resolve())
     for root in allowed_roots:
         if resolved == root or root in resolved.parents:
             return resolved
@@ -239,10 +271,10 @@ def validate_artifact_path(raw_path: str | Path) -> Path | None:
 
 
 def get_artifact_store(kind: str = "artifacts") -> ArtifactStore:
-    root = CANONICAL_MODEL_DIR if kind == "models" else CANONICAL_ARTIFACT_DIR
+    root = get_model_dir() if kind == "models" else CANONICAL_ARTIFACT_DIR
     return ArtifactStore(local_root=root)
 
 
 def resolve_local_artifact_dirs() -> tuple[Path, Path]:
-    """Return canonical ``(MODEL_DIR, ARTIFACT_DIR)`` paths."""
-    return CANONICAL_MODEL_DIR, CANONICAL_ARTIFACT_DIR
+    """Return canonical ``(MODEL_DIR, ARTIFACT_DIR)`` paths resolved dynamically."""
+    return get_model_dir(), CANONICAL_ARTIFACT_DIR
