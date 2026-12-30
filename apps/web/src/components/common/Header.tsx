@@ -123,8 +123,8 @@ const Header = (): JSX.Element => {
             <div className="flex items-center gap-2">
               <div
                 className={`w-2 h-2 rounded-full ${
-                  connectionStatus === 'connected' ? 'bg-[#00E676] animate-pulse' : 
-                  connectionStatus === 'reconnecting' ? 'bg-[#FFC107] animate-pulse' : 
+                  connectionStatus === 'connected' ? 'bg-[#00E676] motion-safe:animate-pulse' :
+                  connectionStatus === 'reconnecting' ? 'bg-[#FFC107] motion-safe:animate-pulse' :
                   'bg-[#FF3B3B]'
                 }`}
               />

@@ -9,14 +9,15 @@ export interface FrontierPoint {
 
 interface SimpleScatterFrontierProps {
   points: FrontierPoint[];
+  minHeight?: number;
 }
 
-export function SimpleScatterFrontier({ points }: SimpleScatterFrontierProps): JSX.Element {
+export function SimpleScatterFrontier({ points, minHeight = 200 }: SimpleScatterFrontierProps): JSX.Element {
   const regular = points.filter((item) => !item.highlight);
   const highlighted = points.filter((item) => item.highlight);
 
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={minHeight}>
       <ScatterChart margin={{ top: 8, right: 12, bottom: 6, left: 0 }}>
         <CartesianGrid stroke="rgba(255,255,255,0.06)" />
         <XAxis

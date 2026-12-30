@@ -2,10 +2,14 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef, useMemo } from "react";
+import { createLogger, runOptimistic } from "@neuroquant/ui";
+
+const log = createLogger("useTerminalData");
 import { contractsApi } from "@/lib/contracts-api";
 import { intelligenceApi } from "@/lib/intelligence-api";
 import { watchlistApi } from "@/lib/api-client";
 import { useSignalFeed } from "@/hooks/useSignalFeed";
+import { useToastStore } from "@/stores/toast-store";
 import type { SignalResponse } from "@/types/intelligence";
 
 const DEFAULT_NIFTY50_SYMBOLS = [
@@ -51,6 +55,8 @@ export const useTerminalData = (): TerminalDataState => {
   const [error, setError] = useState<string | null>(null);
   const initializedRef = useRef<boolean>(false);
   const symbolsRef = useRef<string[]>([]);
+  const wlListsRef = useRef<string[][]>([[], [], [], []]);
+  wlListsRef.current = wlLists;
   const refreshAllRef = useRef<(background?: boolean, sourceSymbols?: string[]) => Promise<void>>();
   // Signals the backend labels "computing" are still being calculated
   // server-side (and cached when done); re-poll a few times to pick them up.
@@ -75,7 +81,7 @@ export const useTerminalData = (): TerminalDataState => {
         return combined;
       }
     } catch (err) {
-      console.warn("Failed to load user watchlist, falling back to defaults", err);
+      log.warn("Failed to load user watchlist, falling back to defaults", { error: err instanceof Error ? err.message : String(err) });
     }
 
     symbolsRef.current = DEFAULT_NIFTY50_SYMBOLS;
@@ -120,7 +126,7 @@ export const useTerminalData = (): TerminalDataState => {
         const single = singleResult.status === "fulfilled" ? singleResult.value : null;
 
         if (singleResult.status === "rejected") {
-          console.warn("Failed to fetch selected signal (model likely not trained yet):", singleResult.reason);
+          log.warn("Failed to fetch selected signal (model likely not trained yet)", { error: singleResult.reason instanceof Error ? singleResult.reason.message : String(singleResult.reason) });
         }
 
         setWatchlistSignals(bulk);
@@ -169,7 +175,7 @@ export const useTerminalData = (): TerminalDataState => {
         setSelectedSignal(single);
         initializedRef.current = true;
       } catch (err) {
-        console.warn("Failed to fetch selected signal (model likely not trained yet):", err);
+        log.warn("Failed to fetch selected signal (model likely not trained yet)", { error: err instanceof Error ? err.message : String(err) });
         setSelectedSignal(null);
         initializedRef.current = true;
       } finally {
@@ -272,39 +278,120 @@ export const useTerminalData = (): TerminalDataState => {
   }, [refreshAll]);
 
   const addWatchlistSymbol = useCallback(async (symbol: string, listId: number = 0) => {
-    try {
-      const res = await watchlistApi.addSymbol(symbol, listId);
-      if (res.symbols) {
-        setWlLists((prev) => {
-          const newLists = [...prev];
-          newLists[listId] = res.symbols;
-          return newLists;
+    const normalized = symbol.trim().toUpperCase();
+    if (!normalized) return;
+
+    const alreadyInList = (wlListsRef.current[listId] ?? []).some(
+      (s) => s.toUpperCase() === normalized
+    );
+    const alreadyInSymbols = symbolsRef.current.some(
+      (s) => s.toUpperCase() === normalized
+    );
+
+    await runOptimistic({
+      snapshot: () => ({ alreadyInList, alreadyInSymbols }),
+      apply: () => {
+        if (!alreadyInList) {
+          setWlLists((prev) => {
+            const next = prev.map((list) => [...list]);
+            const target = next[listId] ?? [];
+            if (!target.some((s) => s.toUpperCase() === normalized)) {
+              next[listId] = [...target, normalized];
+            }
+            return next;
+          });
+        }
+        if (!alreadyInSymbols) {
+          setSymbols((prev) =>
+            prev.some((s) => s.toUpperCase() === normalized) ? prev : [...prev, normalized]
+          );
+        }
+      },
+      commit: () => watchlistApi.addSymbol(normalized, listId),
+      rollback: (previous) => {
+        if (!previous.alreadyInList) {
+          setWlLists((prev) => {
+            const next = prev.map((list) => [...list]);
+            next[listId] = (next[listId] ?? []).filter(
+              (s) => s.toUpperCase() !== normalized
+            );
+            return next;
+          });
+        }
+        if (!previous.alreadyInSymbols) {
+          setSymbols((prev) => prev.filter((s) => s.toUpperCase() !== normalized));
+        }
+      },
+      onSuccess: (res) => {
+        if (res.symbols) {
+          setWlLists((prev) => {
+            const newLists = [...prev];
+            newLists[listId] = res.symbols;
+            return newLists;
+          });
+          const updatedSymbols = Array.from(new Set([...symbolsRef.current, ...res.symbols]));
+          setSymbols(updatedSymbols);
+          void refreshAll(true, updatedSymbols);
+        }
+      },
+      onError: (e) => {
+        log.error("Failed to add symbol", e);
+        useToastStore.getState().pushToast({
+          title: `Failed to add ${normalized}`,
+          message: e instanceof Error ? e.message : "Watchlist change was reverted.",
+          tone: "error",
         });
-        const updatedSymbols = Array.from(new Set([...symbolsRef.current, ...res.symbols]));
-        setSymbols(updatedSymbols);
-        // The newly added symbol has no entry in watchlistSignals yet — without this,
-        // it would show as missing/empty in the UI until the next 60s background poll.
-        await refreshAll(true, updatedSymbols);
-      }
-    } catch (e) {
-      console.error("Failed to add symbol", e);
-    }
+      },
+    });
   }, [refreshAll]);
 
   const removeWatchlistSymbol = useCallback(async (symbol: string, listId: number = 0) => {
-    try {
-      const res = await watchlistApi.removeSymbol(symbol, listId);
-      setWlLists((prev) => {
-        const newLists = [...prev];
-        newLists[listId] = res.symbols || [];
-        return newLists;
-      });
-      // Not removing from symbols array aggressively because it might be in another list. 
-      // It will just be filtered out of the view.
-    } catch (e) {
-      console.error("Failed to remove symbol", e);
-    }
-  }, [selectedSymbol]);
+    const normalized = symbol.trim().toUpperCase();
+    if (!normalized) return;
+
+    const currentList = wlListsRef.current[listId] ?? [];
+    const removedIndex = currentList.findIndex((s) => s.toUpperCase() === normalized);
+    const removedSymbol = removedIndex >= 0 ? currentList[removedIndex] : undefined;
+    if (!removedSymbol) return;
+
+    await runOptimistic({
+      snapshot: () => ({ item: removedSymbol, index: removedIndex }),
+      apply: () => {
+        setWlLists((prev) => {
+          const next = prev.map((list) => [...list]);
+          next[listId] = (next[listId] ?? []).filter((s) => s.toUpperCase() !== normalized);
+          return next;
+        });
+      },
+      commit: () => watchlistApi.removeSymbol(normalized, listId),
+      rollback: ({ item, index }) => {
+        setWlLists((prev) => {
+          const next = prev.map((list) => [...list]);
+          const target = next[listId] ?? [];
+          if (!target.some((s) => s.toUpperCase() === normalized)) {
+            target.splice(Math.min(Math.max(0, index), target.length), 0, item);
+          }
+          next[listId] = target;
+          return next;
+        });
+      },
+      onSuccess: (res) => {
+        setWlLists((prev) => {
+          const newLists = [...prev];
+          newLists[listId] = res.symbols || [];
+          return newLists;
+        });
+      },
+      onError: (e) => {
+        log.error("Failed to remove symbol", e);
+        useToastStore.getState().pushToast({
+          title: `Failed to remove ${normalized}`,
+          message: e instanceof Error ? e.message : "Watchlist change was reverted.",
+          tone: "error",
+        });
+      },
+    });
+  }, []);
 
   return useMemo(
     () => ({

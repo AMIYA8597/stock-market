@@ -147,8 +147,8 @@ async def test_place_order_market_buy_existing_position(mock_get_wallet, mock_ge
     mock_get_quote.return_value = {"price": 1000.0}
     mock_compute.return_value = {"brokerage": 20.0, "stt": 1.0, "slippage": 5.0, "txn_charge": 0.5, "sebi_fee": 0.1, "gst": 3.0, "stamp_duty": 0.1}
 
-    pos = PaperPosition(quantity=Decimal("5.0"), avg_buy_price=Decimal("900.0"))
-    mock_db.execute.return_value = MockScalarResult([pos])
+    pos = PaperPosition(quantity=Decimal("5.0"), avg_buy_price=Decimal("900.0"), realized_pnl=Decimal("0.0"))
+    mock_db.execute.side_effect = [MockScalarResult([]), MockScalarResult([pos]), MockScalarResult([])]
 
     order = await PaperTradingService.place_order(mock_db, "test_user", "RELIANCE", "BUY", 10.0, "MARKET")
     assert pos.quantity == Decimal("15.0")
@@ -167,7 +167,7 @@ async def test_place_order_market_sell(mock_get_wallet, mock_get_pnl, mock_compu
     mock_compute.return_value = {"brokerage": 20.0, "stt": 1.0, "slippage": 5.0, "txn_charge": 0.5, "sebi_fee": 0.1, "gst": 3.0, "stamp_duty": 0.1}
 
     pos = PaperPosition(quantity=Decimal("15.0"), avg_buy_price=Decimal("900.0"), realized_pnl=Decimal("0.0"))
-    mock_db.execute.return_value = MockScalarResult([pos])
+    mock_db.execute.side_effect = [MockScalarResult([]), MockScalarResult([pos]), MockScalarResult([])]
 
     order = await PaperTradingService.place_order(mock_db, "test_user", "RELIANCE", "SELL", 10.0, "MARKET")
     assert pos.quantity == Decimal("5.0")
@@ -182,6 +182,7 @@ async def test_place_order_limit_buy(mock_get_wallet, mock_get_pnl, mock_norm, m
     mock_get_pnl.return_value = {"total_equity": 100000.0}
     mock_norm.return_value = "RELIANCE"
     mock_get_quote.return_value = {"price": 1000.0}
+    mock_db.execute.return_value = MockScalarResult([])
 
     order = await PaperTradingService.place_order(mock_db, "test_user", "RELIANCE", "BUY", 10.0, "LIMIT", limit_price=900.0)
     assert order.status == "PENDING"
@@ -198,7 +199,7 @@ async def test_place_order_limit_sell(mock_get_wallet, mock_get_pnl, mock_norm, 
     mock_get_quote.return_value = {"price": 1000.0}
 
     pos = PaperPosition(quantity=Decimal("15.0"), avg_buy_price=Decimal("900.0"), realized_pnl=Decimal("0.0"))
-    mock_db.execute.return_value = MockScalarResult([pos])
+    mock_db.execute.side_effect = [MockScalarResult([]), MockScalarResult([pos]), MockScalarResult([])]
 
     order = await PaperTradingService.place_order(mock_db, "test_user", "RELIANCE", "SELL", 10.0, "LIMIT", limit_price=1100.0)
     assert order.status == "PENDING"
@@ -222,6 +223,7 @@ async def test_place_order_risk_limit(mock_get_wallet, mock_get_pnl, mock_norm, 
     mock_get_pnl.return_value = {"total_equity": 100000.0}
     mock_norm.return_value = "RELIANCE"
     mock_get_quote.return_value = {"price": 60000.0}
+    mock_db.execute.return_value = MockScalarResult([])
 
     with pytest.raises(ValueError, match="Order size .* exceeds risk limit"):
         await PaperTradingService.place_order(mock_db, "test_user", "RELIANCE", "BUY", 1.0, "MARKET")
@@ -250,11 +252,12 @@ async def test_check_and_execute_limit_orders(mock_get_wallet, mock_compute, moc
         quantity=Decimal("10.0"),
         status="PENDING"
     )
-    # mock_db.execute is called three times: orders, position, account
+    # mock_db.execute is called four times: orders, batched wallets, position, account
     mock_db.execute.side_effect = [
-        MockScalarResult([order]), # For orders
-        MockScalarResult([]),      # For position (returns none)
-        MockScalarResult([test_wallet]) # For account
+        MockScalarResult([order]),       # For orders
+        MockScalarResult([test_wallet]), # For batched wallets
+        MockScalarResult([]),            # For position (returns none)
+        MockScalarResult([test_wallet]), # For account
     ]
     mock_get_wallet.return_value = test_wallet
     mock_compute.return_value = {"brokerage": 20.0, "stt": 1.0, "slippage": 5.0, "txn_charge": 0.5, "sebi_fee": 0.1, "gst": 3.0, "stamp_duty": 0.1}

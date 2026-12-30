@@ -3,6 +3,9 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from '@/i18n/navigation';
 import { onboardingApi } from '@/lib/api-client';
+import { createLogger } from '@neuroquant/ui';
+
+const log = createLogger('OnboardingPage');
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -40,15 +43,22 @@ export default function OnboardingPage() {
         if (parsed.step) setStep(parsed.step);
         if (parsed.formData) setFormData(parsed.formData);
       } catch (e) {
-        console.error('Failed to load onboarding state', e);
+        log.error('Failed to load onboarding state', e);
       }
     }
   }, []);
 
-  // Save to sessionStorage on change
+  // Save to sessionStorage on change (exclude sensitive inviteCode)
   useEffect(() => {
     if (isMounted) {
-      sessionStorage.setItem('onboardingState', JSON.stringify({ step, formData }));
+      const safeFormData = {
+        ...formData,
+        organization: {
+          ...formData.organization,
+          inviteCode: '',
+        },
+      };
+      sessionStorage.setItem('onboardingState', JSON.stringify({ step, formData: safeFormData }));
     }
   }, [step, formData, isMounted]);
 

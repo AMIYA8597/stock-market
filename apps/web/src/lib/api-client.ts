@@ -25,6 +25,11 @@ import type {
   UniverseResponse,
 } from "@neuroquant/types";
 import { getApiBaseUrl } from "@/lib/runtime-config";
+import {
+  createRequestId,
+  createTraceparent,
+  parseTraceIdFromHeader,
+} from "@/lib/observability";
 import { createClient } from './supabase/client';
 import { z } from "zod";
 
@@ -34,19 +39,31 @@ const API_PREFIX = "/api/v1";
 type UnknownRecord = Record<string, unknown>;
 
 export class ApiError extends Error {
+  public readonly requestId?: string;
+  public readonly traceId?: string;
   constructor(
     public status: number,
     public statusText: string,
-    public body: unknown
+    public body: unknown,
+    requestId?: string,
+    traceId?: string
   ) {
     const bodyObj = body as Record<string, any>;
     const detailMessage = bodyObj?.error?.message || bodyObj?.detail?.message || bodyObj?.detail || statusText;
     super(typeof detailMessage === "string" ? detailMessage : `API Error ${status}: ${statusText}`);
     this.name = "ApiError";
+    this.requestId =
+      requestId ||
+      (typeof bodyObj?.request_id === "string" ? bodyObj.request_id : undefined);
+    this.traceId = traceId;
   }
 }
 
 let _cachedSessionToken: { token: string | undefined; expiresAt: number } = { token: undefined, expiresAt: 0 };
+
+export function clearSessionTokenCache(): void {
+  _cachedSessionToken = { token: undefined, expiresAt: 0 };
+}
 
 export async function fetchApi<T>(
   path: string,
@@ -56,14 +73,17 @@ export async function fetchApi<T>(
   
   let token: string | undefined;
   const now = Date.now();
-  if (_cachedSessionToken.token && now < _cachedSessionToken.expiresAt) {
+  const canUseCache = typeof window !== "undefined";
+  if (canUseCache && _cachedSessionToken.token && now < _cachedSessionToken.expiresAt) {
     token = _cachedSessionToken.token;
   } else {
     try {
       const supabase = createClient();
       const { data: { session } } = await supabase.auth.getSession();
       token = session?.access_token;
-      _cachedSessionToken = { token, expiresAt: now + 10_000 };
+      if (canUseCache) {
+        _cachedSessionToken = { token, expiresAt: now + 10_000 };
+      }
     } catch {
       token = undefined;
     }
@@ -73,14 +93,34 @@ export async function fetchApi<T>(
     "Content-Type": "application/json",
     ...(options.headers as Record<string, string>),
   };
+  const requestId = headers["X-Request-ID"] || createRequestId();
+  headers["X-Request-ID"] = requestId;
+  headers["X-Correlation-ID"] = headers["X-Correlation-ID"] || requestId;
+  const trace = headers["traceparent"]
+    ? {
+        header: headers["traceparent"],
+        traceId: parseTraceIdFromHeader(headers["traceparent"]) ?? "",
+      }
+    : createTraceparent();
+  headers["traceparent"] = trace.header;
 
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 15000);
   const abortFromCaller = () => controller.abort();
+  if (options.signal?.aborted) {
+    clearTimeout(timeout);
+    const abortErr = new Error("The request was aborted.");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
   options.signal?.addEventListener("abort", abortFromCaller, { once: true });
 
   let response: Response;
@@ -91,10 +131,16 @@ export async function fetchApi<T>(
       signal: controller.signal,
     });
   } catch (error) {
-    if (controller.signal.aborted) {
-      throw new ApiError(408, "Request Timeout", {
-        detail: `The request to ${path} timed out after 15 seconds`,
-      });
+    if (timedOut) {
+      throw new ApiError(
+        408,
+        "Request Timeout",
+        {
+          detail: `The request to ${path} timed out after 15 seconds`,
+        },
+        requestId,
+        trace.traceId || undefined
+      );
     }
     throw error;
   } finally {
@@ -104,7 +150,12 @@ export async function fetchApi<T>(
 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new ApiError(response.status, response.statusText, body);
+    const respRequestId = response.headers.get("x-request-id") || requestId;
+    const respTraceId =
+      parseTraceIdFromHeader(response.headers.get("traceparent")) ||
+      trace.traceId ||
+      undefined;
+    throw new ApiError(response.status, response.statusText, body, respRequestId, respTraceId);
   }
 
   if (response.status === 204) return undefined as T;
@@ -128,6 +179,7 @@ export const authApi = {
   > {
     return fetchApi("/auth/register", {
       method: "POST",
+      credentials: "include",
       body: JSON.stringify(data),
     });
   },
@@ -140,13 +192,21 @@ export const authApi = {
   login(data: { email: string; password: string }): Promise<TokenResponse> {
     return fetchApi("/auth/login", {
       method: "POST",
+      credentials: "include",
       body: JSON.stringify(data),
     });
   },
   verifySignupOtp(data: { email: string; otp: string; password: string }): Promise<TokenResponse> {
     return fetchApi("/auth/verify-signup-otp", {
       method: "POST",
+      credentials: "include",
       body: JSON.stringify(data),
+    });
+  },
+  logout(): Promise<void> {
+    return fetchApi("/auth/logout", {
+      method: "POST",
+      credentials: "include",
     });
   },
   resendOtp(data: { email: string; purpose: "signup" | "password_reset" }): Promise<{ message: string }> {
@@ -182,8 +242,8 @@ export const usersApi = {
 };
 
 export const adminApi = {
-  listUsers(): Promise<Array<{ id: string; email: string; full_name: string | null; role: string; is_active: boolean }>> {
-    return fetchApi("/admin/users");
+  listUsers(limit = 50, offset = 0): Promise<Array<{ id: string; email: string; full_name: string | null; role: string; is_active: boolean }>> {
+    return fetchApi(`/admin/users?limit=${limit}&offset=${offset}`);
   },
   updateUserRole(userId: string, role: "USER" | "ADMIN"): Promise<{ id: string; email: string; full_name: string | null; role: string; is_active: boolean }> {
     return fetchApi(`/admin/users/${encodeURIComponent(userId)}/role`, {
@@ -191,14 +251,76 @@ export const adminApi = {
       body: JSON.stringify({ role }),
     });
   },
-  getContent(): Promise<{ posts: Array<{ id: string; slug: string; title: string; status: string }> }> {
-    return fetchApi("/admin/content");
+  getContent(limit = 50, offset = 0): Promise<{ posts: Array<{ id: string; slug: string; title: string; status: string }> }> {
+    return fetchApi(`/admin/content?limit=${limit}&offset=${offset}`);
+  },
+};
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  slug: string;
+  role: string;
+}
+
+export interface OrgInvitation {
+  id: string;
+  email: string;
+  role: string;
+  status: "pending" | "accepted" | "revoked" | "expired" | string;
+  expires_at: string;
+  created_at: string | null;
+}
+
+export interface CreatedInvitation {
+  success: boolean;
+  message: string;
+  invitation_id: string;
+  email_sent: boolean;
+  token: string;
+  expires_at: string;
+}
+
+/** Roles the backend accepts for an invitation (OWNER only by an owner). */
+export const INVITABLE_ROLES = ["VIEWER", "ANALYST", "RESEARCHER", "TRADER", "BILLING_ADMIN", "ADMIN"] as const;
+
+// Invitation endpoints are scoped to the organization named in the URL, and the
+// backend checks it against the active organization, so send it explicitly.
+const orgHeaders = (orgId: string) => ({ "X-Organization-ID": orgId });
+
+export const organizationsApi = {
+  list(): Promise<OrganizationSummary[]> {
+    return fetchApi("/organizations");
+  },
+  listInvitations(orgId: string): Promise<OrgInvitation[]> {
+    return fetchApi(`/organizations/${encodeURIComponent(orgId)}/invitations`, {
+      headers: orgHeaders(orgId),
+    });
+  },
+  invite(orgId: string, email: string, role: string): Promise<CreatedInvitation> {
+    return fetchApi(`/organizations/${encodeURIComponent(orgId)}/invitations`, {
+      method: "POST",
+      headers: orgHeaders(orgId),
+      body: JSON.stringify({ email, role }),
+    });
+  },
+  revokeInvitation(orgId: string, invitationId: string): Promise<{ success: boolean; status: string }> {
+    return fetchApi(
+      `/organizations/${encodeURIComponent(orgId)}/invitations/${encodeURIComponent(invitationId)}`,
+      { method: "DELETE", headers: orgHeaders(orgId) },
+    );
+  },
+  acceptInvitation(token: string): Promise<{ success: boolean; organization_id: string; role: string }> {
+    return fetchApi("/organizations/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
   },
 };
 
 export const blogApi = {
-  listPosts(limit = 20): Promise<{ items: Array<{ slug: string; title: string; excerpt: string; published_at: string | null }> }> {
-    return fetchApi(`/blog/posts?limit=${limit}`);
+  listPosts(limit = 20, offset = 0): Promise<{ items: Array<{ slug: string; title: string; excerpt: string; published_at: string | null }> }> {
+    return fetchApi(`/blog/posts?limit=${limit}&offset=${offset}`);
   },
   getPost(slug: string): Promise<{ slug: string; title: string; excerpt: string; content: string; status: string; published_at: string | null }> {
     return fetchApi(`/blog/posts/${encodeURIComponent(slug)}`);
@@ -206,8 +328,8 @@ export const blogApi = {
 };
 
 export const notificationsApi = {
-  list(): Promise<{ items: Array<{ id: string; title: string; message: string; level: string; is_read: boolean; created_at: string }> }> {
-    return fetchApi("/notifications");
+  list(limit = 50, offset = 0): Promise<{ items: Array<{ id: string; title: string; message: string; level: string; is_read: boolean; created_at: string }> }> {
+    return fetchApi(`/notifications?limit=${limit}&offset=${offset}`);
   },
   markRead(notificationId: string): Promise<{ status: string }> {
     return fetchApi(`/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST" });
@@ -407,16 +529,19 @@ export const marketApi = {
       .map((result) => result.value);
   },
 
-  getUniverse(): Promise<UniverseResponse> {
-    return fetchApi<UniverseResponse>("/market/universe");
+  getUniverse(limit = 50, offset = 0): Promise<UniverseResponse> {
+    return fetchApi<UniverseResponse>(`/market/universe?limit=${limit}&offset=${offset}`);
   },
 
   getStatus(): Promise<{ market_open: boolean; next_open: string; next_close: string | null }> {
     return fetchApi<{ market_open: boolean; next_open: string; next_close: string | null }>("/market/status");
   },
 
-  search(query: string): Promise<SearchResponse> {
-    return fetchApi<SearchResponse>(`/market/search?q=${encodeURIComponent(query)}`);
+  search(query: string, signal?: AbortSignal): Promise<SearchResponse> {
+    return fetchApi<SearchResponse>(
+      `/market/search?q=${encodeURIComponent(query)}`,
+      signal ? { signal } : undefined,
+    );
   },
 };
 
@@ -644,8 +769,10 @@ export const backtestApi = {
 // ─── Alerts ─────────────────────────────────────────
 
 export const alertsApi = {
-  list(): Promise<AlertDefinition[]> {
-    return fetchApi<{ alerts: UnknownRecord[]; total_count: number }>("/alerts").then((res) =>
+  list(limit = 50, offset = 0): Promise<AlertDefinition[]> {
+    return fetchApi<{ alerts: UnknownRecord[]; total_count: number }>(
+      `/alerts?limit=${limit}&offset=${offset}`,
+    ).then((res) =>
       (res.alerts ?? []).map((raw, index) => {
         const symbol =
           typeof raw.symbol === "string" ? raw.symbol : null;
@@ -705,23 +832,31 @@ export const alertsApi = {
     id: string,
     data: Partial<AlertDefinition>
   ): Promise<AlertDefinition> {
-    const backendPayload: any = { ...data };
+    const backendPayload: Record<string, unknown> = {};
     if (data.is_active !== undefined) {
       backendPayload.enabled = data.is_active;
-      delete backendPayload.is_active;
     }
-    return fetchApi(`/alerts/${id}`, {
+    if (data.name !== undefined) {
+      backendPayload.name = data.name;
+    }
+    if (data.cooldown_minutes !== undefined) {
+      backendPayload.cooldown_minutes = data.cooldown_minutes;
+    }
+    if (data.conditions !== undefined) {
+      backendPayload.conditions = data.conditions;
+    }
+    return fetchApi(`/alerts/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(backendPayload),
     });
   },
 
   delete(id: string): Promise<void> {
-    return fetchApi(`/alerts/${id}`, { method: "DELETE" });
+    return fetchApi(`/alerts/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
 
-  getHistory(limit?: number): Promise<AlertEvent[]> {
-    const params = limit ? `?limit=${limit}` : "";
+  getHistory(limit = 20, offset = 0): Promise<AlertEvent[]> {
+    const params = `?limit=${limit}&offset=${offset}`;
     return fetchApi<UnknownRecord[]>(`/alerts/history${params}`).then((rawItems) =>
       rawItems.map((raw, index) => {
         const alertTypeRaw =
@@ -785,19 +920,53 @@ export const researchApi = {
   },
 };
 
+export interface KillSwitchStatus {
+  active: boolean;
+  env_override: boolean;
+  reason: string | null;
+  triggered_by: string | null;
+  triggered_at: string | null;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  actor_user_id: string | null;
+  status: string | null;
+  timestamp: string | null;
+  metadata: Record<string, unknown>;
+}
+
 export const tradingApi = {
-  getMode(): Promise<{ mode: string; is_live: boolean }> {
+  getMode(): Promise<{ mode: string; is_live: boolean; kill_switch_active: boolean }> {
     return fetchApi("/trading/mode");
   },
 
-  triggerKillSwitch(): Promise<unknown> {
+  getKillSwitch(): Promise<KillSwitchStatus> {
+    return fetchApi("/trading/kill-switch");
+  },
+
+  triggerKillSwitch(reason?: string): Promise<KillSwitchStatus> {
     return fetchApi("/trading/kill-switch", {
       method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
     });
   },
 
-  getAuditLog(limit = 50): Promise<{ logs: string[] }> {
-    return fetchApi(`/trading/audit-log?limit=${limit}`);
+  resetKillSwitch(reason?: string): Promise<KillSwitchStatus> {
+    return fetchApi("/trading/kill-switch/reset", {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  },
+
+  getAuditLog(
+    limit = 50,
+    offset = 0
+  ): Promise<{ entries: AuditLogEntry[]; total: number; limit: number; offset: number }> {
+    return fetchApi(`/trading/audit-log?limit=${limit}&offset=${offset}`);
   },
 
   getUpstoxLoginUrl(): Promise<{ login_url: string }> {

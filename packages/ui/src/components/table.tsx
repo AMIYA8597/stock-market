@@ -10,7 +10,7 @@ export function TableHead({ className, ...props }: React.HTMLAttributes<HTMLTabl
 }
 
 export function TableRow({ className, ...props }: React.HTMLAttributes<HTMLTableRowElement>): JSX.Element {
-  return <tr className={cn('border-b border-[var(--ds-border-subtle)] transition-all duration-300 hover:bg-[var(--ds-surface-2)]/60', className)} {...props} />;
+  return <tr className={cn('border-b border-[var(--ds-border-subtle)] transition-colors duration-150 hover:bg-[var(--ds-surface-2)]/60', className)} {...props} />;
 }
 
 export function TableCell({ className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>): JSX.Element {

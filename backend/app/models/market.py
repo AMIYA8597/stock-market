@@ -6,6 +6,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Numeric,
     String,
     UniqueConstraint,
@@ -25,6 +26,7 @@ class Exchange(Base):
     timezone: Mapped[str] = mapped_column(String(100), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
+
 class Instrument(Base):
     __tablename__ = "instruments"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -42,6 +44,7 @@ class Instrument(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
     __table_args__ = (UniqueConstraint("exchange_id", "canonical_symbol", name="uq_exchange_symbol"),)
 
+
 class InstrumentAlias(Base):
     __tablename__ = "instrument_aliases"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -54,6 +57,7 @@ class InstrumentAlias(Base):
     is_primary: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     __table_args__ = (UniqueConstraint("provider", "provider_symbol", name="uq_provider_symbol"),)
+
 
 class MarketCalendar(Base):
     __tablename__ = "market_calendar"
@@ -68,6 +72,7 @@ class MarketCalendar(Base):
     source: Mapped[str | None] = mapped_column(String(100))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
     __table_args__ = (UniqueConstraint("exchange_id", "session_date", name="uq_exchange_date"),)
+
 
 class OHLCV(Base):
     __tablename__ = "ohlcv"
@@ -86,7 +91,11 @@ class OHLCV(Base):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     quality_status: Mapped[str] = mapped_column(String(20), default="valid")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
-    __table_args__ = (UniqueConstraint("instrument_id", "timestamp", "interval", name="uq_instrument_time_interval"),)
+    __table_args__ = (
+        UniqueConstraint("instrument_id", "timestamp", "interval", name="uq_instrument_time_interval"),
+        Index("ix_ohlcv_inst_interval_ts", "instrument_id", "interval", "timestamp"),
+    )
+
 
 class QuoteSnapshot(Base):
     __tablename__ = "quote_snapshots"
@@ -106,3 +115,6 @@ class QuoteSnapshot(Base):
     freshness_status: Mapped[str] = mapped_column(String(20))
     ingestion_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    __table_args__ = (
+        Index("ix_quote_snapshots_inst_observed", "instrument_id", "observed_at"),
+    )

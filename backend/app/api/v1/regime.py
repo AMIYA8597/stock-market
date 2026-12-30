@@ -137,6 +137,7 @@ async def get_regime_history(
                 select(RegimeState)
                 .where(RegimeState.symbol_id == instrument.id, RegimeState.time >= cutoff_date)
                 .order_by(RegimeState.time.asc())
+                .limit(min(days * 2, 2500))
             )
             regimes = regime_res.scalars().all()
 

@@ -1,10 +1,27 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
-import type { Session } from '@supabase/supabase-js';
+import type { User } from '@supabase/supabase-js';
 import createMiddleware from 'next-intl/middleware';
 import { routing } from './i18n/routing';
 
 const intlMiddleware = createMiddleware(routing);
+
+// Edge-safe structured JSON logger (avoids bundling UI deps into Edge middleware).
+function logMiddlewareWarn(message: string, requestId: string, err?: unknown): void {
+  const entry: Record<string, unknown> = {
+    timestamp: new Date().toISOString(),
+    level: 'warn',
+    service: 'neuroquant-web-edge',
+    logger: 'middleware',
+    message,
+    request_id: requestId,
+    correlation_id: requestId,
+  };
+  if (err !== undefined) {
+    entry.error = err instanceof Error ? err.message.slice(0, 200) : 'refresh_failed';
+  }
+  globalThis.console?.warn(JSON.stringify(entry));
+}
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -21,6 +38,25 @@ const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 let warnedMissingSupabaseConfig = false;
 
 import { getLocalSession } from './lib/auth-session';
+import {
+  DEFAULT_REDIRECT_COOKIE_MAX_AGE_SECONDS,
+  buildServerCookieOptions,
+  buildSupabaseCookieOptions,
+  deleteCookieWithAttrs,
+} from './lib/cookies';
+
+function sanitizeNextPath(raw: string | undefined): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
+    return '/dashboard';
+  }
+  if (/[\u0000-\u001f\u007f]/.test(raw)) {
+    return '/dashboard';
+  }
+  if (raw.includes('..')) {
+    return '/dashboard';
+  }
+  return raw;
+}
 
 export async function middleware(request: NextRequest) {
   // First, run next-intl middleware to handle locales
@@ -46,9 +82,9 @@ export async function middleware(request: NextRequest) {
   if (!isSupabaseConfigured) {
     if (!warnedMissingSupabaseConfig) {
       warnedMissingSupabaseConfig = true;
-      console.warn(
-        '[middleware] NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY are not set. ' +
-          'Auth is disabled: every request is treated as unauthenticated and protected routes will redirect to /login.'
+      logMiddlewareWarn(
+        'NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY are not set. Auth is disabled; protected routes redirect to /login.',
+        request.headers.get('x-request-id') || 'edge_init'
       );
     }
     if (!isAuthEntryPath) {
@@ -56,12 +92,11 @@ export async function middleware(request: NextRequest) {
       url.pathname = `/${hasLocale ? pathname.split('/')[1] : 'en'}/login`;
       url.search = '';
       const redirect = NextResponse.redirect(url);
-      redirect.cookies.set(NEXT_COOKIE, pathWithoutLocale, {
-        maxAge: 600,
-        path: '/',
-        httpOnly: true,
-        sameSite: 'lax',
-      });
+      redirect.cookies.set(
+        NEXT_COOKIE,
+        sanitizeNextPath(pathWithoutLocale),
+        buildServerCookieOptions({ maxAge: DEFAULT_REDIRECT_COOKIE_MAX_AGE_SECONDS }, request),
+      );
       return redirect;
     }
     return response;
@@ -93,22 +128,26 @@ export async function middleware(request: NextRequest) {
           setAll(cookiesToSet) {
             cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
             cookiesToSet.forEach(({ name, value, options }) =>
-              response.cookies.set(name, value, options)
+              response.cookies.set(name, value, buildSupabaseCookieOptions(options, request))
             );
           },
         },
       });
 
-      const timeoutPromise = new Promise<{ data: { session: Session | null }; error: Error }>((resolve) =>
-        setTimeout(() => resolve({ data: { session: null }, error: new Error('Auth refresh timeout') }), 1000)
+      const timeoutPromise = new Promise<{ data: { user: User | null }; error: Error }>((resolve) =>
+        setTimeout(() => resolve({ data: { user: null }, error: new Error('Auth refresh timeout') }), 1000)
       );
 
-      const result = await Promise.race([supabase.auth.getSession(), timeoutPromise]);
-      if (result.data?.session) {
+      const result = await Promise.race([supabase.auth.getUser(), timeoutPromise]);
+      if (result.data?.user) {
         hasValidSession = true;
       }
     } catch (err) {
-      console.warn('[middleware] Supabase session refresh failed or timed out:', err);
+      logMiddlewareWarn(
+        'Supabase session refresh failed or timed out',
+        request.headers.get('x-request-id') || 'edge_refresh',
+        err
+      );
     }
   }
 
@@ -118,18 +157,17 @@ export async function middleware(request: NextRequest) {
     url.pathname = `/${hasLocale ? pathname.split('/')[1] : 'en'}/login`;
     url.search = '';
     const redirect = NextResponse.redirect(url);
-    redirect.cookies.set(NEXT_COOKIE, pathWithoutLocale, {
-      maxAge: 600,
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-    });
+    redirect.cookies.set(
+      NEXT_COOKIE,
+      sanitizeNextPath(pathWithoutLocale),
+      buildServerCookieOptions({ maxAge: DEFAULT_REDIRECT_COOKIE_MAX_AGE_SECONDS }, request),
+    );
     if (hasExpiredSession) {
       const allCookies = request.cookies.getAll();
       allCookies
         .filter((c) => c.name.startsWith('sb-') && c.name.includes('-auth-token'))
         .forEach((c) => {
-          redirect.cookies.delete(c.name);
+          deleteCookieWithAttrs(redirect, c.name, request, { httpOnly: false });
         });
     }
     return redirect;
@@ -137,13 +175,15 @@ export async function middleware(request: NextRequest) {
 
   if (hasValidSession && ['/login', '/register', '/forgot-password'].includes(pathWithoutLocale)) {
     const locale = hasLocale ? pathname.split('/')[1] : 'en';
-    const storedNext = request.cookies.get(NEXT_COOKIE)?.value;
-    const destination = storedNext && storedNext.startsWith('/') ? storedNext : '/dashboard';
+    const destination = sanitizeNextPath(request.cookies.get(NEXT_COOKIE)?.value);
     const url = request.nextUrl.clone();
     url.pathname = `/${locale}${destination}`;
     url.search = '';
+    if (url.origin !== request.nextUrl.origin) {
+      url.pathname = `/${locale}/dashboard`;
+    }
     const redirect = NextResponse.redirect(url);
-    redirect.cookies.delete(NEXT_COOKIE);
+    deleteCookieWithAttrs(redirect, NEXT_COOKIE, request, { httpOnly: true });
     return redirect;
   }
 

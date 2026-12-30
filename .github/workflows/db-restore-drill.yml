@@ -1,0 +1,124 @@
+name: Weekly Database Restore Drill
+
+on:
+  schedule:
+    # Weekly on Sundays at 21:30 UTC (Monday 03:00 IST)
+    - cron: "30 21 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restore-drill:
+    name: Ephemeral Postgres Restore Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: drill_source
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL 17 client tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/postgresql.gpg
+          echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+
+      - name: Install backend dependencies
+        run: cd backend && uv sync --frozen --all-extras
+
+      - name: Run migrations & seed sentinel rows in ephemeral drill_source DB
+        env:
+          DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/drill_source"
+          MIGRATIONS_DATABASE_URL: "postgresql+psycopg2://postgres:password@localhost:5432/drill_source"
+          ENVIRONMENT: test
+          PGPASSWORD: password
+        run: |
+          cd backend && uv run alembic upgrade head
+          psql -h localhost -U postgres -d drill_source -v ON_ERROR_STOP=1 -c "
+            INSERT INTO plans (id, name, description, price_inr, billing_period, is_active)
+            VALUES ('00000000-0000-0000-0000-000000000001', 'drill_plan', 'restore drill sentinel', 0.00, 'monthly', true)
+            ON CONFLICT DO NOTHING;
+          "
+
+      - name: Backup, verify (SHA-256 + TOC), restore into drill_restore, and check parity
+        env:
+          PGPASSWORD: password
+        run: |
+          mkdir -p /tmp/drill
+          TS=$(date -u +%Y%m%dT%H%M%SZ)
+          DUMP="/tmp/drill/neuroquant-drill-${TS}.dump"
+
+          python3 scripts/db_backup_restore.py backup \
+            --url "postgresql://postgres:password@localhost:5432/drill_source" \
+            --output "$DUMP"
+
+          python3 scripts/db_backup_restore.py verify \
+            --backup "$DUMP" \
+            --check-toc
+
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "DROP DATABASE IF EXISTS drill_restore;" \
+            -c "CREATE DATABASE drill_restore;"
+
+          START_TS=$(date +%s)
+          python3 scripts/db_backup_restore.py restore \
+            --backup "$DUMP" \
+            --url "postgresql://postgres:password@localhost:5432/drill_restore" \
+            --check-toc
+          END_TS=$(date +%s)
+          RTO_S=$((END_TS - START_TS))
+
+          SRC_TABLES=$(psql -h localhost -U postgres -d drill_source -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
+          DST_TABLES=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
+          SRC_REV=$(psql -h localhost -U postgres -d drill_source -tAc "SELECT version_num FROM alembic_version;")
+          DST_REV=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT version_num FROM alembic_version;")
+          DST_SENTINEL=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT name FROM plans WHERE id='00000000-0000-0000-0000-000000000001';")
+
+          echo "Tables: source=${SRC_TABLES} restored=${DST_TABLES}"
+          echo "Alembic: source=${SRC_REV} restored=${DST_REV}"
+          echo "Sentinel: ${DST_SENTINEL}"
+          echo "Measured RTO: ${RTO_S}s"
+
+          test "$SRC_TABLES" = "$DST_TABLES"
+          test "$SRC_REV" = "$DST_REV"
+          test "$DST_SENTINEL" = "drill_plan"
+
+          {
+            echo "### Weekly Database Restore Drill Summary"
+            echo "- Table count parity: \`${SRC_TABLES}\` == \`${DST_TABLES}\`"
+            echo "- Alembic revision parity: \`${SRC_REV}\` == \`${DST_REV}\`"
+            echo "- Sentinel row restored: \`${DST_SENTINEL}\`"
+            echo "- Measured restore time (RTO): \`${RTO_S}s\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -rf /tmp/drill

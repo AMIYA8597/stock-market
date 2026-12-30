@@ -1,17 +1,39 @@
 'use client';
 
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import React, { type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { cn } from '../lib/utils';
+import { createLogger } from '../lib/logger';
 import { Button } from './button';
+
+const uiLogger = createLogger('ErrorBoundary', 'neuroquant-ui');
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
   fallback?: (error: Error, reset: () => void) => ReactNode;
+  onError?: (error: Error, errorInfo: React.ErrorInfo) => void;
+  /** Automatically reset the error state when any key in this array changes (e.g. pathname or symbol). */
+  resetKeys?: ReadonlyArray<unknown>;
+  title?: string;
+  compact?: boolean;
+  className?: string;
 }
 
 interface State {
   hasError: boolean;
   error: Error | null;
+}
+
+function areResetKeysEqual(
+  prev?: ReadonlyArray<unknown>,
+  next?: ReadonlyArray<unknown>
+): boolean {
+  if (prev === next) return true;
+  if (!prev || !next || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return false;
+  }
+  return true;
 }
 
 class ErrorBoundary extends React.Component<ErrorBoundaryProps, State> {
@@ -25,7 +47,19 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, State> {
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    console.error('Error caught by boundary:', error, errorInfo);
+    this.props.onError?.(error, errorInfo);
+    uiLogger.error('Error caught by boundary', error, {
+      componentStack: errorInfo?.componentStack?.slice(0, 600),
+    });
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (
+      this.state.hasError &&
+      !areResetKeysEqual(prevProps.resetKeys, this.props.resetKeys)
+    ) {
+      this.reset();
+    }
   }
 
   reset = () => {
@@ -34,17 +68,40 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, State> {
 
   render() {
     if (this.state.hasError) {
-      return this.props.fallback ? (
-        this.props.fallback(this.state.error!, this.reset)
-      ) : (
-        <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[var(--bg-base)] p-4">
-          <div className="text-center">
-            <h1 className="text-2xl font-bold text-[var(--accent-red)]">Something went wrong</h1>
-            <p className="mt-2 text-[var(--text-secondary)]">
-              {this.state.error?.message || 'An unexpected error occurred'}
+      if (this.props.fallback) {
+        return this.props.fallback(this.state.error!, this.reset);
+      }
+
+      const compact = this.props.compact ?? false;
+      const title = this.props.title ?? 'Something went wrong';
+
+      return (
+        <div
+          role="alert"
+          className={cn(
+            'flex flex-col items-center justify-center gap-4 text-center',
+            compact
+              ? 'rounded-[var(--ds-radius-xl)] border border-[rgba(221,53,93,0.3)] bg-[var(--ds-surface-1)] p-6'
+              : 'min-h-[60vh] bg-[var(--ds-surface-app)] p-6',
+            this.props.className
+          )}
+        >
+          <div
+            aria-hidden="true"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-[rgba(221,53,93,0.14)] text-[var(--ds-color-danger-500)]"
+          >
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <div className="max-w-md space-y-1.5">
+            <h2 className="text-base font-semibold text-[var(--ds-text-primary)]">{title}</h2>
+            <p className="text-sm text-[var(--ds-text-secondary)]">
+              {this.state.error?.message || 'An unexpected error occurred while rendering this section.'}
             </p>
           </div>
-          <Button onClick={this.reset}>Try again</Button>
+          <Button type="button" variant="secondary" size="sm" onClick={this.reset}>
+            <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            Try again
+          </Button>
         </div>
       );
     }

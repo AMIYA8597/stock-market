@@ -416,6 +416,10 @@ class _FakeSupabase:
         self.calls.append(("DELETE", url))
         return self._resp("DELETE", url, 200, {})
 
+    async def request(self, method: str, url: str, **kwargs):
+        handler = getattr(self, method.lower())
+        return await handler(url, **kwargs)
+
 
 def _use_production_register_path(monkeypatch: pytest.MonkeyPatch, fake: _FakeSupabase) -> None:
     import types
@@ -423,9 +427,13 @@ def _use_production_register_path(monkeypatch: pytest.MonkeyPatch, fake: _FakeSu
     import httpx
 
     import app.api.v1.auth as auth_module
+    import app.core.http_client as http_client_module
+    from app.core.circuit_breaker import get_circuit_breaker
 
+    get_circuit_breaker("auth:supabase").reset()
     monkeypatch.setattr(auth_module, "is_test_mode", lambda: False)
     monkeypatch.setattr(auth_module.settings, "SENDGRID_API_KEY", "", raising=False)
+    monkeypatch.setattr(http_client_module, "get_http_client", lambda **_kw: fake)
     monkeypatch.setattr(
         auth_module,
         "httpx",

@@ -1,6 +1,9 @@
 'use client';
 
 import React from 'react';
+import { createLogger } from '@neuroquant/ui';
+
+const log = createLogger('hooks');
 
 /**
  * Utility function to combine class names
@@ -111,21 +114,9 @@ export function useIsDesktop(): boolean {
 }
 
 /**
- * Debounce hook for performance optimization
+ * Re-exported from @neuroquant/ui so all consumers share one canonical debounce hook.
  */
-export function useDebounce<T>(value: T, delay: number): T {
-  const [debouncedValue, setDebouncedValue] = React.useState<T>(value);
-
-  React.useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedValue(value);
-    }, delay);
-
-    return () => clearTimeout(handler);
-  }, [value, delay]);
-
-  return debouncedValue;
-}
+export { useDebounce, useDebouncedCallback } from '@neuroquant/ui';
 
 /**
  * Throttle hook for performance optimization
@@ -166,7 +157,7 @@ export function useLocalStorage<T>(key: string, initialValue: T): [T, (value: T 
         window.localStorage.setItem(key, JSON.stringify(valueToStore));
       }
     } catch (error) {
-      console.error(`Error in useLocalStorage: ${error}`);
+      log.error('Error in useLocalStorage', error);
     }
   };
 

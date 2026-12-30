@@ -11,13 +11,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@neuroquant/ui";
-import { Input } from "@neuroquant/ui";
+import { Input, runOptimistic } from "@neuroquant/ui";
 import { usersApi } from "@/lib/api-client";
 import { useToastStore } from "@/stores/toast-store";
 
 export function UserProfilePage(): JSX.Element {
   const pushToast = useToastStore((state) => state.pushToast);
   const [fullName, setFullName] = useState("");
+  const [savedName, setSavedName] = useState("");
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -27,7 +28,9 @@ export function UserProfilePage(): JSX.Element {
       .getProfile()
       .then((profile) => {
         if (!mounted) return;
-        setFullName(profile.full_name ?? "");
+        const resolvedName = profile.full_name ?? "";
+        setFullName(resolvedName);
+        setSavedName(resolvedName);
         setEmail(profile.email);
       })
       .catch(() => {
@@ -57,9 +60,9 @@ export function UserProfilePage(): JSX.Element {
               </button>
             </div>
             <div>
-              <p className="font-semibold">Aarav Kapoor</p>
+              <p className="font-semibold">{savedName || email || "Your account"}</p>
               <p className="text-xs text-[var(--ds-text-secondary)]">
-                Lead Quant Analyst
+                Workspace member
               </p>
             </div>
           </div>
@@ -97,15 +100,31 @@ export function UserProfilePage(): JSX.Element {
           <Button
             isLoading={loading}
             onClick={async () => {
-              try {
-                setLoading(true);
-                await usersApi.updateProfile(fullName.trim());
-                pushToast({ tone: "success", title: "Profile updated" });
-              } catch {
-                pushToast({ tone: "error", title: "Update failed" });
-              } finally {
-                setLoading(false);
-              }
+              const nextName = fullName.trim();
+              setLoading(true);
+              await runOptimistic({
+                snapshot: () => ({ savedName, fullName }),
+                apply: () => {
+                  setSavedName(nextName);
+                  setFullName(nextName);
+                },
+                commit: () => usersApi.updateProfile(nextName),
+                rollback: (previous) => {
+                  setSavedName(previous.savedName);
+                  setFullName(previous.fullName);
+                },
+                onSuccess: () => {
+                  pushToast({ tone: "success", title: "Profile updated" });
+                },
+                onError: () => {
+                  pushToast({
+                    tone: "error",
+                    title: "Update failed",
+                    message: "Previous display name was restored.",
+                  });
+                },
+              });
+              setLoading(false);
             }}
           >
             Save changes

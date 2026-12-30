@@ -41,15 +41,16 @@ export default function StockTable({ stocks }: { stocks: Stock[] }): JSX.Element
   return (
     <div className="w-full space-y-4">
       {/* Header Controls */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-[var(--nq-text-primary)] flex items-center gap-2">
-          <Sparkles className="h-5 w-5 text-[#00D4F5] animate-pulse" />
+          <Sparkles aria-hidden="true" className="h-5 w-5 text-[#00D4F5] motion-safe:animate-pulse" />
           Stock Universe
         </h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {(["price", "change", "confidence"] as const).map((sort) => (
             <button
               key={sort}
+              type="button"
               onClick={() => setSortBy(sort)}
               className={`px-3 py-1.5 rounded text-xs font-medium transition ${
                 sortBy === sort
@@ -83,7 +84,7 @@ export default function StockTable({ stocks }: { stocks: Stock[] }): JSX.Element
               >
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2">
-                    <TrendingUp className={`h-4 w-4 ${stock.change_pct >= 0 ? "text-[#00E676]" : "text-[#FF3B5C]"} group-hover:animate-spin`} />
+                    <TrendingUp aria-hidden="true" className={`h-4 w-4 shrink-0 ${stock.change_pct >= 0 ? "text-[#00E676]" : "text-[#FF3B5C]"}`} />
                     <div>
                       <div className="font-mono font-semibold text-[var(--nq-text-primary)]">{stock.ticker}</div>
                       <div className="text-xs text-[var(--nq-text-secondary)]">{stock.name}</div>

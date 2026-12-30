@@ -1,4 +1,17 @@
 import { fetchApi } from "@/lib/api-client";
+import {
+  ListEmptyState,
+  SkeletonList,
+  createLogger,
+  createOptimisticId,
+  isOptimisticId,
+  optimisticPrepend,
+  optimisticRemoveById,
+  runOptimistic,
+} from "@neuroquant/ui";
+
+const log = createLogger("AlertsManager");
+import { useToastStore } from "@/stores/toast-store";
 import { useState, useEffect } from "react";
 import { Bell, Plus, Trash2 } from "lucide-react";
 
@@ -29,7 +42,7 @@ export default function AlertsManager() {
       const data = await fetchApi<{ alerts: AlertData[] }>("/alerts");
       setAlerts(data.alerts || []);
     } catch (e) {
-      console.error(e);
+      log.error("Alert operation failed", e);
     } finally {
       setLoading(false);
     }
@@ -37,36 +50,84 @@ export default function AlertsManager() {
 
   const createAlert = async () => {
     const threshold = parseFloat(newThreshold);
-    if (!newSymbol.trim() || !Number.isFinite(threshold) || threshold <= 0) return;
-    try {
-      const payload = {
-        symbol: newSymbol.trim().toUpperCase(),
-        alert_type: newType,
-        threshold,
-      };
+    const symbol = newSymbol.trim().toUpperCase();
+    if (!symbol || !Number.isFinite(threshold) || threshold <= 0) return;
 
-      // POST returns only {success, data: {id}}; reload the list instead of
-      // appending that response as if it were an alert row.
-      await fetchApi<unknown>("/alerts", {
-        method: "POST",
-        body: JSON.stringify(payload)
-      });
-      await fetchAlerts();
-      setNewSymbol("");
-      setNewThreshold("");
-    } catch (e) {
-      console.error(e);
-      alert(`Failed to create alert`);
-    }
+    const prevSymbolInput = newSymbol;
+    const prevThresholdInput = newThreshold;
+    const tempAlert: AlertData = {
+      id: createOptimisticId("term-alert"),
+      symbol,
+      alert_type: newType,
+      threshold,
+      is_active: true,
+      last_triggered_at: null,
+      created_at: new Date().toISOString(),
+    };
+
+    const payload = {
+      symbol,
+      alert_type: newType,
+      threshold,
+    };
+
+    setNewSymbol("");
+    setNewThreshold("");
+
+    await runOptimistic({
+      snapshot: () => null,
+      apply: () => setAlerts((prev) => optimisticPrepend(prev, tempAlert)),
+      // POST returns only {success, data: {id}}; reconcile with the server list on success.
+      commit: () =>
+        fetchApi<unknown>("/alerts", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+      rollback: () => {
+        setAlerts((prev) => optimisticRemoveById(prev, tempAlert.id));
+        setNewSymbol(prevSymbolInput);
+        setNewThreshold(prevThresholdInput);
+      },
+      onSuccess: () => {
+        void fetchAlerts();
+      },
+      onError: (e) => {
+        log.error("Alert operation failed", e);
+        useToastStore.getState().pushToast({
+          title: "Failed to create alert",
+          message: e instanceof Error ? e.message : "Please verify your alert inputs and try again.",
+          tone: "error",
+        });
+      },
+    });
   };
 
   const deleteAlert = async (id: string) => {
-    try {
-      await fetchApi<unknown>(`/alerts/${id}`, { method: "DELETE" });
-      setAlerts(alerts.filter(a => a.id !== id));
-    } catch (e) {
-      console.error(e);
-    }
+    if (isOptimisticId(id)) return;
+    const removedIndex = alerts.findIndex((item) => item.id === id);
+    const removedItem = removedIndex >= 0 ? alerts[removedIndex] : undefined;
+    if (!removedItem) return;
+
+    await runOptimistic({
+      snapshot: () => ({ item: removedItem, index: removedIndex }),
+      apply: () => setAlerts((prev) => optimisticRemoveById(prev, id)),
+      commit: () => fetchApi<unknown>(`/alerts/${id}`, { method: "DELETE" }),
+      rollback: ({ item, index }) =>
+        setAlerts((prev) => {
+          if (prev.some((existing) => existing.id === item.id)) return prev;
+          const next = [...prev];
+          next.splice(Math.min(Math.max(0, index), next.length), 0, item);
+          return next;
+        }),
+      onError: (e) => {
+        log.error("Alert operation failed", e);
+        useToastStore.getState().pushToast({
+          title: "Failed to delete alert",
+          message: e instanceof Error ? e.message : "Alert was restored. Please try again.",
+          tone: "error",
+        });
+      },
+    });
   };
 
   return (
@@ -118,11 +179,14 @@ export default function AlertsManager() {
       {/* Alert List */}
       <h3 className="text-xs font-semibold text-[var(--nq-text-secondary)] mb-3">Active Alerts</h3>
       {loading ? (
-        <div className="text-xs text-[var(--nq-text-muted)] animate-pulse">Loading alerts...</div>
+        <SkeletonList rows={3} withTrailing={false} label="Loading alerts" />
       ) : alerts.length === 0 ? (
-        <div className="text-xs text-[var(--nq-text-muted)] p-4 text-center border border-dashed border-[var(--nq-border)] rounded bg-[rgba(255,255,255,0.01)]">
-          No active alerts. Add one above.
-        </div>
+        <ListEmptyState
+          icon={<Bell className="h-5 w-5" />}
+          title="No active alerts"
+          description="Enter a symbol and target price above to monitor breakouts automatically."
+          compact
+        />
       ) : (
         <div className="flex flex-col gap-2">
           {alerts.map((alert) => (
@@ -140,7 +204,7 @@ export default function AlertsManager() {
                   <span className="text-[9px] text-[var(--nq-text-muted)] mt-1">Paused</span>
                 ) : (
                   <span className="text-[9px] text-[var(--nq-text-muted)] mt-1 flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--nq-accent-cyan)] animate-pulse" /> Active monitoring
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--nq-accent-cyan)] motion-safe:animate-pulse" /> Active monitoring
                   </span>
                 )}
               </div>

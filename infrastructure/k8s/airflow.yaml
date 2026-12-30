@@ -12,16 +12,41 @@ spec:
       labels:
         app: airflow
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 50000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: airflow
-        image: apache/airflow:2.8.1
+        image: apache/airflow:2.10.4
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
         ports:
         - containerPort: 8080
+        resources:
+          requests:
+            cpu: "250m"
+            memory: "512Mi"
+          limits:
+            cpu: "1000m"
+            memory: "2Gi"
         env:
         - name: AIRFLOW__CORE__EXECUTOR
           value: LocalExecutor
         - name: AIRFLOW__CORE__SQL_ALCHEMY_CONN
-          value: postgresql+psycopg2://neuroquant:neuroquant@postgres:5432/airflow
+          valueFrom:
+            secretKeyRef:
+              name: airflow-secrets
+              key: sql-alchemy-conn
+        - name: AIRFLOW__WEBSERVER__SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: airflow-secrets
+              key: webserver-secret-key
         - name: AIRFLOW__CORE__LOAD_EXAMPLES
           value: "False"
         command: ["bash", "-c", "airflow db migrate && airflow webserver"]
@@ -37,4 +62,3 @@ spec:
     - protocol: TCP
       port: 8080
       targetPort: 8080
-

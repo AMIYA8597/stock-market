@@ -8,17 +8,13 @@ export function cn(...inputs: ClassValue[]): string {
 
 /** Format a number as price with trailing zeros: ₹1,234.50 */
 export function formatPrice(value: number, currency: string = "₹"): string {
+  if (!Number.isFinite(value)) return "—";
   return `${currency}${numeral(value).format("0,0.00")}`;
 }
 
 /** Format a number as compact: 1.2M, 3.4B etc */
 export function formatCompact(value: number): string {
-  if (Math.abs(value) >= 1e12)
-    return numeral(value).format("0.00a").toUpperCase();
-  if (Math.abs(value) >= 1e9)
-    return numeral(value).format("0.00a").toUpperCase();
-  if (Math.abs(value) >= 1e6)
-    return numeral(value).format("0.00a").toUpperCase();
+  if (!Number.isFinite(value)) return "—";
   if (Math.abs(value) >= 1e3)
     return numeral(value).format("0.00a").toUpperCase();
   return numeral(value).format("0,0.00");
@@ -26,12 +22,14 @@ export function formatCompact(value: number): string {
 
 /** Format percentage with sign: +2.45% or -1.23% */
 export function formatPercent(value: number): string {
+  if (!Number.isFinite(value)) return "—";
   const sign = value >= 0 ? "+" : "";
   return `${sign}${numeral(value).format("0.00")}%`;
 }
 
 /** Format large volume: 1.2M, 345K etc */
 export function formatVolume(value: number): string {
+  if (!Number.isFinite(value)) return "—";
   return numeral(value).format("0.00a").toUpperCase();
 }
 

@@ -34,6 +34,8 @@ async def complete_onboarding(
     if user:
         profile_name = payload.profile.get("full_name") or payload.profile.get("name")
         if profile_name and isinstance(profile_name, str):
-            user.full_name = profile_name
+            clean_name = profile_name.strip()
+            if clean_name:
+                user.full_name = clean_name[:120]
         await db.commit()
     return {"success": True, "message": "Onboarding completed"}

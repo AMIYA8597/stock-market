@@ -29,9 +29,49 @@ from research.backtesting.engine import EventDrivenBacktester
 
 logger = logging.getLogger(__name__)
 
-# Latest progress (0-100) per job id for /ws/backtest-progress. Process-local:
-# readers fall back to the job row's status when the id is not here.
+# Latest progress (0-100) per job id for /ws/backtest-progress.
+# Shared Redis key is authoritative across API/worker replicas; this dict is
+# kept only for backward compatibility with local tests/fallback.
 BACKTEST_PROGRESS: dict[str, int] = {}
+_PROGRESS_TTL_SECONDS = 3600
+
+
+async def set_backtest_progress(job_id: str, pct: int) -> None:
+    """Write backtest progress to shared Redis so every replica can read it."""
+    clamped = max(0, min(100, int(pct)))
+    BACKTEST_PROGRESS[job_id] = clamped
+    try:
+        from app.database.redis_client import get_redis_client
+
+        redis = await get_redis_client()
+        await redis.setex(f"nq:backtest:progress:{job_id}", _PROGRESS_TTL_SECONDS, str(clamped))
+    except Exception:
+        pass
+
+
+async def clear_backtest_progress(job_id: str) -> None:
+    BACKTEST_PROGRESS.pop(job_id, None)
+    try:
+        from app.database.redis_client import get_redis_client
+
+        redis = await get_redis_client()
+        await redis.delete(f"nq:backtest:progress:{job_id}")
+    except Exception:
+        pass
+
+
+async def get_backtest_progress(job_id: str) -> int | None:
+    """Read live backtest progress from shared Redis (fallback to local dict)."""
+    try:
+        from app.database.redis_client import get_redis_client
+
+        redis = await get_redis_client()
+        raw = await redis.get(f"nq:backtest:progress:{job_id}")
+        if raw is not None:
+            return int(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    except Exception:
+        pass
+    return BACKTEST_PROGRESS.get(job_id)
 
 
 async def run_backtest_async(job_id: str) -> None:
@@ -45,12 +85,29 @@ async def run_backtest_async(job_id: str) -> None:
             logger.error(f"BacktestJob {job_id} not found.")
             return
 
+        progress_channel = f"backtest:{getattr(job, 'user_id', 'unknown')}"
         try:
-            # 1. Start Job
+            # 1. Atomically claim PENDING/QUEUED job so redelivered tasks never double-execute
+            if getattr(job, "status", None) in ("PENDING", "QUEUED"):
+                from sqlalchemy import update as _update
+
+                claim_res = await db.execute(
+                    _update(BacktestJob)
+                    .where(
+                        BacktestJob.id == job.id,
+                        BacktestJob.status.in_(("PENDING", "QUEUED")),
+                    )
+                    .values(status="RUNNING")
+                    .returning(BacktestJob.id)
+                )
+                if claim_res.scalar_one_or_none() is None:
+                    logger.info(f"BacktestJob {job_id} already claimed or finished; skipping.")
+                    return
+            await set_backtest_progress(job_id, 0)
             job.status = "RUNNING"
             await db.commit()
             await ws_manager.broadcast(
-                "signals:backtest-progress", {"job_id": job_id, "status": "RUNNING", "progress": 0}
+                progress_channel, {"job_id": job_id, "status": "RUNNING", "progress": 0}
             )
 
             # 2. Fetch history from DB
@@ -187,9 +244,10 @@ async def run_backtest_async(job_id: str) -> None:
 
             def _broadcast_progress(pct: int) -> None:
                 BACKTEST_PROGRESS[job_id] = pct
+                spawn(set_backtest_progress(job_id, pct))
                 spawn(
                     ws_manager.broadcast(
-                        "signals:backtest-progress",
+                        progress_channel,
                         {"job_id": job_id, "status": "RUNNING", "progress": pct},
                     )
                 )
@@ -330,9 +388,9 @@ async def run_backtest_async(job_id: str) -> None:
             job.completed_at = datetime.now(UTC)
 
             await db.commit()
-            BACKTEST_PROGRESS.pop(job_id, None)
+            await clear_backtest_progress(job_id)
             await ws_manager.broadcast(
-                "signals:backtest-progress",
+                progress_channel,
                 {"job_id": job_id, "status": "DONE", "progress": 100, "metrics": metrics},
             )
 
@@ -344,10 +402,10 @@ async def run_backtest_async(job_id: str) -> None:
             job.results = {"error": str(e)}
             job.completed_at = datetime.now(UTC)
             await db.commit()
-            BACKTEST_PROGRESS.pop(job_id, None)
+            await clear_backtest_progress(job_id)
             await ws_manager.broadcast(
-                "signals:backtest-progress",
-                {"job_id": job_id, "status": "FAILED", "progress": 100, "error": str(e)},
+                progress_channel,
+                {"job_id": job_id, "status": "FAILED", "progress": 100, "error": "Backtest execution failed."},
             )
 
 

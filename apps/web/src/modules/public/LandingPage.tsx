@@ -183,7 +183,7 @@ export function LandingPage(): JSX.Element {
                         </p>
                       </div>
                       <div className="rounded-2xl border border-white/10 bg-[linear-gradient(135deg,rgba(255,255,255,0.12),rgba(255,255,255,0.04))] p-2.5 text-[var(--nq-accent)]">
-                        <Icon className="h-4.5 w-4.5" />
+                        <Icon className="h-4 w-4" aria-hidden="true" />
                       </div>
                     </div>
                   </motion.div>
@@ -257,7 +257,7 @@ export function LandingPage(): JSX.Element {
                   </div>
                 </div>
 
-                <div className="mt-5 grid grid-cols-4 gap-3">
+                <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {marketCards.map((item) => (
                     <div
                       key={item.symbol}

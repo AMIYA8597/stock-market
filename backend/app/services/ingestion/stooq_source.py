@@ -11,9 +11,15 @@ from tenacity import (
     retry,
     retry_if_exception_type,
     stop_after_attempt,
-    wait_exponential,
+    wait_exponential_jitter,
 )
 
+from app.core.circuit_breaker import (
+    CircuitOpenError,
+    get_circuit_breaker,
+    is_trip_worthy_http_status,
+)
+from app.core.http_client import build_timeout, get_http_client
 from app.services.ingestion.base import (
     DataUnavailableError,
     Interval,
@@ -32,25 +38,49 @@ class StooqProvider(MarketDataProvider):
     name = "stooq"
 
     def __init__(self, timeout: int = 15):
-        self.timeout = aiohttp.ClientTimeout(total=timeout)
+        total = max(1.0, float(timeout))
+        self.timeout = aiohttp.ClientTimeout(
+            total=total,
+            connect=min(5.0, total),
+            sock_read=min(10.0, total),
+        )
 
     @retry(
-        retry=retry_if_exception_type(
-            (aiohttp.ClientError, asyncio.TimeoutError, DataUnavailableError)
-        ),
+        retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
         stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
+        wait=wait_exponential_jitter(initial=1, max=10, jitter=2),
         reraise=True,
     )
     async def _fetch_csv(self, url: str) -> str:
+        breaker = get_circuit_breaker("provider:stooq")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise DataUnavailableError(str(exc)) from exc
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        async with aiohttp.ClientSession(timeout=self.timeout) as session:
-            async with session.get(url, headers=headers) as response:
-                if response.status == 429:
-                    raise RateLimitExceededError(f"{self.name} rate limit exceeded.")
-                if response.status >= 400:
-                    raise DataUnavailableError(f"{self.name} returned {response.status}")
-                return await response.text()
+        client = get_http_client()
+        try:
+            response = await client.get(
+                url,
+                headers=headers,
+                timeout=build_timeout(float(self.timeout.total or 15), connect_seconds=5.0),
+            )
+            if response.status_code == 429:
+                breaker.record_failure(f"HTTP 429 from {self.name}")
+                raise RateLimitExceededError(f"{self.name} rate limit exceeded.")
+            if response.status_code >= 400:
+                if is_trip_worthy_http_status(response.status_code):
+                    breaker.record_failure(f"HTTP {response.status_code} from {self.name}")
+                else:
+                    breaker.release_probe()
+                raise DataUnavailableError(f"{self.name} returned {response.status_code}")
+            breaker.record_success()
+            return response.text
+        except (RateLimitExceededError, DataUnavailableError):
+            raise
+        except Exception as exc:
+            breaker.record_failure(exc)
+            raise DataUnavailableError(f"{self.name} request failed: {exc}") from exc
 
     def _map_symbol(self, symbol: str) -> str:
         stooq_symbol = symbol.upper()
@@ -64,8 +94,10 @@ class StooqProvider(MarketDataProvider):
 
     async def get_quote(self, symbol: str) -> Quote:
         # Stooq doesn't provide a direct JSON quote API. We parse the latest daily bar.
+        from urllib.parse import quote
+
         stooq_symbol = self._map_symbol(symbol)
-        url = f"https://stooq.com/q/d/l/?s={stooq_symbol}&f=sd2t2ohlcv&a=dn"
+        url = f"https://stooq.com/q/d/l/?s={quote(stooq_symbol, safe='.')}&f=sd2t2ohlcv&a=dn"
         try:
             csv_data = await self._fetch_csv(url)
             f = io.StringIO(csv_data)
@@ -96,8 +128,10 @@ class StooqProvider(MarketDataProvider):
             # Stooq free CSV endpoint only supports daily data
             return []
 
+        from urllib.parse import quote
+
         stooq_symbol = self._map_symbol(symbol)
-        url = f"https://stooq.com/q/d/l/?s={stooq_symbol}&f=sd2t2ohlcv&a=dn"
+        url = f"https://stooq.com/q/d/l/?s={quote(stooq_symbol, safe='.')}&f=sd2t2ohlcv&a=dn"
 
         try:
             csv_data = await self._fetch_csv(url)

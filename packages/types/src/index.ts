@@ -12,7 +12,6 @@ export const userRegisterSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8).max(128),
   full_name: z.string().min(1).max(255),
-  role: z.enum(["admin", "researcher", "analyst", "viewer"]).default("viewer"),
 });
 export type UserRegister = z.infer<typeof userRegisterSchema>;
 

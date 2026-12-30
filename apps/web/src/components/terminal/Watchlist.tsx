@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchApi, marketApi } from "@/lib/api-client";
+import { marketApi } from "@/lib/api-client";
+import { ListEmptyState, createLogger, useDebounce } from "@neuroquant/ui";
+
+const log = createLogger("Watchlist");
 import { Search, Plus, Trash2 } from "lucide-react";
 import { safeFormat } from "@/lib/formatters";
 import type { SignalResponse } from "@/types/intelligence";
@@ -325,32 +328,44 @@ export default function Watchlist({ signals, wlLists = [], selectedSymbol, onSel
     }));
   };
 
-  const [searchResults, setSearchResults] = useState<{ ticker: string; name: string }[]>([]);
+  const [rawSearchResults, setRawSearchResults] = useState<{ ticker: string; name: string }[]>([]);
+  const debouncedSearchQuery = useDebounce(searchQuery.trim(), 300);
 
   useEffect(() => {
     if (!searchQuery.trim()) {
-      setSearchResults([]);
+      setRawSearchResults([]);
+    }
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!debouncedSearchQuery) {
+      setRawSearchResults([]);
       return;
     }
-    const query = searchQuery.trim();
-    
-    const fetchSearch = async () => {
-      try {
-        // Fallback to relative URL if no env var
-        const data = await fetchApi<{ results: { ticker: string; name: string }[] }>(
-          `/market/search?q=${encodeURIComponent(query)}`
-        );
-          const filtered = data.results.filter((r) => !activeSymbols.includes(r.ticker));
-          setSearchResults(filtered.slice(0, 8));
-        
-      } catch (err) {
-        console.error("Search failed", err);
-      }
-    };
-    
-    const timeoutId = setTimeout(fetchSearch, 300);
-    return () => clearTimeout(timeoutId);
-  }, [searchQuery, activeSymbols]);
+
+    const controller = new AbortController();
+
+    marketApi
+      .search(debouncedSearchQuery, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setRawSearchResults(data.results.map((r) => ({ ticker: r.ticker, name: r.name })));
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        log.error("Search failed", err);
+      });
+
+    return () => controller.abort();
+  }, [debouncedSearchQuery]);
+
+  const searchResults = useMemo(
+    () =>
+      rawSearchResults
+        .filter((r) => !activeSymbols.includes(r.ticker))
+        .slice(0, 8),
+    [rawSearchResults, activeSymbols],
+  );
 
   const handleAddSymbol = (symbol: string) => {
     if (activeTab === 4) return; // Cannot add to default Market tab
@@ -431,11 +446,11 @@ export default function Watchlist({ signals, wlLists = [], selectedSymbol, onSel
         onDragStart={() => handleDragStart(index)}
         onDragOver={(e) => handleDragOver(e, index)}
         onDragEnd={handleDragEnd}
-        className={`relative flex w-full cursor-pointer flex-col rounded border-b border-l border-r border-t-0 px-2 py-1 transition-all duration-200 group ${
+        className={`relative flex w-full cursor-pointer flex-col rounded border-b border-l-2 border-r border-t-0 px-2 py-1 transition-all duration-200 group ${
           selected
-            ? "border-l-2 border-l-[var(--nq-accent)] bg-[rgba(0,212,245,0.04)] shadow-inner"
-            : "border-[var(--nq-border)] bg-[rgba(255,255,255,0.01)] hover:border-l hover:border-l-[rgba(255,255,255,0.3)] hover:bg-[rgba(255,255,255,0.03)]"
-        } ${draggedIdx === index ? "opacity-45 animate-pulse" : ""}`}
+            ? "border-l-[var(--nq-accent)] border-b-[var(--nq-border)] border-r-[var(--nq-border)] bg-[rgba(0,212,245,0.04)] shadow-inner"
+            : "border-[var(--nq-border)] border-l-transparent bg-[rgba(255,255,255,0.01)] hover:border-l-[rgba(255,255,255,0.3)] hover:bg-[rgba(255,255,255,0.03)]"
+        } ${draggedIdx === index ? "opacity-45 motion-safe:animate-pulse" : ""}`}
       >
         {/* Main row */}
         <div className="flex items-center justify-between gap-1 min-w-0">
@@ -547,7 +562,7 @@ export default function Watchlist({ signals, wlLists = [], selectedSymbol, onSel
   };
 
   return (
-    <aside className="flex h-full flex-col border-b border-[var(--nq-border)] bg-[var(--nq-bg-surface)] p-3 lg:border-b-0 lg:border-r ds-page-transition">
+    <aside className="flex h-full flex-col border-b border-[var(--nq-border)] bg-[var(--nq-bg-surface)] p-3 terminal:border-b-0 terminal:border-r">
       {/* Watchlist Tabs Header (Zerodha style) */}
       <div className="mb-2 flex items-center justify-between border-b border-[var(--nq-border)] pb-2">
         <div className="flex gap-1 overflow-x-auto ds-scrollable pr-2">
@@ -697,10 +712,11 @@ export default function Watchlist({ signals, wlLists = [], selectedSymbol, onSel
         )}
 
         {visibleSignals.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-10 text-center border border-dashed border-[var(--nq-border)] rounded-lg px-4 bg-[rgba(255,255,255,0.005)]">
-            <p className="text-xs text-[var(--nq-text-secondary)] font-medium">Watchlist is empty</p>
-            <p className="text-[10px] text-[var(--nq-text-secondary)] mt-1 opacity-70">Search and add symbols to start tracking</p>
-          </div>
+          <ListEmptyState
+            compact
+            title="Watchlist is empty"
+            description="Search and add symbols above to start tracking signals and live prices."
+          />
         )}
       </div>
     </aside>

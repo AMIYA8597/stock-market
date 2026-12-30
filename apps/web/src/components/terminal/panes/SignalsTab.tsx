@@ -1,6 +1,7 @@
 "use client";
 
 import type { SignalResponse, ForecastPoint } from "@/types/intelligence";
+import { ListEmptyState } from "@neuroquant/ui";
 import { safeFormat } from "@/lib/formatters";
 
 interface SignalsTabProps {
@@ -365,8 +366,12 @@ export default function SignalsTab({ signal, forecast }: SignalsTabProps): JSX.E
               })}
               {(!forecast || forecast.length === 0) && (
                 <tr>
-                  <td colSpan={7} className="py-4 text-center text-[var(--nq-text-muted)] italic">
-                    No forecast projections available.
+                  <td colSpan={7} className="py-3">
+                    <ListEmptyState
+                      compact
+                      title="No forecast projections available"
+                      description="Multi-horizon projections will appear once the model produces a forecast."
+                    />
                   </td>
                 </tr>
               )}

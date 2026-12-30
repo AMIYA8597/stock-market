@@ -1,7 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import { createLogger } from "@neuroquant/ui";
 import { contractsApi } from "@/lib/contracts-api";
+
+const log = createLogger("BacktestingTab");
 import { safeFormat } from "@/lib/formatters";
 
 interface BacktestStats {
@@ -50,19 +53,19 @@ export default function BacktestingTab({ symbol }: BacktestingTabProps): JSX.Ele
         } else if (statusRes.status === "FAILED") {
           setBacktestLoading(false);
           setBacktestStats(null);
-          console.error("Backtest failed on backend");
+          log.error("Backtest failed on backend");
         } else if (attempts < 5) {
           attempts++;
           setTimeout(checkStatus, 1500);
         } else {
           setBacktestLoading(false);
           setBacktestStats(null);
-          console.error("Backtest timed out");
+          log.error("Backtest timed out");
         }
       };
       setTimeout(checkStatus, 1000);
     } catch (e) {
-      console.error(e);
+      log.error("Backtest request error", e);
       setBacktestLoading(false);
       setBacktestStats(null);
     }

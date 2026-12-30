@@ -12,97 +12,71 @@ alerting:
         - targets: []
 
 # Load rules from files
-rule_files: []
+rule_files:
+  - /etc/prometheus/recording_rules.yml
+  - /etc/prometheus/alerts.yml
 
 # Scrape configurations
 scrape_configs:
-  # ═══════════════════════════════════════════════════════════════════════════════
   # Prometheus itself
-  # ═══════════════════════════════════════════════════════════════════════════════
   - job_name: 'prometheus'
     static_configs:
       - targets: ['localhost:9090']
 
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # PostgreSQL exporter (for database metrics)
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'postgres'
+  # PostgreSQL exporter (must point to postgres_exporter, not raw port 5432)
+  - job_name: 'postgres-exporter'
     static_configs:
-      - targets: ['localhost:5432']
+      - targets: ['postgres-exporter:9187']
     scrape_interval: 30s
 
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # Redis exporter (for cache metrics)
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'redis'
+  # Redis exporter (must point to redis_exporter, not raw port 6379)
+  - job_name: 'redis-exporter'
     static_configs:
-      - targets: ['localhost:6379']
+      - targets: ['redis-exporter:9121']
     scrape_interval: 30s
 
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # FastAPI Gateway (when running)
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'gateway-api'
+  # Durable Celery Redis exporter
+  - job_name: 'redis-queue-exporter'
     static_configs:
-      - targets: ['localhost:8000']
-    metrics_path: '/metrics'
-    scrape_interval: 10s
-    scrape_timeout: 5s
-
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # ML Engine service
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'ml-engine'
-    static_configs:
-      - targets: ['localhost:8001']
-    metrics_path: '/metrics'
-    scrape_interval: 10s
-    scrape_timeout: 5s
-
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # Data Pipeline service
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'data-pipeline'
-    static_configs:
-      - targets: ['localhost:8002']
-    metrics_path: '/metrics'
-    scrape_interval: 10s
-    scrape_timeout: 5s
-
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # Risk Engine service
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'risk-engine'
-    static_configs:
-      - targets: ['localhost:8003']
-    metrics_path: '/metrics'
-    scrape_interval: 10s
-    scrape_timeout: 5s
-
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # Alert Service
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'alert-service'
-    static_configs:
-      - targets: ['localhost:8004']
-    metrics_path: '/metrics'
-    scrape_interval: 10s
-    scrape_timeout: 5s
-
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # Backtesting Engine
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'backtesting-engine'
-    static_configs:
-      - targets: ['localhost:8005']
-    metrics_path: '/metrics'
-    scrape_interval: 10s
-    scrape_timeout: 5s
-
-  # ═══════════════════════════════════════════════════════════════════════════════
-  # Jaeger tracing
-  # ═══════════════════════════════════════════════════════════════════════════════
-  - job_name: 'jaeger'
-    static_configs:
-      - targets: ['localhost:16686']
+      - targets: ['redis-queue-exporter:9121']
     scrape_interval: 30s
+
+  # NeuroQuant Backend API (Kubernetes service discovery or compose DNS)
+  - job_name: 'neuroquant-backend'
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ['backend:8000']
+
+  # NeuroQuant API Gateway
+  - job_name: 'neuroquant-gateway'
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ['gateway:8000']
+
+  # Kubernetes pod discovery for horizontally scaled backend replicas
+  - job_name: 'kubernetes-pods'
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        action: replace
+        target_label: app
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: pod

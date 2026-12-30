@@ -36,11 +36,13 @@ command -v docker >/dev/null 2>&1 || { echo "❌ Docker required"; exit 1; }
 echo "🔐 Generating JWT RSA keys..."
 mkdir -p keys
 openssl genrsa -out keys/private.pem 2048
+chmod 600 keys/private.pem
 openssl rsa -in keys/private.pem -pubout -out keys/public.pem
 
 # Generate Fernet key
 echo "🔑 Generating Fernet encryption key..."
 python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" > .env.key
+chmod 600 .env.key
 
 # Copy environment template
 echo "📋 Setting up environment variables..."
@@ -69,9 +71,9 @@ if [ ! -f .env ]; then
 # ═══════════════════════════════════════════════════════════════════════════════
 # DATABASE
 # ═══════════════════════════════════════════════════════════════════════════════
-DATABASE_URL=postgresql+asyncpg://neuroquant:neuroquant@localhost:5432/neuroquant
+DATABASE_URL=postgresql+asyncpg://neuroquant:${POSTGRES_PASSWORD:-CHANGE_ME}@localhost:5432/neuroquant
 POSTGRES_USER=neuroquant
-POSTGRES_PASSWORD=neuroquant
+POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-CHANGE_ME}
 POSTGRES_DB=neuroquant
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -86,8 +88,8 @@ REDIS_CELERY_RESULT_DB=2
 # S3 / MINIO
 # ═══════════════════════════════════════════════════════════════════════════════
 MINIO_URL=http://localhost:9000
-MINIO_ROOT_USER=minioadmin
-MINIO_ROOT_PASSWORD=minioadmin
+MINIO_ROOT_USER=${MINIO_ROOT_USER:-CHANGE_ME}
+MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-CHANGE_ME}
 S3_BUCKET=neuroquant-artifacts
 AWS_REGION=us-east-1
 
@@ -228,9 +230,10 @@ cd ..
 # Verify database
 echo ""
 echo "✓ Verifying database schema..."
-python3 -c "
+DATABASE_URL="${DATABASE_URL}" python3 -c "
+import os
 from sqlalchemy import create_engine, inspect
-engine = create_engine('${DATABASE_URL}')
+engine = create_engine(os.environ['DATABASE_URL'])
 inspector = inspect(engine)
 tables = inspector.get_table_names()
 print(f'Tables created: {len(tables)}')

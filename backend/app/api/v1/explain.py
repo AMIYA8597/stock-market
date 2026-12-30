@@ -197,10 +197,11 @@ async def get_attention_explanation(symbol: str, model: str = "lstm_attn") -> At
                 },
             )
 
+        from app.core.security import safe_model_artifact_path
         from app.services.prediction_engine import MODEL_DIR
         from research.models.lstm_attention.classifier import LSTMAttentionClassifier
 
-        lstm_path = MODEL_DIR / f"lstm_attention_{symbol.upper()}.pkl"
+        lstm_path = safe_model_artifact_path(MODEL_DIR, "lstm_attention_", symbol, ".pkl")
         if not lstm_path.exists():
             raise HTTPException(
                 status_code=400,
@@ -210,7 +211,9 @@ async def get_attention_explanation(symbol: str, model: str = "lstm_attn") -> At
                 },
             )
 
-        clf = LSTMAttentionClassifier.load(lstm_path)
+        import asyncio as _asyncio
+
+        clf = await _asyncio.to_thread(LSTMAttentionClassifier.load, lstm_path)
         if clf is None or clf.model is None:
             raise HTTPException(
                 status_code=400,

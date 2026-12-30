@@ -13,7 +13,7 @@ export function DropdownContent({ className, ...props }: DropdownMenu.DropdownMe
       <DropdownMenu.Content
         sideOffset={8}
         className={cn(
-          'z-50 min-w-[180px] rounded-[var(--ds-radius-xl)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] p-1 shadow-[var(--ds-shadow-md)]',
+          'z-50 min-w-[180px] rounded-[var(--ds-radius-xl)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] p-1 shadow-[var(--ds-shadow-md)] animate-fade-in',
           className
         )}
         {...props}
@@ -26,7 +26,7 @@ export function DropdownItem({ className, ...props }: DropdownMenu.DropdownMenuI
   return (
     <DropdownMenu.Item
       className={cn(
-        'flex cursor-pointer select-none items-center rounded-[var(--ds-radius-lg)] px-3 py-2 text-sm text-[var(--ds-text-secondary)] outline-none transition hover:bg-[var(--ds-surface-3)] hover:text-[var(--ds-text-primary)]',
+        'flex cursor-pointer select-none items-center rounded-[var(--ds-radius-lg)] px-3 py-2 text-sm text-[var(--ds-text-secondary)] outline-none transition-colors duration-150 hover:bg-[var(--ds-surface-3)] hover:text-[var(--ds-text-primary)] data-[highlighted]:bg-[var(--ds-surface-3)] data-[highlighted]:text-[var(--ds-text-primary)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
         className
       )}
       {...props}

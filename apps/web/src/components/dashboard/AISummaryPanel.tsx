@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { Skeleton, SkeletonText } from '@neuroquant/ui';
 import { contractsApi, type DriftItem, type ModelAccuracyItem, type RegimeCurrentResponse } from '@/lib/contracts-api';
 
 interface AIAnalysis {
@@ -165,13 +166,21 @@ const AISummaryPanel = (): JSX.Element => {
 
   if (isLoading || !aiAnalysis) {
     return (
-      <div className="rounded-lg border border-[#1E2532] bg-[#0A0B0E] p-6">
-        <div className="flex h-64 items-center justify-center">
-          <div className="text-center">
-            <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-[#1E2532] border-t-[#00D4FF]" />
-            <p className="text-sm text-[#8B9BB4]">Analyzing market dynamics...</p>
-          </div>
+      <div
+        role="status"
+        aria-label="Analyzing market dynamics"
+        className="space-y-4 rounded-lg border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-1)] p-4 sm:space-y-5 sm:p-6"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <Skeleton className="h-6 w-56" />
+          <Skeleton className="h-5 w-16 rounded-full" />
         </div>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+        <SkeletonText lines={4} />
       </div>
     );
   }

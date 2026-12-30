@@ -44,7 +44,8 @@ _seeded: set[str] = set()  # tracks which exchanges have been seeded this sessio
 
 async def _download_csv(url: str) -> list[dict]:
     """Download and parse a gzipped CSV from Upstox."""
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+    timeout = aiohttp.ClientTimeout(total=60, connect=10, sock_read=30)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(url) as resp:
             if resp.status != 200:
                 raise RuntimeError(f"Failed to download {url}: HTTP {resp.status}")
@@ -73,9 +74,22 @@ async def _download_csv(url: str) -> list[dict]:
 async def seed_instruments_from_upstox(exchange_code: str = "NSE", force: bool = False) -> dict:
     """Download Upstox instrument master and seed Instrument + InstrumentAlias tables.
 
-    Returns a summary dict: {"inserted_instruments": N, "inserted_aliases": N, "skipped": N}.
-    Idempotent — safe to call repeatedly.
+    Acquires a cluster-wide Redis lease covering both CSV download and DB upsert
+    so simultaneously booting replicas never race.
     """
+    from app.core.distributed_lock import distributed_lock
+
+    async with distributed_lock(f"nq:lock:seed:{exchange_code}", ttl_seconds=300) as acquired:
+        if not acquired:
+            logger.info(
+                "Instrument seeding for %s already in progress on another replica; skipping.",
+                exchange_code,
+            )
+            return {"status": "locked_by_other_replica", "exchange": exchange_code}
+        return await _seed_instruments_from_upstox_locked(exchange_code, force=force)
+
+
+async def _seed_instruments_from_upstox_locked(exchange_code: str = "NSE", force: bool = False) -> dict:
     async with _seed_lock:
         if exchange_code in _seeded and not force:
             return {"status": "already_seeded", "exchange": exchange_code}

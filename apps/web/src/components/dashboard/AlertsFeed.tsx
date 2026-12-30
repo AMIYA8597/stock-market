@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { BellRing } from 'lucide-react';
+import { ListEmptyState, SkeletonList } from '@neuroquant/ui';
+import { Link } from '@/i18n/navigation';
 import { alertsApi } from '@/lib/api-client';
 import type { AlertEvent } from '@neuroquant/types';
 
@@ -133,15 +136,22 @@ const AlertsFeed = (): JSX.Element => {
       {/* Scrollable alerts list */}
       <div className="flex-1 overflow-y-auto space-y-2 max-h-64">
         {loading ? (
-          Array.from({ length: 4 }, (_, i) => (
-            <div key={`alert-skeleton-${i}`} className="h-14 animate-pulse rounded bg-[#0A0B0E]" />
-          ))
+          <SkeletonList rows={4} withTrailing={false} label="Loading alerts feed" />
         ) : alerts.length === 0 ? (
-          <div className="flex items-center justify-center h-40 text-center">
-            <p className="text-[#8B9BB4] text-sm">
-              No alerts yet. Check back soon!
-            </p>
-          </div>
+          <ListEmptyState
+            icon={<BellRing className="h-5 w-5" />}
+            title="No alerts yet"
+            description="Create a price or signal alert to stay ahead of market moves."
+            compact
+            action={
+              <Link
+                href="/alerts"
+                className="inline-flex h-8 items-center justify-center rounded-[var(--ds-radius-lg)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] px-3 text-xs font-semibold text-[var(--ds-text-primary)] transition-colors duration-150 hover:bg-[var(--ds-surface-3)]"
+              >
+                Manage alerts
+              </Link>
+            }
+          />
         ) : (
           alerts.slice(0, 10).map((alert: AlertEvent) => {
             const severityStyle = getSeverityColor(alert.severity);

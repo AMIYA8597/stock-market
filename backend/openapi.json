@@ -60,7 +60,7 @@
     "/api/v1/health/system-audit": {
       "get": {
         "summary": "System Audit",
-        "description": "Comprehensive system status \u2014 honest about what works and what doesn't.",
+        "description": "Comprehensive system status (platform administrators only).",
         "operationId": "system_audit_api_v1_health_system_audit_get",
         "responses": {
           "200": {
@@ -71,7 +71,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
       }
     },
     "/api/v1/auth/check-email": {
@@ -286,11 +294,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AuthRefresh"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AuthRefresh"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -635,22 +650,6 @@
         ],
         "summary": "List User Organizations",
         "operationId": "list_user_organizations_api_v1_organizations_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/OrganizationResponse"
-                  },
-                  "type": "array",
-                  "title": "Response List User Organizations Api V1 Organizations Get"
-                }
-              }
-            }
-          }
-        },
         "security": [
           {
             "OAuth2PasswordBearer": []
@@ -658,7 +657,58 @@
           {
             "APIKeyHeader": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrganizationResponse"
+                  },
+                  "title": "Response List User Organizations Api V1 Organizations Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       },
       "post": {
         "tags": [
@@ -666,15 +716,41 @@
         ],
         "summary": "Create Organization",
         "operationId": "create_organization_api_v1_organizations_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/OrganizationCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -697,15 +773,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/organizations/{org_id}/members": {
@@ -731,6 +799,29 @@
             "schema": {
               "type": "string",
               "title": "Org Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -785,6 +876,22 @@
             "schema": {
               "type": "string",
               "title": "Org Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
             }
           }
         ],
@@ -842,6 +949,29 @@
             "schema": {
               "type": "string",
               "title": "Org Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -1002,6 +1132,22 @@
               "type": "string",
               "title": "Org Id"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
           }
         ],
         "requestBody": {
@@ -1058,6 +1204,29 @@
               "type": "string",
               "title": "Org Id"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
           }
         ],
         "responses": {
@@ -1089,6 +1258,39 @@
         ],
         "summary": "List Users",
         "operationId": "list_users_api_v1_admin_users_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1097,16 +1299,18 @@
                 "schema": {}
               }
             }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
           },
-          {
-            "APIKeyHeader": []
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        ]
+        }
       }
     },
     "/api/v1/admin/users/{user_id}/role": {
@@ -1174,6 +1378,39 @@
         ],
         "summary": "Content Control",
         "operationId": "content_control_api_v1_admin_content_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1182,16 +1419,18 @@
                 "schema": {}
               }
             }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
           },
-          {
-            "APIKeyHeader": []
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        ]
+        }
       }
     },
     "/api/v1/admin/ingest": {
@@ -1221,6 +1460,173 @@
         ]
       }
     },
+    "/api/v1/admin/dlq": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List Dead Letter Jobs",
+        "description": "List dead-lettered background jobs (platform administrators only).",
+        "operationId": "list_dead_letter_jobs_api_v1_admin_dlq_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "queue",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Queue"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/dlq/{entry_id}/replay": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Replay Dead Letter Job",
+        "description": "Re-enqueue a dead-lettered job onto its original Celery queue.",
+        "operationId": "replay_dead_letter_job_api_v1_admin_dlq__entry_id__replay_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/dlq/{entry_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete Dead Letter Job",
+        "description": "Purge a dead-lettered job from the DLQ.",
+        "operationId": "delete_dead_letter_job_api_v1_admin_dlq__entry_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/blog/posts": {
       "get": {
         "tags": [
@@ -1235,8 +1641,21 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
               "default": 20,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -1430,20 +1849,6 @@
         ],
         "summary": "List Notifications",
         "operationId": "list_notifications_api_v1_notifications_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response List Notifications Api V1 Notifications Get"
-                }
-              }
-            }
-          }
-        },
         "security": [
           {
             "OAuth2PasswordBearer": []
@@ -1451,7 +1856,56 @@
           {
             "APIKeyHeader": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Notifications Api V1 Notifications Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       },
       "post": {
         "tags": [
@@ -1459,15 +1913,41 @@
         ],
         "summary": "Create Notification",
         "operationId": "create_notification_api_v1_notifications_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NotificationCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1475,10 +1955,6 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object",
                   "title": "Response Create Notification Api V1 Notifications Post"
                 }
               }
@@ -1494,15 +1970,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/notifications/{notification_id}/read": {
@@ -1627,8 +2095,21 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
               "default": 20,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -1718,6 +2199,32 @@
         "summary": "Cancel Subscription",
         "description": "Mark the organization's active subscription to not renew.\n\nThis never fabricates success: it only flips a real flag on the real\nsubscription row, and the row must actually exist and be active.\nAccess remains until the already-paid period ends (current_period_end);\nthere is no prorated refund path in this Test Mode integration.",
         "operationId": "cancel_subscription_api_v1_payments_cancel_subscription_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1726,16 +2233,18 @@
                 "schema": {}
               }
             }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
           },
-          {
-            "APIKeyHeader": []
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        ]
+        }
       }
     },
     "/api/v1/payments/webhook": {
@@ -1763,17 +2272,43 @@
           "payments"
         ],
         "summary": "Create Intent",
-        "description": "Create a payment intent for a subscription plan.\n\nUnlike the previous implementation, this never fabricates a fake\n\"created\" response: it either creates a real Razorpay order (when real\nprovider credentials are configured) or, in test/dev mode, records an\nhonestly-labeled test intent that /confirm can only complete against.",
+        "description": "Create a payment intent for a subscription plan.\n\nUnlike the previous implementation, this never fabricates a fake\n\"created\" response: it either creates a real Razorpay order (when real\nprovider credentials are configured) or, in test/dev mode, records an\nhonestly-labeled test intent that /confirm can only complete against.\nSupports ``Idempotency-Key`` so retries never create duplicate charges.",
         "operationId": "create_intent_api_v1_payments_intents_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/IntentPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1794,15 +2329,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/payments/confirm": {
@@ -1811,17 +2338,43 @@
           "payments"
         ],
         "summary": "Confirm Intent",
-        "description": "Confirm a previously-created intent.\n\nNever reports success for an intent that was never created, and never\nskips signature verification outside the same explicit test-mode used\nby the webhook handler above.",
+        "description": "Confirm a previously-created intent.\n\nNever reports success for an intent that was never created, and never\nskips signature verification outside the same explicit test-mode used\nby the webhook handler above. Supports ``Idempotency-Key`` so retries\nreplay the original confirmation cleanly instead of returning 409.",
         "operationId": "confirm_intent_api_v1_payments_confirm_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ConfirmPayload"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1842,15 +2395,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/watchlist": {
@@ -1876,6 +2421,8 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 20,
+              "minimum": 0,
               "default": 0,
               "title": "List Id"
             }
@@ -2015,22 +2562,12 @@
       }
     },
     "/api/v1/alerts": {
-      "get": {
+      "post": {
         "tags": [
           "alerts"
         ],
-        "summary": "List Alerts",
-        "operationId": "list_alerts_api_v1_alerts_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        },
+        "summary": "Create Alert",
+        "operationId": "create_alert_api_v1_alerts_post",
         "security": [
           {
             "OAuth2PasswordBearer": []
@@ -2038,23 +2575,34 @@
           {
             "APIKeyHeader": []
           }
-        ]
-      },
-      "post": {
-        "tags": [
-          "alerts"
         ],
-        "summary": "Create Alert",
-        "operationId": "create_alert_api_v1_alerts_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AlertCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2075,7 +2623,14 @@
               }
             }
           }
-        },
+        }
+      },
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "List Alerts",
+        "operationId": "list_alerts_api_v1_alerts_get",
         "security": [
           {
             "OAuth2PasswordBearer": []
@@ -2083,7 +2638,52 @@
           {
             "APIKeyHeader": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/alerts/{alert_id}": {
@@ -2216,6 +2816,17 @@
               "minimum": 1,
               "default": 20,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -2436,6 +3047,7 @@
             "required": false,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Za-z0-9_]{1,16}$",
               "default": "NSE",
               "title": "Exchange"
             }
@@ -2490,6 +3102,7 @@
             "required": false,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Za-z0-9_]{1,16}$",
               "default": "NSE",
               "title": "Exchange"
             }
@@ -2609,7 +3222,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 2000,
+              "maximum": 200,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -2811,7 +3424,7 @@
           "instruments"
         ],
         "summary": "Sync Upstox Instruments",
-        "description": "Trigger Upstox NSE+BSE instrument master seed (organization admins only).\n\nDownloads instrument keys from Upstox's public CSV and upserts all\nEQ/INDEX rows into Exchange, Instrument, and InstrumentAlias tables.\nPass ?force=true to re-seed even if already done this session.",
+        "description": "Queue Upstox NSE+BSE instrument master sync on the ``ingestion`` worker queue.",
         "operationId": "sync_upstox_instruments_api_v1_market_instruments_sync_upstox_post",
         "security": [
           {
@@ -2834,7 +3447,7 @@
           }
         ],
         "responses": {
-          "200": {
+          "202": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -3094,6 +3707,29 @@
               "type": "string",
               "title": "Symbol"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
           }
         ],
         "responses": {
@@ -3315,15 +3951,41 @@
         ],
         "summary": "Post Backtest Run",
         "operationId": "post_backtest_run_api_v1_backtest_run_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BacktestRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
@@ -3346,15 +4008,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/backtest/status/{job_id}": {
@@ -3550,17 +4204,43 @@
           "portfolio"
         ],
         "summary": "Record BUY/SELL transaction",
-        "description": "Execute a BUY/SELL paper transaction via the real paper-trading ledger.\n\nDelegates to PaperTradingService.place_order so this endpoint shares the\nsame wallet/position bookkeeping and risk guardrails (daily loss circuit\nbreaker, 50%-of-equity order cap, margin check) as the rest of the paper\ntrading surface, instead of maintaining a second, parallel ledger.",
+        "description": "Execute a BUY/SELL paper transaction via the real paper-trading ledger.\n\nDelegates to PaperTradingService.place_order so this endpoint shares the\nsame wallet/position bookkeeping and risk guardrails (daily loss circuit\nbreaker, 50%-of-equity order cap, margin check) as the rest of the paper\ntrading surface, instead of maintaining a second, parallel ledger.\nSupports ``Idempotency-Key`` so retries never duplicate trades.",
         "operationId": "post_transaction_api_v1_portfolio_transaction_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/TransactionRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -3583,15 +4263,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/portfolio/{portfolio_id}/risk-metrics": {
@@ -3779,15 +4451,41 @@
         ],
         "summary": "Submit a paper trading order",
         "operationId": "submit_order_api_v1_paper_trade_order_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/OrderRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -3808,15 +4506,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/paper-trade/positions": {
@@ -3853,6 +4543,39 @@
         ],
         "summary": "Get paper trading order log",
         "operationId": "get_history_api_v1_paper_trade_history_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3861,16 +4584,18 @@
                 "schema": {}
               }
             }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
           },
-          {
-            "APIKeyHeader": []
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        ]
+        }
       }
     },
     "/api/v1/paper-trade/pnl": {
@@ -3907,6 +4632,32 @@
         ],
         "summary": "Reset paper trading wallet",
         "operationId": "reset_wallet_api_v1_paper_trade_reset_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3915,16 +4666,18 @@
                 "schema": {}
               }
             }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
           },
-          {
-            "APIKeyHeader": []
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        ]
+        }
       }
     },
     "/api/v1/paper-trade/cancel/{order_id}": {
@@ -3962,6 +4715,22 @@
               "title": "Symbol"
             },
             "description": "Ticker symbol (e.g. RELIANCE.NS)"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
           }
         ],
         "responses": {
@@ -4015,6 +4784,145 @@
         ]
       }
     },
+    "/api/v1/trading/kill-switch": {
+      "get": {
+        "tags": [
+          "trading"
+        ],
+        "summary": "Get Kill Switch",
+        "operationId": "get_kill_switch_api_v1_trading_kill_switch_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillSwitchResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "trading"
+        ],
+        "summary": "Trigger Kill Switch",
+        "operationId": "trigger_kill_switch_api_v1_trading_kill_switch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/KillSwitchRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillSwitchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/trading/kill-switch/reset": {
+      "post": {
+        "tags": [
+          "trading"
+        ],
+        "summary": "Clear Kill Switch",
+        "operationId": "clear_kill_switch_api_v1_trading_kill_switch_reset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/KillSwitchRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillSwitchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/api/v1/trading/audit-log": {
       "get": {
         "tags": [
@@ -4037,8 +4945,21 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -4047,7 +4968,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Audit Log Api V1 Trading Audit Log Get"
+                }
               }
             }
           },
@@ -5009,24 +5934,8 @@
           "journal"
         ],
         "summary": "Get Journals",
-        "description": "Retrieve all trade journal entries for the current user.",
+        "description": "Retrieve paginated trade journal entries for the current user.",
         "operationId": "get_journals_api_v1_journal_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/JournalResponse"
-                  },
-                  "type": "array",
-                  "title": "Response Get Journals Api V1 Journal Get"
-                }
-              }
-            }
-          }
-        },
         "security": [
           {
             "OAuth2PasswordBearer": []
@@ -5034,24 +5943,101 @@
           {
             "APIKeyHeader": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JournalResponse"
+                  },
+                  "title": "Response Get Journals Api V1 Journal Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       },
       "post": {
         "tags": [
           "journal"
         ],
         "summary": "Create Journal",
-        "description": "Create a new trade journal entry.",
+        "description": "Create a new trade journal entry (supports ``Idempotency-Key``).",
         "operationId": "create_journal_api_v1_journal_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/JournalCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -5074,15 +6060,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          },
-          {
-            "APIKeyHeader": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/journal/{journal_id}": {
@@ -5183,22 +6161,8 @@
           "ai"
         ],
         "summary": "Train Endpoint",
-        "description": "Run ensemble training synchronously and report what actually trained.\n\nReturns 503 if the engine is unavailable. The response counts are measured\nduring this request; nothing is reported as started that did not run.",
+        "description": "Queue ensemble training on the ``ml`` background worker queue.\n\nReturns ``202 Accepted`` with a ``job_id`` immediately instead of blocking\nthe HTTP worker across multi-symbol model training. Supports\n``Idempotency-Key`` so retries return the original queued job.",
         "operationId": "train_endpoint_api_v1_ai_train_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Train Endpoint Api V1 Ai Train Post"
-                }
-              }
-            }
-          }
-        },
         "security": [
           {
             "OAuth2PasswordBearer": []
@@ -5206,7 +6170,100 @@
           {
             "APIKeyHeader": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Train Endpoint Api V1 Ai Train Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/train/{job_id}": {
+      "get": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Train Job Status",
+        "description": "Return status of a queued AI ensemble training job from Redis.",
+        "operationId": "train_job_status_api_v1_ai_train__job_id__get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          },
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Train Job Status Api V1 Ai Train  Job Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/ai/predict": {
@@ -5215,7 +6272,7 @@
           "ai"
         ],
         "summary": "Predict Endpoint",
-        "description": "Run inference. Returns 503 if model not trained.",
+        "description": "Run inference with a strict timeout. Returns 503 if unavailable.",
         "operationId": "predict_endpoint_api_v1_ai_predict_post",
         "requestBody": {
           "content": {
@@ -5292,6 +6349,7 @@
           "health"
         ],
         "summary": "Liveness",
+        "description": "Lightweight liveness probe (no external dependencies).",
         "operationId": "liveness_liveness_get",
         "responses": {
           "200": {
@@ -5311,12 +6369,39 @@
         }
       }
     },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Liveness",
+        "description": "Lightweight liveness probe (no external dependencies).",
+        "operationId": "liveness_healthz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Liveness Healthz Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/readiness": {
       "get": {
         "tags": [
           "health"
         ],
         "summary": "Readiness",
+        "description": "Readiness probe verifying DB (and configured Redis) before receiving traffic.",
         "operationId": "readiness_readiness_get",
         "responses": {
           "200": {
@@ -5325,6 +6410,28 @@
               "application/json": {
                 "schema": {
                   "title": "Response Readiness Readiness Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Readiness",
+        "description": "Readiness probe verifying DB (and configured Redis) before receiving traffic.",
+        "operationId": "readiness_readyz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Readiness Readyz Get"
                 }
               }
             }
@@ -5456,10 +6563,14 @@
         "properties": {
           "name": {
             "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
             "title": "Name"
           },
           "scopes": {
             "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
             "title": "Scopes"
           }
         },
@@ -5581,14 +6692,18 @@
       "AuthRefresh": {
         "properties": {
           "refresh_token": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Refresh Token"
           }
         },
         "type": "object",
-        "required": [
-          "refresh_token"
-        ],
         "title": "AuthRefresh"
       },
       "AuthRegister": {
@@ -7293,17 +8408,21 @@
           },
           "method": {
             "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
             "title": "Method"
           },
           "currency": {
             "type": "string",
+            "const": "INR",
             "title": "Currency",
             "default": "INR"
           },
           "description": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 255
               },
               {
                 "type": "null"
@@ -7603,6 +8722,69 @@
         "title": "JournalResponse",
         "description": "Response schema for trade journal entries."
       },
+      "KillSwitchRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Reason",
+            "default": "manual_emergency_stop"
+          }
+        },
+        "type": "object",
+        "title": "KillSwitchRequest"
+      },
+      "KillSwitchResponse": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "env_override": {
+            "type": "boolean",
+            "title": "Env Override"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "triggered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered By"
+          },
+          "triggered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active",
+          "env_override"
+        ],
+        "title": "KillSwitchResponse"
+      },
       "MemberResponse": {
         "properties": {
           "id": {
@@ -7657,6 +8839,11 @@
           "is_live": {
             "type": "boolean",
             "title": "Is Live"
+          },
+          "kill_switch_active": {
+            "type": "boolean",
+            "title": "Kill Switch Active",
+            "default": false
           }
         },
         "type": "object",
@@ -7982,6 +9169,8 @@
         "properties": {
           "user_id": {
             "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
             "title": "User Id"
           },
           "title": {
@@ -7992,6 +9181,7 @@
           },
           "message": {
             "type": "string",
+            "maxLength": 2000,
             "minLength": 3,
             "title": "Message"
           },
@@ -8337,6 +9527,8 @@
         "properties": {
           "symbol": {
             "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
             "title": "Symbol",
             "description": "Ticker symbol (e.g. RELIANCE.NS, BTC-USD)"
           },
@@ -8351,6 +9543,7 @@
           },
           "quantity": {
             "type": "number",
+            "maximum": 1000000.0,
             "exclusiveMinimum": 0.0,
             "title": "Quantity",
             "description": "Order quantity"
@@ -8367,7 +9560,9 @@
           "limit_price": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "maximum": 100000000.0,
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "null"
@@ -10390,10 +11585,14 @@
         "properties": {
           "symbol": {
             "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
             "title": "Symbol"
           },
           "list_id": {
             "type": "integer",
+            "maximum": 20.0,
+            "minimum": 0.0,
             "title": "List Id",
             "default": 0
           }

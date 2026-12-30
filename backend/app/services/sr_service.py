@@ -9,8 +9,9 @@ Provides out-of-sample Precision, Recall, and F1 metrics on historical zone touc
 
 from __future__ import annotations
 
+import json
 import logging
-import pickle
+import re
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,6 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
-MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
 
 _BaseClass = nn.Module if nn is not None else object
@@ -319,17 +319,22 @@ class SupportResistanceEngine:
 
         dl_zones.sort(key=lambda z: z["avg"])
 
-        # Persist the trained weights and evaluation metrics so a later call
-        # for the same symbol can load a real artifact instead of always
-        # retraining a fresh BiLSTM from scratch inside a request path.
-        model_path = MODEL_DIR / f"sr_lstm_{symbol}.pth"
-        metrics_path = MODEL_DIR / f"sr_metrics_{symbol}.pkl"
-        try:
-            torch.save(model.state_dict(), model_path)
-            with open(metrics_path, "wb") as f:
-                pickle.dump({"precision": precision, "recall": recall, "f1": f1}, f)
-        except Exception as e:
-            logger.warning(f"Failed to persist sr_service model/metrics for {symbol}: {e}")
+        # Persist trained weights and evaluation metrics only outside stateless
+        # production pods; sanitize symbol to prevent path traversal and store
+        # metrics as JSON instead of unsafe pickle.
+        if not settings.is_production:
+            safe_symbol = re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
+            model_path = MODEL_DIR / f"sr_lstm_{safe_symbol}.pth"
+            metrics_path = MODEL_DIR / f"sr_metrics_{safe_symbol}.json"
+            try:
+                MODEL_DIR.mkdir(parents=True, exist_ok=True)
+                torch.save(model.state_dict(), model_path)
+                metrics_path.write_text(
+                    json.dumps({"precision": precision, "recall": recall, "f1": f1}),
+                    encoding="utf-8",
+                )
+            except Exception as e:
+                logger.warning(f"Failed to persist sr_service model/metrics for {symbol}: {e}")
 
         return {
             "precision": float(round(precision, 4)),

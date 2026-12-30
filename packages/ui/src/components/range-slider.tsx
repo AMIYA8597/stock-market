@@ -8,10 +8,16 @@ export interface RangeSliderProps {
   value: number | [number, number];
   onChange: (value: number | [number, number]) => void;
   className?: string;
+  label?: string;
+  minLabel?: string;
+  maxLabel?: string;
 }
 
+const sliderClass =
+  'w-full h-2 rounded-full appearance-none cursor-pointer bg-[var(--ds-surface-3)] accent-[var(--ds-color-primary-400)] transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-color-primary-300)] disabled:cursor-not-allowed disabled:opacity-50';
+
 const RangeSlider = React.forwardRef<HTMLDivElement, RangeSliderProps>(
-  ({ min, max, step = 1, value, onChange, className, ...props }, ref) => {
+  ({ min, max, step = 1, value, onChange, className, label, minLabel = 'Minimum value', maxLabel = 'Maximum value', ...props }, ref) => {
     const isRange = Array.isArray(value);
 
     return (
@@ -20,34 +26,43 @@ const RangeSlider = React.forwardRef<HTMLDivElement, RangeSliderProps>(
           <div className="flex gap-4">
             <input
               type="range"
+              aria-label={minLabel}
               min={min}
               max={max}
               step={step}
               value={value[0]}
-              onChange={(e) => onChange([Number(e.currentTarget.value), value[1]])}
-              className="w-full h-2 bg-[var(--bg-elevated)] rounded-lg appearance-none cursor-pointer accent-[var(--accent-cyan)]"
+              onChange={(e) => {
+                const nextMin = Math.min(Number(e.currentTarget.value), value[1]);
+                onChange([nextMin, value[1]]);
+              }}
+              className={sliderClass}
               {...(props as React.InputHTMLAttributes<HTMLInputElement>)}
             />
             <input
               type="range"
+              aria-label={maxLabel}
               min={min}
               max={max}
               step={step}
               value={value[1]}
-              onChange={(e) => onChange([value[0], Number(e.currentTarget.value)])}
-              className="w-full h-2 bg-[var(--bg-elevated)] rounded-lg appearance-none cursor-pointer accent-[var(--accent-cyan)]"
+              onChange={(e) => {
+                const nextMax = Math.max(Number(e.currentTarget.value), value[0]);
+                onChange([value[0], nextMax]);
+              }}
+              className={sliderClass}
               {...(props as React.InputHTMLAttributes<HTMLInputElement>)}
             />
           </div>
         ) : (
           <input
             type="range"
+            aria-label={label}
             min={min}
             max={max}
             step={step}
             value={value}
             onChange={(e) => onChange(Number(e.currentTarget.value))}
-            className="w-full h-2 bg-[var(--bg-elevated)] rounded-lg appearance-none cursor-pointer accent-[var(--accent-cyan)]"
+            className={sliderClass}
             {...(props as React.InputHTMLAttributes<HTMLInputElement>)}
           />
         )}

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Search, Download, Star, BookmarkPlus } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import {
-  Card, CardHeader, CardTitle, Button, Badge, Input, Sparkline,
+  Card, CardHeader, CardTitle, Button, Badge, Input, Sparkline, SearchEmptyState, Skeleton, SkeletonTable,
   cn, formatPrice, formatPercent, formatCompact, getPriceColor, getDirectionArrow,
 } from "@neuroquant/ui";
 import { screenerApi } from "@/lib/api-client";
@@ -231,12 +231,44 @@ export function ScreenerContent() {
         <div className="col-span-12 lg:col-span-9">
           <Card>
             <CardHeader className="px-4 pt-3">
-              <CardTitle>{loading ? "Loading..." : `${total} stocks found`}</CardTitle>
+              <CardTitle>{loading ? <Skeleton className="h-5 w-32" /> : `${total} stocks found`}</CardTitle>
               <Badge variant="accent">Live</Badge>
             </CardHeader>
             {error ? (
               <div className="px-4 pb-4 text-xs text-nq-bear">{error}</div>
             ) : null}
+            {/* Loading Skeleton */}
+            {loading ? (
+              <div className="p-4">
+                <SkeletonTable rows={8} columns={6} label="Loading screener results" />
+              </div>
+            ) : results.length === 0 ? (
+              <div className="p-4">
+                <SearchEmptyState
+                  title="No matching stocks"
+                  description="No symbols matched your current screener filters. Relax a threshold or reset filters to broaden results."
+                  onClear={() => {
+                    const defaults: Partial<ScreenerFilter> = {
+                      exchange: "NSE",
+                      rsi_min: 0,
+                      rsi_max: 100,
+                      min_market_cap: 0,
+                      above_sma_200: false,
+                      volume_surge: false,
+                      ml_confidence_min: 0,
+                      sort_by: "market_cap",
+                      sort_order: "desc",
+                      limit: 50,
+                      offset: 0,
+                    };
+                    setFilters(defaults);
+                    void runScreener(defaults);
+                  }}
+                  clearLabel="Reset filters"
+                />
+              </div>
+            ) : (
+            <>
             {/* Desktop Table View */}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs">
@@ -336,6 +368,8 @@ export function ScreenerContent() {
                 );
               })}
             </div>
+            </>
+            )}
           </Card>
         </div>
       </div>

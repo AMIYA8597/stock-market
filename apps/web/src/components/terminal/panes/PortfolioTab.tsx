@@ -2,7 +2,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { ConfirmDialog, ListEmptyState, SkeletonTable, createLogger, optimisticUpdateById, runOptimistic } from "@neuroquant/ui";
+
+const log = createLogger("PortfolioTab");
 import { useTradingStore } from "@/stores/tradingStore";
+import { useToastStore } from "@/stores/toast-store";
 import { paperTradingApi } from "@/lib/api-client";
 import { contractsApi } from "@/lib/contracts-api";
 import { usePriceFeed } from "@/hooks/usePriceFeed";
@@ -59,7 +63,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
         setLiveCash(Number(wallet.wallet_balance ?? 1000000));
       }
     } catch (e) {
-      console.error("Failed to load portfolio data", e);
+      log.error("Failed to load portfolio data", e);
     } finally {
       setLoading(false);
     }
@@ -126,28 +130,70 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
     return paperHistory.filter((o) => o.status !== "PENDING");
   }, [paperHistory]);
 
+  const [pendingCancel, setPendingCancel] = useState<{ orderId: string; symbol: string } | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
   // Actions
-  const handleCancelOrder = async (orderId: string, symbol: string) => {
-    if (!confirm("Are you sure you want to cancel this pending limit order?")) return;
-    try {
-      await paperTradingApi.cancelOrder(orderId, symbol);
-      void loadPortfolioData();
-    } catch (e) {
-      alert("Failed to cancel order: " + (e instanceof Error ? e.message : e));
-    }
+  const executeCancelOrder = async (orderId: string, symbol: string) => {
+    const previousStatus = paperHistory.find((o) => o.id === orderId)?.status ?? "PENDING";
+    setPendingCancel(null);
+    await runOptimistic({
+      snapshot: () => previousStatus,
+      apply: () =>
+        setPaperHistory((prev) =>
+          optimisticUpdateById(prev, orderId, { status: "CANCELLED" })
+        ),
+      commit: () => paperTradingApi.cancelOrder(orderId, symbol),
+      rollback: (prevStatus) =>
+        setPaperHistory((prev) =>
+          optimisticUpdateById(prev, orderId, { status: prevStatus })
+        ),
+      onSuccess: () => {
+        useToastStore.getState().pushToast({
+          title: "Order cancelled",
+          message: `Cancelled pending limit order for ${symbol}.`,
+          tone: "success",
+        });
+        void loadPortfolioData();
+      },
+      onError: (e) => {
+        useToastStore.getState().pushToast({
+          title: "Failed to cancel order",
+          message: e instanceof Error ? e.message : String(e),
+          tone: "error",
+        });
+      },
+    });
   };
 
-  const handleResetWallet = async () => {
-    if (!confirm("Are you sure you want to reset your paper trading account? All open positions will be closed and balance reset to ₹1,00,000.")) return;
+  const executeResetWallet = async () => {
+    setConfirmResetOpen(false);
     try {
       setLoading(true);
       await paperTradingApi.resetWallet();
+      useToastStore.getState().pushToast({
+        title: "Paper wallet reset",
+        message: "Open positions were closed and balance reset to ₹1,00,000.",
+        tone: "success",
+      });
       await loadPortfolioData();
     } catch (e) {
-      alert("Failed to reset wallet: " + (e instanceof Error ? e.message : e));
+      useToastStore.getState().pushToast({
+        title: "Failed to reset wallet",
+        message: e instanceof Error ? e.message : String(e),
+        tone: "error",
+      });
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleCancelOrder = (orderId: string, symbol: string) => {
+    setPendingCancel({ orderId, symbol });
+  };
+
+  const handleResetWallet = () => {
+    setConfirmResetOpen(true);
   };
 
   // UI calculations
@@ -230,7 +276,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
       {/* Tab Panels */}
       <div className="min-h-[140px] max-h-[220px] overflow-y-auto overflow-x-auto ds-scrollable pr-1">
         {loading ? (
-          <div className="py-8 text-center text-[var(--nq-text-secondary)] animate-pulse">Syncing trading account data...</div>
+          <SkeletonTable rows={3} columns={5} label="Syncing trading account data" />
         ) : (
           <>
             {/* Open Positions Panel */}
@@ -251,8 +297,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   {tradingMode === "PAPER" ? (
                     computedPaperPositions.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No open simulated positions. Submit an order from the right panel to execute.
+                        <td colSpan={7} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No open simulated positions"
+                            description="Submit a paper order from the AI Signal panel to open a position."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -278,8 +328,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   ) : (
                     computedLiveHoldings.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No open live positions in the MongoDB model database.
+                        <td colSpan={7} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No open live positions"
+                            description="Live holdings will appear here once synced with a connected broker."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -325,8 +379,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   {tradingMode === "PAPER" ? (
                     pendingPaperOrders.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No pending limit orders in paper book.
+                        <td colSpan={9} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No pending limit orders"
+                            description="Unfilled limit orders will appear here with instant cancel controls."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -348,6 +406,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                             </td>
                             <td className="py-2 text-center">
                               <button
+                                type="button"
                                 onClick={() => handleCancelOrder(ord.id, ord.symbol)}
                                 className="rounded bg-[rgba(255,59,92,0.15)] text-[#FF3B5C] border border-[#FF3B5C]/35 px-2 py-2 md:py-0.5 min-h-[44px] md:min-h-0 text-[9px] font-bold uppercase hover:bg-[rgba(255,59,92,0.25)] transition"
                               >
@@ -361,8 +420,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   ) : (
                     sessionOrders.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No pending orders placed in this live session.
+                        <td colSpan={9} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No pending live orders"
+                            description="Orders placed in this live session will appear here."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -412,8 +475,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   {tradingMode === "PAPER" ? (
                     finishedPaperTrades.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No filled or cancelled history.
+                        <td colSpan={9} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No trade history yet"
+                            description="Filled, cancelled, and rejected paper orders will appear here."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -455,6 +522,36 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
           </>
         )}
       </div>
+      <ConfirmDialog
+        open={pendingCancel !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingCancel(null);
+        }}
+        title="Cancel pending order?"
+        description={
+          pendingCancel
+            ? `This will cancel your pending limit order for ${pendingCancel.symbol}.`
+            : undefined
+        }
+        confirmLabel="Cancel order"
+        cancelLabel="Keep order"
+        variant="destructive"
+        onConfirm={() => {
+          if (pendingCancel) {
+            return executeCancelOrder(pendingCancel.orderId, pendingCancel.symbol);
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={confirmResetOpen}
+        onOpenChange={setConfirmResetOpen}
+        title="Reset paper trading wallet?"
+        description="All open simulated positions will be closed and your paper balance reset to ₹1,00,000."
+        confirmLabel="Reset wallet"
+        cancelLabel="Keep positions"
+        variant="destructive"
+        onConfirm={executeResetWallet}
+      />
     </div>
   );
 }

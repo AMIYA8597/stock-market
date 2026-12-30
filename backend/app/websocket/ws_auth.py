@@ -1,8 +1,24 @@
+import hashlib
+
 from fastapi import WebSocket
 from loguru import logger
 
 from app.api.v1.websocket_url import verify_ws_ticket
 from app.core.security import verify_supabase_token
+
+_TICKET_USED_TTL_SECONDS = 60
+
+
+async def _consume_redis_key(redis, key: str) -> str | None:
+    """Atomically get and delete *key* so tickets are strictly single-use."""
+    if hasattr(redis, "getdel"):
+        val = await redis.getdel(key)
+        return str(val) if val else None
+    val = await redis.get(key)
+    if val:
+        await redis.delete(key)
+        return str(val)
+    return None
 
 
 async def authenticate_ws(
@@ -14,7 +30,7 @@ async def authenticate_ws(
         await websocket.close(code=1008, reason="Missing token")
         return None
 
-    # 1. Check HMAC-signed stateless ticket
+    # 1. Check HMAC-signed ticket with atomic single-use nonce consumption
     hmac_user_id = verify_ws_ticket(token)
     if hmac_user_id:
         try:
@@ -22,20 +38,26 @@ async def authenticate_ws(
 
             redis = await get_redis_client()
             await redis.delete(f"ws:ticket:{token}")
-        except Exception:
-            pass
+            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+            marked = await redis.set(
+                f"ws:ticket:used:{digest}", "1", ex=_TICKET_USED_TTL_SECONDS, nx=True
+            )
+            if marked is False:
+                logger.warning("WS ticket replay rejected")
+                await websocket.close(code=1008, reason="Ticket already used")
+                return None
+        except Exception as exc:
+            logger.debug(f"WS ticket replay check skipped: {exc}")
         return hmac_user_id
 
-    # 2. Check Redis-stored ticket
+    # 2. Check Redis-stored ticket (atomic GETDEL)
     try:
-        from app.database.redis_client import cache_get, get_redis_client
+        from app.database.redis_client import get_redis_client
 
         redis = await get_redis_client()
-        ticket_key = f"ws:ticket:{token}"
-        cached_user_id = await cache_get(redis, ticket_key)
+        cached_user_id = await _consume_redis_key(redis, f"ws:ticket:{token}")
         if cached_user_id:
-            await redis.delete(ticket_key)
-            return str(cached_user_id)
+            return cached_user_id
     except Exception:
         pass
 

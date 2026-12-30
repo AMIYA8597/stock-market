@@ -1,4 +1,5 @@
 import { createBrowserClient } from "@supabase/ssr";
+import { getBrowserSupabaseCookieOptions } from "@/lib/cookies";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey =
@@ -6,7 +7,6 @@ const supabaseKey =
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
 export const createClient = () =>
-  createBrowserClient(
-    supabaseUrl!,
-    supabaseKey!,
-  );
+  createBrowserClient(supabaseUrl!, supabaseKey!, {
+    cookieOptions: getBrowserSupabaseCookieOptions(),
+  });

@@ -62,11 +62,19 @@ async def test_evaluator_ignores_stale_quote(monkeypatch):
     )
     instrument = types.SimpleNamespace(id=uuid.uuid4(), canonical_symbol="RELIANCE")
     stale = types.SimpleNamespace(
+        instrument_id=instrument.id,
         price=500,
         previous_close=490,
         observed_at=datetime.now(UTC) - timedelta(days=3),
         provider_timestamp=None,
     )
+
+    class _Scalars:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return self._items
 
     class _Result:
         def __init__(self, rows=None, scalar=None):
@@ -77,6 +85,9 @@ async def test_evaluator_ignores_stale_quote(monkeypatch):
 
         def scalar_one_or_none(self):
             return self._scalar
+
+        def scalars(self):
+            return _Scalars([] if self._scalar is None else [self._scalar])
 
     class _Session:
         calls = 0
