@@ -48,6 +48,7 @@ HTTP_REQUEST_DURATION_SECONDS = Histogram(
 HTTP_REQUESTS_IN_FLIGHT = Gauge(
     "nq_http_requests_in_flight",
     "Number of HTTP requests currently being processed.",
+    multiprocess_mode="livesum",
     registry=METRICS_REGISTRY,
 )
 
@@ -77,6 +78,7 @@ CIRCUIT_BREAKER_STATE = Gauge(
     "nq_circuit_breaker_state",
     "Circuit breaker state (0=closed, 1=open, 2=half_open).",
     ["name"],
+    multiprocess_mode="livemax",
     registry=METRICS_REGISTRY,
 )
 
@@ -97,6 +99,7 @@ CIRCUIT_BREAKER_REJECTIONS_TOTAL = Counter(
 BACKGROUND_TASKS_ACTIVE = Gauge(
     "nq_background_tasks_active",
     "Number of active managed background tasks.",
+    multiprocess_mode="livesum",
     registry=METRICS_REGISTRY,
 )
 
@@ -118,24 +121,28 @@ CACHE_OPERATIONS_TOTAL = Gauge(
     "nq_cache_operations_total",
     "In-process cache operation counters by type.",
     ["operation"],
+    multiprocess_mode="livesum",
     registry=METRICS_REGISTRY,
 )
 
 CACHE_HIT_RATIO = Gauge(
     "nq_cache_hit_ratio",
     "Current in-process cache hit ratio (0..1).",
+    multiprocess_mode="livemostrecent",
     registry=METRICS_REGISTRY,
 )
 
 WS_ACTIVE_CONNECTIONS = Gauge(
     "nq_ws_active_connections",
     "Active WebSocket connections managed by this instance.",
+    multiprocess_mode="livesum",
     registry=METRICS_REGISTRY,
 )
 
 KILL_SWITCH_ACTIVE = Gauge(
     "nq_kill_switch_active",
     "Whether the emergency trading kill switch is engaged (1=active, 0=inactive).",
+    multiprocess_mode="livemax",
     registry=METRICS_REGISTRY,
 )
 
@@ -156,6 +163,7 @@ DLQ_PUSHES_TOTAL = Counter(
 DLQ_DEPTH = Gauge(
     "nq_dlq_depth",
     "Current approximate depth of the global dead-letter queue.",
+    multiprocess_mode="livemostrecent",
     registry=METRICS_REGISTRY,
 )
 

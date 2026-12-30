@@ -32,6 +32,25 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$ LANGUAGE plpgsql STABLE;
 
+-- Non-recursive org-membership helpers.
+-- SECURITY DEFINER avoids PostgreSQL error 42P17 ("infinite recursion detected
+-- in policy for relation org_members") when RLS policies on org_members or
+-- org-scoped tables check the caller's own active memberships.
+CREATE OR REPLACE FUNCTION current_user_org_ids() RETURNS SETOF uuid AS $$
+    SELECT organization_id
+    FROM public.org_members
+    WHERE user_id = current_user_id()
+      AND status = 'active';
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION current_user_admin_org_ids() RETURNS SETOF uuid AS $$
+    SELECT organization_id
+    FROM public.org_members
+    WHERE user_id = current_user_id()
+      AND status = 'active'
+      AND upper(role) IN ('OWNER', 'ADMIN');
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
 -- Ensure least-privilege role nq_api exists
 DO $$
 BEGIN
@@ -187,7 +206,7 @@ DROP POLICY IF EXISTS org_system ON public.organizations;
 DROP POLICY IF EXISTS org_member ON public.organizations;
 CREATE POLICY org_system ON public.organizations FOR ALL USING (is_system()) WITH CHECK (is_system());
 CREATE POLICY org_member ON public.organizations FOR SELECT
-    USING (id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
+    USING (id IN (SELECT current_user_org_ids()));
 
 -- org_members
 DROP POLICY IF EXISTS org_members_system ON public.org_members;
@@ -196,7 +215,7 @@ CREATE POLICY org_members_system ON public.org_members FOR ALL USING (is_system(
 CREATE POLICY org_members_self ON public.org_members FOR SELECT
     USING (
         user_id = current_user_id()
-        OR organization_id IN (SELECT om.organization_id FROM public.org_members om WHERE om.user_id = current_user_id() AND om.status = 'active')
+        OR organization_id IN (SELECT current_user_org_ids())
     );
 
 -- usage_counters
@@ -206,7 +225,7 @@ CREATE POLICY usage_counters_system ON public.usage_counters FOR ALL USING (is_s
 CREATE POLICY usage_counters_read ON public.usage_counters FOR SELECT
     USING (
         user_id = current_user_id()
-        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+        OR organization_id IN (SELECT current_user_org_ids())
     );
 
 -- api_keys
@@ -215,10 +234,10 @@ DROP POLICY IF EXISTS api_keys_select ON public.api_keys;
 DROP POLICY IF EXISTS api_keys_admin_write ON public.api_keys;
 CREATE POLICY api_keys_system ON public.api_keys FOR ALL USING (is_system()) WITH CHECK (is_system());
 CREATE POLICY api_keys_select ON public.api_keys FOR SELECT
-    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
+    USING (organization_id IN (SELECT current_user_org_ids()));
 CREATE POLICY api_keys_admin_write ON public.api_keys FOR ALL
-    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')))
-    WITH CHECK (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')));
+    USING (organization_id IN (SELECT current_user_admin_org_ids()))
+    WITH CHECK (organization_id IN (SELECT current_user_admin_org_ids()));
 
 -- invitations
 DROP POLICY IF EXISTS invitations_system ON public.invitations;
@@ -227,19 +246,19 @@ DROP POLICY IF EXISTS invitations_admin_write ON public.invitations;
 CREATE POLICY invitations_system ON public.invitations FOR ALL USING (is_system()) WITH CHECK (is_system());
 CREATE POLICY invitations_select ON public.invitations FOR SELECT
     USING (
-        organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+        organization_id IN (SELECT current_user_org_ids())
         OR lower(email) = (SELECT lower(u.email) FROM public.users u WHERE u.id = current_user_id())
     );
 CREATE POLICY invitations_admin_write ON public.invitations FOR ALL
-    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')))
-    WITH CHECK (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')));
+    USING (organization_id IN (SELECT current_user_admin_org_ids()))
+    WITH CHECK (organization_id IN (SELECT current_user_admin_org_ids()));
 
 -- organization_subscriptions
 DROP POLICY IF EXISTS org_subscriptions_system ON public.organization_subscriptions;
 DROP POLICY IF EXISTS org_subscriptions_select ON public.organization_subscriptions;
 CREATE POLICY org_subscriptions_system ON public.organization_subscriptions FOR ALL USING (is_system()) WITH CHECK (is_system());
 CREATE POLICY org_subscriptions_select ON public.organization_subscriptions FOR SELECT
-    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
+    USING (organization_id IN (SELECT current_user_org_ids()));
 
 -- paper_ledger_entries
 DROP POLICY IF EXISTS ledger_system ON public.paper_ledger_entries;
@@ -258,11 +277,11 @@ CREATE POLICY alerts_system ON public.alerts FOR ALL USING (is_system()) WITH CH
 CREATE POLICY alerts_own_all ON public.alerts FOR ALL
     USING (
         user_id = current_user_id()
-        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+        OR organization_id IN (SELECT current_user_org_ids())
     )
     WITH CHECK (
         user_id = current_user_id()
-        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+        OR organization_id IN (SELECT current_user_org_ids())
     );
 
 -- alert_events
@@ -270,7 +289,7 @@ DROP POLICY IF EXISTS alert_events_system ON public.alert_events;
 DROP POLICY IF EXISTS alert_events_select ON public.alert_events;
 CREATE POLICY alert_events_system ON public.alert_events FOR ALL USING (is_system()) WITH CHECK (is_system());
 CREATE POLICY alert_events_select ON public.alert_events FOR SELECT
-    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
+    USING (organization_id IN (SELECT current_user_org_ids()));
 
 -- audit_log (append-only for nq_api)
 DROP POLICY IF EXISTS audit_log_system ON public.audit_log;
@@ -280,7 +299,7 @@ CREATE POLICY audit_log_system ON public.audit_log FOR ALL USING (is_system()) W
 CREATE POLICY audit_log_select ON public.audit_log FOR SELECT
     USING (
         actor_user_id = current_user_id()
-        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN'))
+        OR organization_id IN (SELECT current_user_admin_org_ids())
     );
 CREATE POLICY audit_log_insert ON public.audit_log FOR INSERT
     WITH CHECK (is_system() OR actor_user_id = current_user_id() OR actor_user_id IS NULL);
