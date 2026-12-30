@@ -257,6 +257,16 @@ def _multiprocess_dir() -> str | None:
     return None
 
 
+def mark_process_dead(pid: int | None = None) -> None:
+    """Remove this worker PID's Prometheus multiprocess gauge shards on shutdown."""
+    if _multiprocess_dir() is None:
+        return
+    try:
+        _prom_multiprocess.mark_process_dead(pid if pid is not None else os.getpid())
+    except Exception:
+        pass
+
+
 def render_metrics() -> bytes:
     """Refresh gauges and serialize the Prometheus exposition format payload.
 

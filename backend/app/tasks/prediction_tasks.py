@@ -60,15 +60,10 @@ def run_periodic_predictions(self: object) -> dict:
 
 def _run_single_prediction(symbol: str) -> dict:
     """Run prediction for a single symbol, store result, and broadcast via WebSocket."""
-    import asyncio
-
     from app.services.prediction_engine import get_full_prediction
+    from app.tasks.base import run_async_in_worker
 
-    loop = asyncio.new_event_loop()
-    try:
-        prediction = loop.run_until_complete(get_full_prediction(symbol))
-    finally:
-        loop.close()
+    prediction = run_async_in_worker(get_full_prediction(symbol))
 
     try:
         _store_prediction(symbol, prediction)
@@ -80,10 +75,15 @@ def _run_single_prediction(symbol: str) -> dict:
     except Exception:
         logger.exception("Failed to broadcast prediction for %s", symbol)
 
+    raw_signal, p50_return, confidence, regime, source = _extract_prediction_fields(prediction)
     return {
         "symbol": symbol,
-        "signal": prediction.get("ensemble_signal"),
-        "confidence": prediction.get("confidence"),
+        "signal": raw_signal,
+        "raw_signal": raw_signal,
+        "p50_return": p50_return,
+        "confidence": confidence,
+        "regime": regime,
+        "data_source": source,
         "timestamp": datetime.now(UTC).isoformat(),
     }
 
@@ -174,9 +174,8 @@ def _store_prediction(symbol: str, prediction: dict) -> None:
 def _broadcast_prediction(symbol: str, prediction: dict) -> None:
     """Push prediction to connected WebSocket clients via Redis pub/sub."""
     try:
-        import asyncio
-
         from app.core.websocket_manager import ws_manager
+        from app.tasks.base import run_async_in_worker
 
         raw_signal, _p50, confidence, regime, source = _extract_prediction_fields(prediction)
         payload = {
@@ -190,6 +189,6 @@ def _broadcast_prediction(symbol: str, prediction: dict) -> None:
                 "data_source": source,
             },
         }
-        asyncio.run(ws_manager.broadcast(f"market:{symbol}", payload))
+        run_async_in_worker(ws_manager.broadcast(f"market:{symbol}", payload))
     except ImportError:
         logger.debug("WebSocket manager not available")

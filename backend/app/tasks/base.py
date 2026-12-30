@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import os
 import smtplib
 import traceback as tb_mod
+from collections.abc import Coroutine
 from typing import Any
 
 import httpx
@@ -13,6 +17,35 @@ from app.core.dlq import push_to_dlq_sync
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+_WORKER_LOOP: asyncio.AbstractEventLoop | None = None
+_WORKER_LOOP_PID: int | None = None
+
+
+def run_async_in_worker[T](coro: Coroutine[Any, Any, T]) -> T:
+    """Run an async coroutine safely on a reusable per-PID Celery worker loop.
+
+    - Reuses one event loop per worker PID so pooled ``asyncpg``, ``redis``, and
+      ``httpx.AsyncClient`` connections remain bound to a live loop across tasks.
+    - Recreates the loop automatically after ``fork()`` (PID mismatch).
+    - If called while an event loop is already running (e.g. ``task_always_eager``
+      inside FastAPI or an async pytest test), runs the coroutine on a single-use
+      worker thread with ``asyncio.run`` to avoid nested-loop errors.
+    """
+    global _WORKER_LOOP, _WORKER_LOOP_PID
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pid = os.getpid()
+        if _WORKER_LOOP is None or _WORKER_LOOP.is_closed() or _WORKER_LOOP_PID != pid:
+            _WORKER_LOOP = asyncio.new_event_loop()
+            _WORKER_LOOP_PID = pid
+        asyncio.set_event_loop(_WORKER_LOOP)
+        return _WORKER_LOOP.run_until_complete(coro)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 # Optional Prometheus metrics (safe no-op if prometheus_client isn't installed)
 try:

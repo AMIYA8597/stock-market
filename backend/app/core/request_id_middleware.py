@@ -51,7 +51,9 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         request.state.correlation_id = correlation_id
         req_token = request_id_var.set(request_id)
         corr_token = correlation_id_var.set(correlation_id)
-        uid_token = None
+        # Clear any inherited user_id before dispatch and restore previous value in finally,
+        # so user_id_var bound inside security.py during authentication never leaks across requests.
+        uid_token = user_id_var.set(None)
         start_time = time.monotonic()
 
         try:
@@ -70,13 +72,19 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
                 if response.status_code >= 500:
                     span.set_status_error(f"HTTP {response.status_code}")
 
-                # Extract pseudonymous user ID (never email PII) only when explicitly set.
-                state_dict = getattr(request.state, "_state", None)
-                user = state_dict.get("user") if isinstance(state_dict, dict) else None
-                if isinstance(user, dict):
-                    uid = user.get("sub") or user.get("user_id")
-                    if uid:
-                        uid_token = user_id_var.set(str(uid))
+                # Fallback only if security.py did not already bind user_id_var during auth.
+                if not user_id_var.get():
+                    state_dict = getattr(request.state, "_state", None)
+                    if isinstance(state_dict, dict):
+                        state_uid = state_dict.get("user_id")
+                        if state_uid:
+                            user_id_var.set(str(state_uid))
+                        else:
+                            user = state_dict.get("user")
+                            if isinstance(user, dict):
+                                uid = user.get("sub") or user.get("user_id")
+                                if uid:
+                                    user_id_var.set(str(uid))
 
                 duration_ms = int((time.monotonic() - start_time) * 1000)
                 response.headers["X-Request-ID"] = request_id
@@ -95,7 +103,6 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
                 )
                 return response
         finally:
-            if uid_token is not None:
-                user_id_var.reset(uid_token)
+            user_id_var.reset(uid_token)
             correlation_id_var.reset(corr_token)
             request_id_var.reset(req_token)

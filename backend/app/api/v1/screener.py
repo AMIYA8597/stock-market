@@ -8,6 +8,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import CacheKey, CacheTTL, get_or_set
 from app.core.dependencies import get_db, get_rate_limiter
 from app.core.numeric import wilder_rsi
 from app.schemas.errors import ErrorCode, ErrorResponse
@@ -27,6 +28,23 @@ async def post_screener_run(
     request: ScreenerRunRequest,
     db: AsyncSession = Depends(get_db),
     _rate_limit: None = Depends(get_rate_limiter(requests=30, window=60)),
+) -> ScreenerRunResponse:
+    async def _load() -> dict:
+        res_model = await _run_screener_uncached(request, db)
+        return dict(res_model.model_dump(mode="json"))
+
+    data = await get_or_set(
+        CacheKey.screener(request.model_dump(mode="json")),
+        _load,
+        CacheTTL.SCREENER,
+        should_cache=lambda payload: bool(payload.get("results")),
+    )
+    return ScreenerRunResponse.model_validate(data)
+
+
+async def _run_screener_uncached(
+    request: ScreenerRunRequest,
+    db: AsyncSession,
 ) -> ScreenerRunResponse:
     try:
         # 1. Fetch active symbols matching request exchange list

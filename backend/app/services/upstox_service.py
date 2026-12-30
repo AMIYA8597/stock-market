@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import pandas as pd
 
 from app.core.background import spawn_once
@@ -165,50 +164,52 @@ class UpstoxService:
         except CircuitOpenError as exc:
             raise ValueError(f"Upstox authentication temporarily unavailable: {exc}") from exc
 
-        from app.core.telemetry import httpx_inject_trace_headers
+        from app.core.http_client import build_timeout, get_http_client
 
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0, connect=5.0, read=10.0, pool=5.0),
-            event_hooks={"request": [httpx_inject_trace_headers]},
-        ) as client:
-            try:
-                r = await client.post(url, headers=headers, data=data)
-            except Exception as exc:
-                breaker.record_failure(exc)
-                raise
-            if r.status_code != 200:
-                if is_trip_worthy_http_status(r.status_code):
-                    breaker.record_failure(f"HTTP {r.status_code} from Upstox OAuth")
-                else:
-                    breaker.release_probe()
-                logger.error("Upstox token exchange failed: status=%s", r.status_code)
-                raise ValueError(f"Upstox token exchange failed (status={r.status_code}).")
-            breaker.record_success()
-
-            res = r.json()
-            token = res.get("access_token")
-            if not token:
-                raise ValueError("Access token missing in Upstox authorization response.")
-
-            cls.ACCESS_TOKEN = token
-            # Fetch profile details
-            profile = await cls.fetch_profile()
-            cls.USER_PROFILE = profile
-            await cls.persist_shared_session(
-                authenticated=True,
-                profile=profile,
-                connection_status=cls.CONNECTION_STATUS,
-                access_token=token,
+        client = get_http_client(timeout_seconds=15.0)
+        try:
+            r = await client.post(
+                url,
+                headers=headers,
+                data=data,
+                timeout=build_timeout(15.0, connect_seconds=5.0, pool_seconds=5.0),
             )
-            cls.log_audit(
-                f"Successfully authenticated Upstox user: {profile.get('user_name', 'Unknown')}"
-            )
+        except Exception as exc:
+            breaker.record_failure(exc)
+            raise
+        if r.status_code != 200:
+            if is_trip_worthy_http_status(r.status_code):
+                breaker.record_failure(f"HTTP {r.status_code} from Upstox OAuth")
+            else:
+                breaker.release_probe()
+            logger.error("Upstox token exchange failed: status=%s", r.status_code)
+            raise ValueError(f"Upstox token exchange failed (status={r.status_code}).")
+        breaker.record_success()
 
-            # Start streamer feed
-            cls.LOOP = asyncio.get_running_loop()
-            spawn_once("upstox:websocket_feed", cls.start_websocket_feed())
+        res = r.json()
+        token = res.get("access_token")
+        if not token:
+            raise ValueError("Access token missing in Upstox authorization response.")
 
-            return res
+        cls.ACCESS_TOKEN = token
+        # Fetch profile details
+        profile = await cls.fetch_profile()
+        cls.USER_PROFILE = profile
+        await cls.persist_shared_session(
+            authenticated=True,
+            profile=profile,
+            connection_status=cls.CONNECTION_STATUS,
+            access_token=token,
+        )
+        cls.log_audit(
+            f"Successfully authenticated Upstox user: {profile.get('user_name', 'Unknown')}"
+        )
+
+        # Start streamer feed
+        cls.LOOP = asyncio.get_running_loop()
+        spawn_once("upstox:websocket_feed", cls.start_websocket_feed())
+
+        return res
 
     @classmethod
     async def fetch_profile(cls) -> dict:
@@ -228,23 +229,24 @@ class UpstoxService:
 
         url = "https://api.upstox.com/v2/user/profile"
         headers = {"Accept": "application/json", "Authorization": f"Bearer {cls.ACCESS_TOKEN}"}
-        from app.core.telemetry import httpx_inject_trace_headers
+        from app.core.http_client import build_timeout, get_http_client
 
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0),
-                event_hooks={"request": [httpx_inject_trace_headers]},
-            ) as client:
-                r = await client.get(url, headers=headers)
-                if r.status_code == 200:
-                    breaker.record_success()
-                    res = r.json()
-                    return res.get("data", {})
-                if is_trip_worthy_http_status(r.status_code):
-                    breaker.record_failure(f"HTTP {r.status_code} from Upstox profile")
-                else:
-                    breaker.release_probe()
-                return {}
+            client = get_http_client(timeout_seconds=10.0)
+            r = await client.get(
+                url,
+                headers=headers,
+                timeout=build_timeout(10.0, connect_seconds=5.0, pool_seconds=5.0),
+            )
+            if r.status_code == 200:
+                breaker.record_success()
+                res = r.json()
+                return res.get("data", {})
+            if is_trip_worthy_http_status(r.status_code):
+                breaker.record_failure(f"HTTP {r.status_code} from Upstox profile")
+            else:
+                breaker.release_probe()
+            return {}
         except Exception as exc:
             breaker.record_failure(exc)
             logger.warning("Upstox profile fetch failed: %s", exc)
@@ -296,37 +298,39 @@ class UpstoxService:
         # Search using instruments API (URL-encoded via params)
         url = "https://api.upstox.com/v2/instruments/search"
         headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
-        from app.core.telemetry import httpx_inject_trace_headers
+        from app.core.http_client import build_timeout, get_http_client
 
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0),
-                event_hooks={"request": [httpx_inject_trace_headers]},
-            ) as client:
-                r = await client.get(url, headers=headers, params={"query": sym})
-                if r.status_code == 200:
-                    res = r.json()
-                    data = res.get("data", [])
+            client = get_http_client(timeout_seconds=10.0)
+            r = await client.get(
+                url,
+                headers=headers,
+                params={"query": sym},
+                timeout=build_timeout(10.0, connect_seconds=5.0, pool_seconds=5.0),
+            )
+            if r.status_code == 200:
+                res = r.json()
+                data = res.get("data", [])
 
-                    # 1st pass: exact trading symbol match for NSE EQ or Index
-                    for item in data:
-                        t_sym = item.get("trading_symbol", "").upper()
-                        seg = item.get("segment", "")
-                        if t_sym == sym and seg in ("NSE_EQ", "NSE_INDEX"):
-                            key = item.get("instrument_key")
-                            SYMBOL_TO_KEY[sym] = key
-                            KEY_TO_SYMBOL[key] = sym
-                            return key
+                # 1st pass: exact trading symbol match for NSE EQ or Index
+                for item in data:
+                    t_sym = item.get("trading_symbol", "").upper()
+                    seg = item.get("segment", "")
+                    if t_sym == sym and seg in ("NSE_EQ", "NSE_INDEX"):
+                        key = item.get("instrument_key")
+                        SYMBOL_TO_KEY[sym] = key
+                        KEY_TO_SYMBOL[key] = sym
+                        return key
 
-                    # 2nd pass: prefix/partial match under NSE EQ
-                    for item in data:
-                        t_sym = item.get("trading_symbol", "").upper()
-                        seg = item.get("segment", "")
-                        if t_sym.startswith(sym) and seg == "NSE_EQ":
-                            key = item.get("instrument_key")
-                            SYMBOL_TO_KEY[sym] = key
-                            KEY_TO_SYMBOL[key] = sym
-                            return key
+                # 2nd pass: prefix/partial match under NSE EQ
+                for item in data:
+                    t_sym = item.get("trading_symbol", "").upper()
+                    seg = item.get("segment", "")
+                    if t_sym.startswith(sym) and seg == "NSE_EQ":
+                        key = item.get("instrument_key")
+                        SYMBOL_TO_KEY[sym] = key
+                        KEY_TO_SYMBOL[key] = sym
+                        return key
         except Exception as e:
             logger.error(f"Error resolving Upstox symbol {sym}: {e}")
 

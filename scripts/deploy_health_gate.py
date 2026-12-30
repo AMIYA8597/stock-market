@@ -119,20 +119,48 @@ def _http_get(url: str, *, timeout: float, headers: dict[str, str] | None = None
         return None, "", elapsed_ms, f"{type(exc).__name__}: {exc}"
 
 
+def _extract_dep_status(data: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        val = data.get(key)
+        if isinstance(val, str):
+            return val.lower()
+        if isinstance(val, dict):
+            return str(val.get("status", "")).lower()
+    return ""
+
+
 def _check_health_payload(data: dict[str, Any]) -> tuple[bool, str]:
     status = str(data.get("status", "")).lower()
-    if status in {"unhealthy", "critical", "error", "down", "degraded", "mismatch"}:
+    if status in {"unhealthy", "critical", "error", "down", "mismatch"}:
         return False, f"health_status_{status}"
-    db_state = data.get("database")
-    db_status = (
-        db_state.lower()
-        if isinstance(db_state, str)
-        else str(db_state.get("status", "")).lower()
-        if isinstance(db_state, dict)
-        else ""
-    )
-    if db_status in {"down", "unavailable", "error"}:
+
+    schema_status = _extract_dep_status(data, "schema")
+    if schema_status == "mismatch":
+        return False, "schema_mismatch"
+
+    db_status = _extract_dep_status(data, "database", "db")
+    if db_status in {"down", "unavailable", "error", "unhealthy"}:
         return False, f"database_{db_status}"
+
+    redis_status = _extract_dep_status(data, "redis")
+    if redis_status in {"down", "unavailable", "error", "unhealthy", "degraded_in_memory_fallback"}:
+        return False, f"redis_{redis_status}"
+
+    if status == "degraded":
+        providers_status = _extract_dep_status(data, "providers")
+        core_ok = db_status in {"", "ok", "up", "healthy"} and redis_status in {
+            "",
+            "ok",
+            "up",
+            "healthy",
+            "not_configured",
+        }
+        # Do not trigger a full rollback solely because an external third-party
+        # market-data provider circuit breaker is open/degraded.
+        if providers_status == "degraded" and core_ok:
+            return True, "ok_provider_degraded"
+        return False, "health_status_degraded"
+
     return True, "ok"
 
 

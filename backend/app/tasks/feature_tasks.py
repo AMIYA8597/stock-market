@@ -1,6 +1,5 @@
 """Celery tasks for feature engineering pipeline."""
 
-import asyncio
 import logging
 from typing import Any
 
@@ -14,7 +13,7 @@ from app.models.feature_vectors import FeatureVector
 from app.models.instrument import Instrument
 from app.models.ohlcv import OHLCV
 from app.models.sentiment import NewsSentiment
-from app.tasks.base import RetryingDLQTask
+from app.tasks.base import RetryingDLQTask, run_async_in_worker
 from research.feature_engineering.pipeline import FeaturePipeline
 
 logger = logging.getLogger(__name__)
@@ -25,7 +24,7 @@ FEATURE_VERSION = "v1"
 @shared_task(name="build_feature_vectors", base=RetryingDLQTask, bind=True, max_retries=3)
 def build_feature_vectors(self: Any, symbol: str) -> dict[str, Any]:
     """Build feature vectors for a given symbol and store them idempotently."""
-    return asyncio.run(_build_feature_vectors_async(symbol))
+    return run_async_in_worker(_build_feature_vectors_async(symbol))
 
 
 async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
@@ -64,6 +63,7 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
                 for r in ohlcv_records
             ]
         )
+        df["time"] = pd.to_datetime(df["time"], utc=True)
 
         # 1.5 Fetch Sentiment Data
         from sqlalchemy import or_
@@ -89,7 +89,7 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
 
         sentiment_df = pd.DataFrame(sentiment_rows)
         if not sentiment_df.empty:
-            sentiment_df["time"] = pd.to_datetime(sentiment_df["time"])
+            sentiment_df["time"] = pd.to_datetime(sentiment_df["time"], utc=True).dt.normalize()
             # aggregate symbol specific
             sym_sent = sentiment_df[~sentiment_df["is_market"]]
             if not sym_sent.empty:
@@ -178,7 +178,7 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
 
         regime_df = pd.DataFrame(regime_rows)
         if not regime_df.empty:
-            regime_df["time"] = pd.to_datetime(regime_df["time"])
+            regime_df["time"] = pd.to_datetime(regime_df["time"], utc=True).dt.normalize()
             df["date_only"] = df["time"].dt.normalize()
             df = df.merge(
                 regime_df, left_on="date_only", right_on="time", how="left", suffixes=("", "_reg")

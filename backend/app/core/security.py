@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.cookies import verify_cookie_csrf_origin
+from app.core.http_client import build_timeout, get_http_client
+from app.core.logging import user_id_var
 from app.database.connection import get_db
 from app.models.identity import ApiKey, Organization, OrgMember, User
 
@@ -201,15 +203,13 @@ async def _fetch_jwks_async() -> dict[str, Any] | None:
 
     import httpx
 
-    from app.core.telemetry import httpx_inject_trace_headers
-
     jwks_url = settings.SUPABASE_URL.rstrip("/") + "/auth/v1/.well-known/jwks.json"
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(5.0, connect=3.0, read=5.0),
-            event_hooks={"request": [httpx_inject_trace_headers]},
-        ) as client:
-            resp = await client.get(jwks_url)
+        client = get_http_client(timeout_seconds=5.0, connect_timeout_seconds=3.0)
+        resp = await client.get(
+            jwks_url,
+            timeout=build_timeout(5.0, connect_seconds=3.0, pool_seconds=3.0),
+        )
         status_code = getattr(resp, "status_code", 200)
         if isinstance(status_code, int) and is_trip_worthy_http_status(status_code):
             breaker.record_failure(f"HTTP {status_code} from JWKS")
@@ -380,6 +380,8 @@ async def get_current_context(
 
         # Set standardized RLS context for the transaction (API key)
         if ctx.user_id:
+            request.state.user_id = ctx.user_id
+            user_id_var.set(ctx.user_id)
             await set_rls_context(db, user_id=ctx.user_id, auth_id=None, is_system=False)
 
         return ctx
@@ -448,6 +450,9 @@ async def get_current_context(
                         detail="Please verify your email before continuing. Check your inbox for the verification code.",
                     )
                 # Preserve standardized Postgres RLS session context even on cache hits
+                if c_uid:
+                    request.state.user_id = c_uid
+                    user_id_var.set(c_uid)
                 await set_rls_context(db, user_id=c_uid, auth_id=str(sub), is_system=False)
                 return RequestContext(
                     user_id=c_uid,
@@ -616,6 +621,8 @@ async def get_current_context(
 
         # Set standardized RLS context for the transaction (JWT cache miss)
         if ctx.user_id:
+            request.state.user_id = ctx.user_id
+            user_id_var.set(ctx.user_id)
             await set_rls_context(db, user_id=ctx.user_id, auth_id=str(sub), is_system=False)
 
         return ctx

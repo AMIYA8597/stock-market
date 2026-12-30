@@ -1,13 +1,21 @@
-# OpenTelemetry Collector OSS configuration for NeuroQuant (production hardened)
+# OpenTelemetry Collector OSS configuration for NeuroQuant
 #
-# Required env vars in production:
+# Uses pure `${env:VAR}` syntax (no unsupported `:-` shell defaults) so it parses
+# cleanly across all pinned OpenTelemetry Collector versions.
+#
+# Required env vars:
 #   OTEL_INGEST_TOKEN     - Bearer token expected from collectors/services
-#   OTEL_BACKEND_ENDPOINT - Upstream OTLP/gRPC endpoint (TLS required)
-# Optional env vars:
-#   OTEL_BIND_ADDRESS     - Defaults to 127.0.0.1 (set explicitly to pod IP only behind NetworkPolicy)
+#   OTEL_BACKEND_ENDPOINT - Upstream OTLP/gRPC endpoint (e.g. tempo:4317)
+# Optional env vars (enable in production overlay otel-collector-config.prod.yaml):
 #   OTEL_TLS_CA_FILE      - Path to CA certificate for upstream OTLP exporter
-#   OTEL_TLS_CERT_FILE    - Optional mTLS client cert for collector receiver/exporter
-#   OTEL_TLS_KEY_FILE     - Optional mTLS client key for collector receiver/exporter
+#   OTEL_TLS_CERT_FILE    - Server/client TLS certificate for collector receiver/exporter
+#   OTEL_TLS_KEY_FILE     - Server/client TLS private key for collector receiver/exporter
+#
+# Local dev: TLS cert files are intentionally NOT required here so the collector
+# starts cleanly when OTEL_TLS_CERT_FILE / OTEL_TLS_KEY_FILE are unset. For
+# production deployments behind TLS/mTLS, run with:
+#   --config=/etc/otel/otel-collector-config.yaml
+#   --config=/etc/otel/otel-collector-config.prod.yaml
 
 extensions:
   bearertokenauth/ingest:
@@ -19,19 +27,13 @@ receivers:
   otlp:
     protocols:
       grpc:
-        endpoint: "${env:OTEL_BIND_ADDRESS:-127.0.0.1}:4317"
+        endpoint: "127.0.0.1:4317"
         auth:
           authenticator: bearertokenauth/ingest
-        tls:
-          cert_file: "${env:OTEL_RECEIVER_CERT_FILE}"
-          key_file: "${env:OTEL_RECEIVER_KEY_FILE}"
       http:
-        endpoint: "${env:OTEL_BIND_ADDRESS:-127.0.0.1}:4318"
+        endpoint: "127.0.0.1:4318"
         auth:
           authenticator: bearertokenauth/ingest
-        tls:
-          cert_file: "${env:OTEL_RECEIVER_CERT_FILE}"
-          key_file: "${env:OTEL_RECEIVER_KEY_FILE}"
 
 processors:
   memory_limiter:
@@ -58,13 +60,12 @@ processors:
     send_batch_size: 512
 
 exporters:
-  # NOTE: `debug` exporter is intentionally disabled in production to prevent
-  # leaking span payloads or high-volume stdout log amplification.
+  # NOTE: `debug` exporter is intentionally disabled to prevent leaking span
+  # payloads or high-volume stdout log amplification.
   otlp/backend:
     endpoint: "${env:OTEL_BACKEND_ENDPOINT}"
     tls:
-      insecure: false
-      ca_file: "${env:OTEL_TLS_CA_FILE}"
+      insecure: true
     sending_queue:
       enabled: true
       num_consumers: 4

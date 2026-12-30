@@ -213,7 +213,7 @@ async def test_upstox_instrument_sync_uses_constant_selects() -> None:
 
     with (
         patch.object(u_tasks, "_fetch_upstox_nse_instruments", AsyncMock(return_value=sample_equities)),
-        patch.object(u_tasks, "get_db", _fake_get_db),
+        patch.object(u_tasks, "async_session_factory", factory),
     ):
         summary = await u_tasks._sync_upstox_instruments_async(create_missing=True)
 
@@ -227,7 +227,7 @@ async def test_upstox_instrument_sync_uses_constant_selects() -> None:
     select_count = 0
     with (
         patch.object(u_tasks, "_fetch_upstox_nse_instruments", AsyncMock(return_value=sample_equities)),
-        patch.object(u_tasks, "get_db", _fake_get_db),
+        patch.object(u_tasks, "async_session_factory", factory),
     ):
         summary2 = await u_tasks._sync_upstox_instruments_async(create_missing=True)
 

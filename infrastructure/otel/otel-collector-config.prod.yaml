@@ -1,0 +1,35 @@
+# Production TLS/mTLS overlay for OpenTelemetry Collector OSS.
+# Layer on top of otel-collector-config.yaml via:
+#   otelcol --config=otel-collector-config.yaml --config=otel-collector-config.prod.yaml
+#
+# Required env vars:
+#   OTEL_INGEST_TOKEN     - Bearer token expected from services
+#   OTEL_BACKEND_ENDPOINT - Upstream OTLP/gRPC endpoint (TLS required)
+#   OTEL_TLS_CERT_FILE    - Receiver TLS certificate path
+#   OTEL_TLS_KEY_FILE     - Receiver TLS private key path
+#   OTEL_TLS_CA_FILE      - CA certificate path for upstream OTLP exporter
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:4317"
+        auth:
+          authenticator: bearertokenauth/ingest
+        tls:
+          cert_file: "${env:OTEL_TLS_CERT_FILE}"
+          key_file: "${env:OTEL_TLS_KEY_FILE}"
+      http:
+        endpoint: "0.0.0.0:4318"
+        auth:
+          authenticator: bearertokenauth/ingest
+        tls:
+          cert_file: "${env:OTEL_TLS_CERT_FILE}"
+          key_file: "${env:OTEL_TLS_KEY_FILE}"
+
+exporters:
+  otlp/backend:
+    endpoint: "${env:OTEL_BACKEND_ENDPOINT}"
+    tls:
+      insecure: false
+      ca_file: "${env:OTEL_TLS_CA_FILE}"

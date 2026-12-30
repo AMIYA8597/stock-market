@@ -1,11 +1,4 @@
 {
-  "versioning": {
-    "enabled": true
-  },
-  "retentionPolicy": {
-    "retentionPeriod": "2592000",
-    "comment": "Minimum 30-day immutable WORM retention period; apply via `gcloud storage buckets update gs://<BUCKET> --versioning --retention-period=30d --lifecycle-file=infrastructure/backup/gcs-backup-lifecycle.json`."
-  },
   "lifecycle": {
     "rule": [
       {

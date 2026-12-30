@@ -10,6 +10,11 @@ on:
         description: "Optional backup label (e.g. pre-migration)"
         required: false
         default: "manual"
+      skip_gcs_upload:
+        description: "Allow skipping GCS upload for manual dry-run backups"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -88,17 +93,22 @@ jobs:
           rm -f "$BACKUP_PATH"
           echo "Encrypted backup ready: ${BACKUP_PATH}.gpg"
 
-      - name: Authenticate to Google Cloud (optional GCS off-site archival)
+      - name: Authenticate to Google Cloud (fail-closed on scheduled/production runs)
         id: gcs_check
         env:
           GCS_BUCKET: ${{ secrets.BACKUP_GCS_BUCKET }}
           GCP_KEY: ${{ secrets.GCP_SA_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+          SKIP_GCS: ${{ github.event.inputs.skip_gcs_upload || 'false' }}
         run: |
           if [ -n "$GCS_BUCKET" ] && [ -n "$GCP_KEY" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::BACKUP_GCS_BUCKET not configured; skipping GCS archival step."
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$SKIP_GCS" = "true" ]; then
+            echo "::notice::Manual dispatch explicitly requested skip_gcs_upload=true; skipping GCS archival."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::BACKUP_GCS_BUCKET and GCP_SA_KEY are required for off-site archival (fail-closed)."
+            exit 1
           fi
 
       - name: Google Cloud Auth

@@ -13,7 +13,7 @@ from app.database.connection import async_session_factory
 from app.models.instrument import Instrument
 from app.models.sentiment import NewsSentiment
 from app.services.sentiment_analyzer import FinBERTSentimentAnalyzer
-from app.tasks.base import RetryingDLQTask
+from app.tasks.base import RetryingDLQTask, run_async_in_worker
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 @shared_task(name="update_news_sentiment", base=RetryingDLQTask, bind=True, max_retries=3)
 def update_news_sentiment(self: Any) -> dict[str, Any]:
     """Pull news from RSS, score with FinBERT, and save to database."""
-    return asyncio.run(_update_news_sentiment_async())
+    return run_async_in_worker(_update_news_sentiment_async())
 
 
 async def _update_news_sentiment_async() -> dict[str, Any]:
@@ -86,18 +86,32 @@ async def _update_news_sentiment_async() -> dict[str, Any]:
                 )
                 records_added += 1
 
-        # 2. Process per-ticker headlines
-        new_ticker_hls = []
-        for inst in instruments:
+        # 2. Process per-ticker headlines with bounded concurrency (max 5 in flight)
+        scrape_sem = asyncio.Semaphore(5)
+
+        async def _scrape_for_instrument(inst: Instrument) -> tuple[Any, list[dict[str, Any]]]:
             clean_symbol = inst.canonical_symbol.split(".")[0]
             query = f'"{clean_symbol}" OR "{inst.display_name}" stock'
-            google_hl = analyzer.scrape_google_news(query)
+            async with scrape_sem:
+                google_hl = await asyncio.to_thread(analyzer.scrape_google_news, query)
+            return inst.id, google_hl
 
+        scrape_results = await asyncio.gather(
+            *[_scrape_for_instrument(inst) for inst in instruments],
+            return_exceptions=True,
+        )
+
+        new_ticker_hls = []
+        for scrape_res in scrape_results:
+            if isinstance(scrape_res, BaseException):
+                logger.warning("Per-ticker news scrape failed: %s", scrape_res)
+                continue
+            inst_id, google_hl = scrape_res
             for hl in google_hl:
                 text = hl["text"]
                 if not text or text in existing_headlines:
                     continue
-                new_ticker_hls.append({"hl": hl, "inst_id": inst.id})
+                new_ticker_hls.append({"hl": hl, "inst_id": inst_id})
                 existing_headlines.add(text)
 
         # Batch analyze ticker headlines (chunked to prevent any memory issue if extremely large, though analyzer handles 32 internally)

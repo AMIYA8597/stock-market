@@ -1,0 +1,121 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-queue
+  labels:
+    app: redis-queue
+    role: queue
+spec:
+  serviceName: redis-queue
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-queue
+      role: queue
+  template:
+    metadata:
+      labels:
+        app: redis-queue
+        role: queue
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init-redis-queue-auth
+          image: redis:7.2.7-alpine
+          command:
+            - sh
+            - -c
+            - |
+              umask 077
+              printf 'requirepass %s\n' "$REDIS_PASSWORD" > /etc/redis-runtime/auth.conf
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: redis-runtime
+              mountPath: /etc/redis-runtime
+      containers:
+        - name: redis-queue
+          image: redis:7.2.7-alpine
+          # Dedicated durable Redis instance for Celery broker/results (noeviction + AOF).
+          command:
+            - redis-server
+            - /etc/redis/redis.conf
+            - --include
+            - /etc/redis-runtime/auth.conf
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - everysec
+            - --maxmemory-policy
+            - noeviction
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+          env:
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: password
+          volumeMounts:
+            - name: redis-config
+              mountPath: /etc/redis/redis.conf
+              subPath: redis.conf
+              readOnly: true
+            - name: redis-runtime
+              mountPath: /etc/redis-runtime
+              readOnly: true
+            - name: redis-queue-data
+              mountPath: /data
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+      volumes:
+        - name: redis-config
+          configMap:
+            name: neuroquant-redis-config
+        - name: redis-runtime
+          emptyDir:
+            medium: Memory
+  volumeClaimTemplates:
+    - metadata:
+        name: redis-queue-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi

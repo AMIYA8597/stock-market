@@ -5,6 +5,12 @@ on:
     # Weekly on Sundays at 21:30 UTC (Monday 03:00 IST)
     - cron: "30 21 * * 0"
   workflow_dispatch:
+    inputs:
+      allow_ephemeral_fallback:
+        description: "Allow ephemeral self-test DB round-trip when GCS backup secrets are unset"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,18 +62,23 @@ jobs:
       - name: Install backend dependencies
         run: cd backend && uv sync --frozen --all-extras
 
-      - name: Check whether live GCS encrypted backup is configured
+      - name: Check whether live GCS encrypted backup is configured (fail-closed on scheduled runs)
         id: backup_source
         env:
           GCS_BUCKET: ${{ secrets.BACKUP_GCS_BUCKET }}
           GCP_KEY: ${{ secrets.GCP_SA_KEY }}
           ENC_KEY: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          EVENT_NAME: ${{ github.event_name }}
+          ALLOW_EPHEMERAL: ${{ github.event.inputs.allow_ephemeral_fallback || 'false' }}
         run: |
           if [ -n "$GCS_BUCKET" ] && [ -n "$GCP_KEY" ] && [ -n "$ENC_KEY" ]; then
             echo "mode=gcs" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::GCS backup secrets not set; running self-contained AES-256 encrypted backup round-trip drill."
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$ALLOW_EPHEMERAL" = "true" ]; then
+            echo "::notice::Manual dispatch explicitly enabled allow_ephemeral_fallback=true; running self-contained AES-256 round-trip drill."
             echo "mode=ephemeral_encrypted" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Live GCS backup secrets (BACKUP_GCS_BUCKET, GCP_SA_KEY, BACKUP_ENCRYPTION_PASSPHRASE) are required. Failing closed — refusing to silently substitute an ephemeral blank DB."
+            exit 1
           fi
 
       - name: Google Cloud Auth (live backup drill)

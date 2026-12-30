@@ -87,6 +87,16 @@ spec:
               value: "false"
             - name: TRUSTED_PROXY_COUNT
               value: "1"
+            - name: ALLOWED_HOSTS
+              valueFrom:
+                configMapKeyRef:
+                  name: neuroquant-api-config
+                  key: ALLOWED_HOSTS
+            - name: SUPABASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: neuroquant-api-config
+                  key: SUPABASE_URL
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

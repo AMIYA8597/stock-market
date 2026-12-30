@@ -318,6 +318,17 @@ async def shutdown_events(services: dict[str, Any]) -> None:
         except Exception as e:
             logger.warning("shutdown_database_error", error=str(e))
 
+        # ─── Mark Prometheus Multiprocess Worker Dead ─────────────────────
+        try:
+            import os
+
+            from app.core.metrics import mark_process_dead
+
+            mark_process_dead(os.getpid())
+            logger.info("shutdown_prometheus_multiprocess_marked_dead", pid=os.getpid())
+        except Exception as e:
+            logger.warning("shutdown_prometheus_multiprocess_error", error=str(e))
+
         logger.info("shutdown_complete")
 
     except Exception as e:

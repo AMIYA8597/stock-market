@@ -829,7 +829,15 @@ async def get_market_universe(
 
 @router.get("/status")
 async def get_market_status() -> dict:
-    return MarketStatusService.get_status()
+    async def _load() -> dict:
+        return dict(MarketStatusService.get_status())
+
+    res: dict = await get_or_set(
+        CacheKey.market_status(),
+        _load,
+        CacheTTL.MARKET_STATUS,
+    )
+    return res
 
 
 @router.get("/providers/health")

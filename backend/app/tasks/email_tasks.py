@@ -7,7 +7,6 @@ payloads before writing to the DLQ or updating ``EmailJob``).
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -26,7 +25,7 @@ from app.services.email_service import (
     mark_email_job_state,
     send_transactional_email,
 )
-from app.tasks.base import RetryingDLQTask
+from app.tasks.base import RetryingDLQTask, run_async_in_worker
 
 logger = get_logger(__name__)
 
@@ -112,14 +111,16 @@ def send_email_task(
     """Deliver a queued templated email and track lifecycle on ``EmailJob``."""
     attempt = int(getattr(self.request, "retries", 0) or 0) + 1
     try:
-        return asyncio.run(_deliver_email_job(job_id, to_email, template, payload, attempt=attempt))
+        return run_async_in_worker(
+            _deliver_email_job(job_id, to_email, template, payload, attempt=attempt)
+        )
     except Exception as exc:
         from app.tasks.base import TRANSIENT_EXCEPTIONS
 
         is_transient = isinstance(exc, TRANSIENT_EXCEPTIONS)
         is_final = (not is_transient) or attempt > int(self.max_retries or 0)
         next_status = ("failed" if not is_transient else "dead_letter") if is_final else "retrying"
-        asyncio.run(
+        run_async_in_worker(
             _update_job_record(
                 job_id,
                 status=next_status,
@@ -164,7 +165,7 @@ def send_otp_email_task(
         raise ValueError("Missing or redacted OTP code; refusing to send empty/replayed OTP email.")
     subject = OTP_SUBJECTS.get(purpose, "Your NeuroQuant verification code")
     body = _render_otp_body(purpose, otp_code, ttl_minutes)
-    asyncio.run(send_transactional_email(to_email, subject, body, purpose=purpose))
+    run_async_in_worker(send_transactional_email(to_email, subject, body, purpose=purpose))
     return {"status": "sent", "purpose": purpose}
 
 
@@ -175,7 +176,7 @@ async def _sweep_stuck_email_jobs(max_age_minutes: int = 2, batch_size: int = 10
         res = await db.execute(
             select(EmailJob)
             .where(
-                EmailJob.status.in_(("queued", "retrying")),
+                EmailJob.status.in_(("queued", "pending", "retrying", "sending")),
                 EmailJob.updated_at <= cutoff,
                 EmailJob.attempts < 5,
             )
@@ -206,5 +207,5 @@ async def _sweep_stuck_email_jobs(max_age_minutes: int = 2, batch_size: int = 10
     ignore_result=True,
 )
 def sweep_stuck_email_jobs() -> int:
-    """Periodic sweeper that replays ``EmailJob`` rows stuck in queued/retrying."""
-    return asyncio.run(_sweep_stuck_email_jobs())
+    """Periodic sweeper that replays ``EmailJob`` rows stuck in queued/pending/retrying/sending."""
+    return run_async_in_worker(_sweep_stuck_email_jobs())

@@ -18,15 +18,16 @@ actual field names and this comment removed once confirmed.
 
 from __future__ import annotations
 
-import asyncio
 import gzip
 import json
 import logging
+from typing import Any
 
-import httpx
 from celery import shared_task
 
-from app.database.connection import get_db
+from app.core.http_client import build_timeout, get_http_client
+from app.database.connection import async_session_factory
+from app.tasks.base import RetryingDLQTask, run_async_in_worker
 
 logger = logging.getLogger(__name__)
 
@@ -34,16 +35,15 @@ _INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/
 
 
 async def _fetch_upstox_nse_instruments() -> list[dict]:
-    from app.core.telemetry import httpx_inject_trace_headers
-
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, pool=5.0),
-        event_hooks={"request": [httpx_inject_trace_headers]},
-    ) as client:
-        resp = await client.get(_INSTRUMENTS_URL)
-        resp.raise_for_status()
-        raw = gzip.decompress(resp.content)
-        return json.loads(raw)
+    client = get_http_client(timeout_seconds=60.0)
+    resp = await client.get(
+        _INSTRUMENTS_URL,
+        timeout=build_timeout(60.0, connect_seconds=10.0, pool_seconds=5.0),
+    )
+    resp.raise_for_status()
+    raw = gzip.decompress(resp.content)
+    parsed: list[dict[str, Any]] = json.loads(raw)
+    return parsed
 
 
 def _is_nse_equity(item: dict) -> bool:
@@ -58,7 +58,7 @@ async def _sync_upstox_instruments_async(create_missing: bool = True) -> dict:
     instruments = await _fetch_upstox_nse_instruments()
     equities = [item for item in instruments if _is_nse_equity(item)]
 
-    async for session in get_db():
+    async with async_session_factory() as session:
         summary = await upsert_instruments_from_rows(
             session,
             exchange_code="NSE",
@@ -68,14 +68,14 @@ async def _sync_upstox_instruments_async(create_missing: bool = True) -> dict:
         await session.commit()
 
     logger.info(f"upstox_instrument_sync_complete {summary}")
-    return summary
+    return dict(summary)
 
 
-@shared_task(name="market_data.sync_upstox_instruments")
-def sync_upstox_instruments(create_missing: bool = True):
-    try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    return loop.run_until_complete(_sync_upstox_instruments_async(create_missing=create_missing))
+@shared_task(
+    name="market_data.sync_upstox_instruments",
+    base=RetryingDLQTask,
+    bind=True,
+    max_retries=3,
+)
+def sync_upstox_instruments(self: Any, create_missing: bool = True) -> dict[str, Any]:
+    return dict(run_async_in_worker(_sync_upstox_instruments_async(create_missing=create_missing)))

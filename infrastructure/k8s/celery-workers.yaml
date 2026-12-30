@@ -72,17 +72,29 @@ spec:
                   key: celery-result-backend
           livenessProbe:
             exec:
-              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
             initialDelaySeconds: 30
             periodSeconds: 30
-            timeoutSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 3
           readinessProbe:
             exec:
-              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
             initialDelaySeconds: 15
             periodSeconds: 15
-            timeoutSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 3
           resources:
             requests:
@@ -167,17 +179,29 @@ spec:
                   key: celery-result-backend
           livenessProbe:
             exec:
-              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
             initialDelaySeconds: 45
             periodSeconds: 30
-            timeoutSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 3
           readinessProbe:
             exec:
-              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
             initialDelaySeconds: 20
             periodSeconds: 15
-            timeoutSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 3
           resources:
             requests:

@@ -35,7 +35,6 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
-settings = get_settings()
 
 # ─── Singleton Pool ───────────────────────────────────────────────────────
 
@@ -528,12 +527,14 @@ async def _redis_pool_singleton() -> Redis:
     """
     global _redis_client, _redis_pool, _last_ping_mono, _fallback_until_mono
 
+    current_settings = get_settings()
+    redis_url = current_settings.REDIS_URL
     state = _get_loop_state()
     now = time.monotonic()
     client = state.client
     if client is not None:
         if isinstance(client, InMemoryCache):
-            if not settings.REDIS_URL or now < state.fallback_until_mono:
+            if not redis_url or now < state.fallback_until_mono:
                 return client  # type: ignore[return-value]
         elif now - state.last_ping_mono < _HEALTH_PING_INTERVAL_SECONDS:
             return client  # type: ignore[return-value]
@@ -550,10 +551,12 @@ async def _redis_pool_singleton() -> Redis:
     assert state.lock is not None
     async with state.lock:
         now = time.monotonic()
+        current_settings = get_settings()
+        redis_url = current_settings.REDIS_URL
         client = state.client
         if client is not None:
             if isinstance(client, InMemoryCache):
-                if not settings.REDIS_URL or now < state.fallback_until_mono:
+                if not redis_url or now < state.fallback_until_mono:
                     return client  # type: ignore[return-value]
             elif now - state.last_ping_mono < _HEALTH_PING_INTERVAL_SECONDS:
                 return client  # type: ignore[return-value]
@@ -573,7 +576,7 @@ async def _redis_pool_singleton() -> Redis:
                     _last_ping_mono = 0.0
                     await _disconnect_pool(old_pool)
 
-        if not settings.REDIS_URL:
+        if not redis_url:
             logger.info("REDIS_URL not configured, using in-memory cache")
             fallback = _get_fallback_cache()
             state.client = fallback
@@ -584,11 +587,11 @@ async def _redis_pool_singleton() -> Redis:
 
         new_pool: ConnectionPool | None = None
         try:
-            connect_timeout = float(getattr(settings, "REDIS_CONNECT_TIMEOUT", 1.0))
-            socket_timeout = float(getattr(settings, "REDIS_SOCKET_TIMEOUT", 2.0))
+            connect_timeout = float(getattr(current_settings, "REDIS_CONNECT_TIMEOUT", 1.0))
+            socket_timeout = float(getattr(current_settings, "REDIS_SOCKET_TIMEOUT", 2.0))
             new_pool = ConnectionPool.from_url(
-                settings.REDIS_URL,
-                max_connections=settings.REDIS_MAX_CONNECTIONS,
+                redis_url,
+                max_connections=current_settings.REDIS_MAX_CONNECTIONS,
                 decode_responses=True,
                 socket_connect_timeout=connect_timeout,
                 socket_timeout=socket_timeout,
@@ -614,14 +617,14 @@ async def _redis_pool_singleton() -> Redis:
 
             logger.info(
                 "redis_client_initialized",
-                redis_url=settings.REDIS_URL.split("@")[1] if "@" in settings.REDIS_URL else "***",
-                max_connections=settings.REDIS_MAX_CONNECTIONS,
+                redis_url=redis_url.split("@")[1] if "@" in redis_url else "***",
+                max_connections=current_settings.REDIS_MAX_CONNECTIONS,
             )
             return new_client
 
         except Exception as e:
             await _disconnect_pool(new_pool)
-            retry_after = float(getattr(settings, "REDIS_FALLBACK_RETRY_SECONDS", 15.0))
+            retry_after = float(getattr(current_settings, "REDIS_FALLBACK_RETRY_SECONDS", 15.0))
             logger.warning(
                 "Redis connection failed, falling back to in-memory cache for %.0fs: %s",
                 retry_after,
@@ -643,11 +646,12 @@ async def create_pubsub_client() -> Redis | InMemoryCache:
     Uses ``socket_timeout=None`` so blocking ``get_message`` calls never trip
     the short command timeout configured on the main cache pool.
     """
-    if not settings.REDIS_URL:
+    current_settings = get_settings()
+    if not current_settings.REDIS_URL:
         return await _redis_pool_singleton()
-    connect_timeout = float(getattr(settings, "REDIS_CONNECT_TIMEOUT", 1.0))
+    connect_timeout = float(getattr(current_settings, "REDIS_CONNECT_TIMEOUT", 1.0))
     return Redis.from_url(
-        settings.REDIS_URL,
+        current_settings.REDIS_URL,
         decode_responses=True,
         socket_connect_timeout=connect_timeout,
         socket_timeout=None,
