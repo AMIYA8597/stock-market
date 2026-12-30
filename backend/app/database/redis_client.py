@@ -21,8 +21,10 @@ import asyncio
 import fnmatch
 import json
 import time
+import weakref
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -121,7 +123,7 @@ class InMemoryCache:
         while len(self.store) > self.max_keys:
             oldest_key, _ = self.store.popitem(last=False)
             self._expiry.pop(oldest_key, None)
-        for bucket in (self.hash_store, self.sorted_sets, self.set_store):
+        for bucket in (self.hash_store, self.sorted_sets, self.set_store, self.list_store):
             while len(bucket) > self.max_keys:
                 oldest_key = next(iter(bucket))
                 bucket.pop(oldest_key, None)
@@ -184,6 +186,7 @@ class InMemoryCache:
                 or key in self.hash_store
                 or key in self.sorted_sets
                 or key in self.set_store
+                or key in self.list_store
             )
             self._evict_key(key)
             if existed:
@@ -203,6 +206,7 @@ class InMemoryCache:
                 or key in self.hash_store
                 or key in self.sorted_sets
                 or key in self.set_store
+                or key in self.list_store
             ):
                 count += 1
         return count
@@ -217,6 +221,7 @@ class InMemoryCache:
             | set(self.hash_store)
             | set(self.sorted_sets)
             | set(self.set_store)
+            | set(self.list_store)
         )
         for key in sorted(all_keys):
             if match is None or fnmatch.fnmatchcase(key, match):
@@ -234,6 +239,7 @@ class InMemoryCache:
                 + len(self.hash_store)
                 + len(self.sorted_sets)
                 + len(self.set_store)
+                + len(self.list_store)
             ),
         }
 
@@ -330,6 +336,7 @@ class InMemoryCache:
             or key in self.hash_store
             or key in self.sorted_sets
             or key in self.set_store
+            or key in self.list_store
         )
         if not exists:
             return False
@@ -454,24 +461,53 @@ class InMemoryPipeline:
         return results
 
 
+@dataclass
+class _LoopRedisState:
+    pool: ConnectionPool | None = None
+    client: Redis | InMemoryCache | None = None
+    lock: asyncio.Lock | None = None
+    last_ping_mono: float = 0.0
+    fallback_until_mono: float = 0.0
+
+
+# Bind Redis pools/clients per running event loop so asyncio.run() workers,
+# Celery hooks, and pytest tests never share async sockets across loops.
+_loop_states: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopRedisState] = (
+    weakref.WeakKeyDictionary()
+)
+# Shared fallback instance used when REDIS_URL is unset so in-memory caches
+# remain consistent across helper loops within the same process.
+_shared_fallback_cache: InMemoryCache | None = None
+# Backward-compatible module-level pointers reflecting the most recent loop.
 _redis_pool: ConnectionPool | None = None
-_redis_client: Redis | None = None
-_redis_locks: dict[int, asyncio.Lock] = {}
+_redis_client: Redis | InMemoryCache | None = None
 _last_ping_mono: float = 0.0
 _fallback_until_mono: float = 0.0
 _HEALTH_PING_INTERVAL_SECONDS: float = 30.0
 
 
+def _get_loop_state() -> _LoopRedisState:
+    loop = asyncio.get_running_loop()
+    state = _loop_states.get(loop)
+    if state is None:
+        state = _LoopRedisState(lock=asyncio.Lock())
+        _loop_states[loop] = state
+    elif state.lock is None:
+        state.lock = asyncio.Lock()
+    return state
+
+
 def _get_redis_lock() -> asyncio.Lock:
-    loop_id = id(asyncio.get_running_loop())
-    lock = _redis_locks.get(loop_id)
-    if lock is None:
-        # Keep lock map tiny in multi-loop environments (e.g. Celery/tests)
-        if len(_redis_locks) > 16:
-            _redis_locks.clear()
-        lock = asyncio.Lock()
-        _redis_locks[loop_id] = lock
-    return lock
+    state = _get_loop_state()
+    assert state.lock is not None
+    return state.lock
+
+
+def _get_fallback_cache() -> InMemoryCache:
+    global _shared_fallback_cache
+    if _shared_fallback_cache is None:
+        _shared_fallback_cache = InMemoryCache()
+    return _shared_fallback_cache
 
 
 async def _disconnect_pool(pool: ConnectionPool | None) -> None:
@@ -484,47 +520,54 @@ async def _disconnect_pool(pool: ConnectionPool | None) -> None:
 
 
 async def _redis_pool_singleton() -> Redis:
-    """Get or create singleton Redis connection pool.
+    """Get or create a per-event-loop Redis connection pool.
 
-    Uses per-event-loop locking, throttled health PINGs, and cooldown-based
-    recovery so a transient Redis outage does not permanently pin the worker
-    to ``InMemoryCache``.
+    Uses per-event-loop state + locking, throttled health PINGs, and
+    cooldown-based recovery so a transient Redis outage does not permanently
+    pin the worker to ``InMemoryCache``, and separate event loops never collide.
     """
     global _redis_client, _redis_pool, _last_ping_mono, _fallback_until_mono
 
+    state = _get_loop_state()
     now = time.monotonic()
-    client = _redis_client
+    client = state.client
     if client is not None:
         if isinstance(client, InMemoryCache):
-            if not settings.REDIS_URL or now < _fallback_until_mono:
-                return client
-        elif now - _last_ping_mono < _HEALTH_PING_INTERVAL_SECONDS:
-            return client
+            if not settings.REDIS_URL or now < state.fallback_until_mono:
+                return client  # type: ignore[return-value]
+        elif now - state.last_ping_mono < _HEALTH_PING_INTERVAL_SECONDS:
+            return client  # type: ignore[return-value]
         else:
             try:
                 await client.ping()
+                state.last_ping_mono = now
                 _last_ping_mono = now
-                return client
+                return client  # type: ignore[return-value]
             except Exception:
                 # Re-enter lock to rotate pool cleanly
                 pass
 
-    async with _get_redis_lock():
+    assert state.lock is not None
+    async with state.lock:
         now = time.monotonic()
-        client = _redis_client
+        client = state.client
         if client is not None:
             if isinstance(client, InMemoryCache):
-                if not settings.REDIS_URL or now < _fallback_until_mono:
-                    return client
-            elif now - _last_ping_mono < _HEALTH_PING_INTERVAL_SECONDS:
-                return client
+                if not settings.REDIS_URL or now < state.fallback_until_mono:
+                    return client  # type: ignore[return-value]
+            elif now - state.last_ping_mono < _HEALTH_PING_INTERVAL_SECONDS:
+                return client  # type: ignore[return-value]
             else:
                 try:
                     await client.ping()
+                    state.last_ping_mono = now
                     _last_ping_mono = now
-                    return client
+                    return client  # type: ignore[return-value]
                 except Exception:
-                    old_pool = _redis_pool
+                    old_pool = state.pool
+                    state.client = None
+                    state.pool = None
+                    state.last_ping_mono = 0.0
                     _redis_client = None
                     _redis_pool = None
                     _last_ping_mono = 0.0
@@ -532,9 +575,12 @@ async def _redis_pool_singleton() -> Redis:
 
         if not settings.REDIS_URL:
             logger.info("REDIS_URL not configured, using in-memory cache")
-            _redis_client = InMemoryCache()
+            fallback = _get_fallback_cache()
+            state.client = fallback
+            state.fallback_until_mono = float("inf")
+            _redis_client = fallback
             _fallback_until_mono = float("inf")
-            return _redis_client
+            return fallback  # type: ignore[return-value]
 
         new_pool: ConnectionPool | None = None
         try:
@@ -554,10 +600,14 @@ async def _redis_pool_singleton() -> Redis:
 
             # Test connection
             await new_client.ping()
-            old_pool = _redis_pool
+            old_pool = state.pool
+            state.pool = new_pool
+            state.client = new_client
+            state.last_ping_mono = time.monotonic()
+            state.fallback_until_mono = 0.0
             _redis_pool = new_pool
             _redis_client = new_client
-            _last_ping_mono = time.monotonic()
+            _last_ping_mono = state.last_ping_mono
             _fallback_until_mono = 0.0
             if old_pool is not None and old_pool is not new_pool:
                 await _disconnect_pool(old_pool)
@@ -567,7 +617,7 @@ async def _redis_pool_singleton() -> Redis:
                 redis_url=settings.REDIS_URL.split("@")[1] if "@" in settings.REDIS_URL else "***",
                 max_connections=settings.REDIS_MAX_CONNECTIONS,
             )
-            return _redis_client
+            return new_client
 
         except Exception as e:
             await _disconnect_pool(new_pool)
@@ -577,11 +627,14 @@ async def _redis_pool_singleton() -> Redis:
                 retry_after,
                 str(e),
             )
-            if not isinstance(_redis_client, InMemoryCache):
-                _redis_client = InMemoryCache()
+            fallback = state.client if isinstance(state.client, InMemoryCache) else _get_fallback_cache()
+            state.client = fallback
+            state.last_ping_mono = 0.0
+            state.fallback_until_mono = time.monotonic() + retry_after
+            _redis_client = fallback
             _last_ping_mono = 0.0
-            _fallback_until_mono = time.monotonic() + retry_after
-            return _redis_client
+            _fallback_until_mono = state.fallback_until_mono
+            return fallback  # type: ignore[return-value]
 
 
 async def create_pubsub_client() -> Redis | InMemoryCache:
@@ -631,23 +684,24 @@ async def get_redis() -> Redis:
 
 
 async def close_redis() -> None:
-    """Close Redis connection pool.
+    """Close Redis connection pool for the active event loop.
 
     Should be called during application shutdown.
-
-    Args:
-        None
-
-    Returns:
-        None
-
-    Raises:
-        None: Exceptions are logged but suppressed.
     """
     global _redis_client, _redis_pool, _last_ping_mono, _fallback_until_mono
 
-    client = _redis_client
-    pool = _redis_pool
+    try:
+        state = _get_loop_state()
+        client = state.client
+        pool = state.pool
+        state.client = None
+        state.pool = None
+        state.last_ping_mono = 0.0
+        state.fallback_until_mono = 0.0
+    except RuntimeError:
+        client = _redis_client
+        pool = _redis_pool
+
     _redis_client = None
     _redis_pool = None
     _last_ping_mono = 0.0
@@ -780,6 +834,67 @@ async def cache_exists(redis: Redis, key: str) -> bool:
     except Exception as e:
         logger.warning("cache_exists_error key=%s error=%s", key, str(e))
         return False
+
+
+# Sensible default TTLs (seconds) for hot read paths.
+CACHE_TTL_QUOTE: int = 15
+CACHE_TTL_WATCHLIST: int = 60
+CACHE_TTL_MARKET_STATUS: int = 15
+CACHE_TTL_SCREENER: int = 30
+
+
+async def get_or_set_json(
+    key: str,
+    ttl: int | float | timedelta,
+    loader: Callable[[], Awaitable[Any]],
+) -> Any:
+    """Cache-aside helper that reads/writes JSON via the loop-bound Redis client.
+
+    Falls back cleanly to calling ``loader()`` if Redis fails.
+    """
+    ttl_seconds = int(ttl.total_seconds()) if isinstance(ttl, timedelta) else int(ttl)
+    try:
+        redis = await get_redis_client()
+        raw = await redis.get(key)
+        if raw is not None:
+            if isinstance(raw, (bytes, bytearray)):
+                raw = raw.decode("utf-8", errors="replace")
+            if isinstance(raw, str):
+                return json.loads(raw)
+            return raw
+    except Exception as exc:
+        logger.debug("get_or_set_json_read_error key=%s error=%s", key, exc)
+
+    value = await loader()
+    if value is not None and ttl_seconds > 0:
+        try:
+            redis = await get_redis_client()
+            await redis.setex(key, ttl_seconds, json.dumps(value, default=str))
+        except Exception as exc:
+            logger.debug("get_or_set_json_write_error key=%s error=%s", key, exc)
+    return value
+
+
+async def invalidate_pattern(prefix: str) -> int:
+    """Delete keys matching ``prefix`` (appends ``*`` if no glob is present).
+
+    Uses ``SCAN`` iteration (never ``KEYS *``) and deletes in chunks of 100.
+    """
+    pattern = prefix if any(ch in prefix for ch in ("*", "?", "[")) else f"{prefix}*"
+    deleted = 0
+    try:
+        redis = await get_redis_client()
+        batch: list[str] = []
+        async for key in redis.scan_iter(match=pattern, count=200):
+            batch.append(key.decode("utf-8") if isinstance(key, bytes) else str(key))
+            if len(batch) >= 100:
+                deleted += int(await redis.delete(*batch))
+                batch.clear()
+        if batch:
+            deleted += int(await redis.delete(*batch))
+    except Exception as exc:
+        logger.debug("invalidate_pattern_error pattern=%s error=%s", pattern, exc)
+    return deleted
 
 
 # ─── Publish/Subscribe Helpers ────────────────────────────────────────────

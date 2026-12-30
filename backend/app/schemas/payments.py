@@ -3,7 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class PaymentMethod(BaseModel):
@@ -20,6 +20,8 @@ class PaymentMethodsResponse(BaseModel):
 
 
 class PaymentIntentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     amount: Decimal = Field(..., gt=0)
     currency: str = Field(default="INR", min_length=3, max_length=3)
     method: str = Field(..., description="UPI|CARD|NETBANKING")
@@ -37,8 +39,10 @@ class PaymentIntentResponse(BaseModel):
 
 
 class PaymentConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     intent_id: str
-    confirmation_code: str = Field(default="000000", min_length=4, max_length=16)
+    confirmation_code: str = Field(..., min_length=4, max_length=16)
 
 
 class PaymentConfirmResponse(BaseModel):

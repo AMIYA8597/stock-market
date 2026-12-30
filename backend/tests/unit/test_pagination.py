@@ -52,21 +52,21 @@ async def test_public_list_endpoints_reject_out_of_bounds_pagination(
 async def test_admin_and_journal_and_alerts_openapi_schemas_expose_pagination_bounds() -> None:
     schema = app.openapi()
     expected = {
-        "/api/v1/admin/users": (200, True),
-        "/api/v1/admin/content": (200, True),
-        "/api/v1/alerts": (200, True),
-        "/api/v1/alerts/history": (200, True),
-        "/api/v1/journal": (200, True),
+        "/api/v1/admin/users": (100, True),
+        "/api/v1/admin/content": (100, True),
+        "/api/v1/alerts": (100, True),
+        "/api/v1/alerts/history": (100, True),
+        "/api/v1/journal": (100, True),
         "/api/v1/payments/history": (100, True),
-        "/api/v1/trading/audit-log": (200, True),
-        "/api/v1/notifications": (200, True),
+        "/api/v1/trading/audit-log": (100, True),
+        "/api/v1/notifications": (100, True),
         "/api/v1/news/{symbol}": (100, True),
         "/api/v1/blog/posts": (100, True),
-        "/api/v1/market/universe": (200, True),
-        "/api/v1/organizations": (200, True),
-        "/api/v1/organizations/{org_id}/members": (200, True),
-        "/api/v1/organizations/{org_id}/invitations": (200, True),
-        "/api/v1/organizations/{org_id}/api-keys": (200, True),
+        "/api/v1/market/universe": (100, True),
+        "/api/v1/organizations": (100, True),
+        "/api/v1/organizations/{org_id}/members": (100, True),
+        "/api/v1/organizations/{org_id}/invitations": (100, True),
+        "/api/v1/organizations/{org_id}/api-keys": (100, True),
     }
     for route, (max_limit, needs_offset) in expected.items():
         params = schema["paths"][route]["get"]["parameters"]

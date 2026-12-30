@@ -30,6 +30,8 @@ export function Avatar({
         <RadixAvatar.Image
           src={src}
           alt={alt}
+          width={36}
+          height={36}
           loading={loading}
           decoding="async"
           className="h-full w-full object-cover"

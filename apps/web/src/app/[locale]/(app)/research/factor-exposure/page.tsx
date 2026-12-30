@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { contractsApi, type FactorExposureResponse } from "@/lib/contracts-api";
+import { useDebounce } from "@/hooks/useDebounce";
 
 
 function pct(value: number | undefined): string {
@@ -13,19 +14,26 @@ function pct(value: number | undefined): string {
 
 export default function FactorExposurePage(): JSX.Element {
   const [symbol, setSymbol] = useState<string>("RELIANCE");
+  const debouncedSymbol = useDebounce(symbol.trim().toUpperCase(), 350);
   const [windowDays, setWindowDays] = useState<number>(126);
   const [data, setData] = useState<FactorExposureResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!debouncedSymbol) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
+
     let mounted = true;
 
     async function load(): Promise<void> {
       setLoading(true);
       setError(null);
       try {
-        const response = await contractsApi.getFactorExposure(symbol, windowDays);
+        const response = await contractsApi.getFactorExposure(debouncedSymbol, windowDays);
         if (!mounted) {
           return;
         }
@@ -48,7 +56,7 @@ export default function FactorExposurePage(): JSX.Element {
     return () => {
       mounted = false;
     };
-  }, [symbol, windowDays]);
+  }, [debouncedSymbol, windowDays]);
 
   const exposureRows = useMemo(() => data?.exposures ?? [], [data?.exposures]);
   const metrics = useMemo(() => data?.metrics ?? {}, [data?.metrics]);

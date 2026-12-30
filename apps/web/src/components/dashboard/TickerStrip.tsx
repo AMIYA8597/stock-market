@@ -72,18 +72,32 @@ const TickerStrip = (): JSX.Element => {
     };
   }, []);
 
+  // Track the symbol list as a primitive string so 30s price refreshes never
+  // reset the 120s sparkline polling interval.
+  const sparklineSymbolsKey = useMemo(() => {
+    return tickers
+      .map((item) => item.symbol)
+      .sort()
+      .join(',');
+  }, [tickers]);
+
   useEffect(() => {
+    if (!sparklineSymbolsKey) {
+      return;
+    }
+
     let mounted = true;
+    const symbolList = sparklineSymbolsKey.split(',');
 
     async function loadSparklines(): Promise<void> {
       try {
         const responses = await Promise.all(
-          tickers.map(async (item) => {
+          symbolList.map(async (symbol) => {
             try {
-              const history = await marketApi.getHistory(item.symbol, '1D');
-              return [item.symbol, history.bars.slice(-20).map((bar) => bar.close)] as const;
+              const history = await marketApi.getHistory(symbol, '1D');
+              return [symbol, history.bars.slice(-20).map((bar) => bar.close)] as const;
             } catch {
-              return [item.symbol, []] as const;
+              return [symbol, []] as const;
             }
           })
         );
@@ -113,7 +127,7 @@ const TickerStrip = (): JSX.Element => {
       mounted = false;
       clearInterval(sparklineIntervalId);
     };
-  }, [tickers]);
+  }, [sparklineSymbolsKey]);
 
   const contractAgeSeconds = lastUpdated ? Math.floor((Date.now() - lastUpdated) / 1000) : null;
   const contractState =

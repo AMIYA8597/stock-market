@@ -3,6 +3,7 @@ import logging
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.structured_logging import request_id_var
 from app.schemas.errors import ErrorCode, ErrorDetail, ErrorResponse
@@ -41,7 +42,7 @@ async def validation_exception_handler(
         details.append(
             ErrorDetail(
                 field=field,
-                message=error.get("msg", "Invalid value"),
+                message=str(error.get("msg", "Invalid value"))[:256],
                 code=str(error.get("type", "invalid_request")).upper(),
             )
         )
@@ -54,7 +55,7 @@ async def validation_exception_handler(
         request_id=req_id,
     ).model_dump(mode="json")
     headers = {"X-Request-ID": req_id} if req_id else None
-    return JSONResponse(status_code=400, content=payload, headers=headers)
+    return JSONResponse(status_code=422, content=payload, headers=headers)
 
 
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
@@ -97,4 +98,5 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
 def register_exception_handlers(app: FastAPI):
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(HTTPException, http_exception_handler)
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(Exception, generic_exception_handler)

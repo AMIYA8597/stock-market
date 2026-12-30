@@ -103,7 +103,7 @@ async def clear_kill_switch(
 
 @router.get("/audit-log")
 async def get_audit_log(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(require_permission(Permission.ORG_AUDIT_READ, require_org=True)),
     db: AsyncSession = Depends(get_db),

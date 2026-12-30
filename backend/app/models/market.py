@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     Boolean,
@@ -40,8 +40,8 @@ class Instrument(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_tradable: Mapped[bool] = mapped_column(Boolean, default=True)
     source_metadata: Mapped[dict | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
     __table_args__ = (UniqueConstraint("exchange_id", "canonical_symbol", name="uq_exchange_symbol"),)
 
 
@@ -55,7 +55,7 @@ class InstrumentAlias(Base):
     valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_primary: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     __table_args__ = (UniqueConstraint("provider", "provider_symbol", name="uq_provider_symbol"),)
 
 
@@ -70,7 +70,7 @@ class MarketCalendar(Base):
     close_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     holiday_type: Mapped[str | None] = mapped_column(String(100))
     source: Mapped[str | None] = mapped_column(String(100))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
     __table_args__ = (UniqueConstraint("exchange_id", "session_date", name="uq_exchange_date"),)
 
 
@@ -88,9 +88,9 @@ class OHLCV(Base):
     adjusted_close: Mapped[float | None] = mapped_column(Numeric(18, 6))
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     ingestion_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     quality_status: Mapped[str] = mapped_column(String(20), default="valid")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     __table_args__ = (
         UniqueConstraint("instrument_id", "timestamp", "interval", name="uq_instrument_time_interval"),
         Index("ix_ohlcv_inst_interval_ts", "instrument_id", "interval", "timestamp"),
@@ -114,7 +114,7 @@ class QuoteSnapshot(Base):
     provider_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     freshness_status: Mapped[str] = mapped_column(String(20))
     ingestion_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     __table_args__ = (
         Index("ix_quote_snapshots_inst_observed", "instrument_id", "observed_at"),
     )

@@ -13,6 +13,7 @@ Columns: instrument_key, exchange_token, tradingsymbol, name, last_price,
 from __future__ import annotations
 
 import asyncio
+import csv
 import gzip
 import io
 import logging
@@ -43,7 +44,7 @@ _seeded: set[str] = set()  # tracks which exchanges have been seeded this sessio
 
 
 async def _download_csv(url: str) -> list[dict]:
-    """Download and parse a gzipped CSV from Upstox."""
+    """Download and parse a gzipped CSV from Upstox using csv.reader."""
     timeout = aiohttp.ClientTimeout(total=60, connect=10, sock_read=30)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(url) as resp:
@@ -51,23 +52,18 @@ async def _download_csv(url: str) -> list[dict]:
                 raise RuntimeError(f"Failed to download {url}: HTTP {resp.status}")
             raw = await resp.read()
 
-    # Decompress gzip
-    with gzip.open(io.BytesIO(raw), "rt", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-
-    if not lines:
-        return []
-
-    header = [h.strip().strip('"') for h in lines[0].split(",")]
-    rows = []
-    for line in lines[1:]:
-        parts = line.strip().split(",")
-        if len(parts) < len(header):
-            continue
-        row = {}
-        for i, key in enumerate(header):
-            row[key] = parts[i].strip().strip('"') if i < len(parts) else ""
-        rows.append(row)
+    # Decompress gzip and parse with csv.reader to handle quoted fields with commas.
+    with gzip.open(io.BytesIO(raw), "rt", encoding="utf-8", errors="replace", newline="") as f:
+        reader = csv.reader(f)
+        try:
+            header = [h.strip() for h in next(reader)]
+        except StopIteration:
+            return []
+        rows: list[dict] = []
+        for parts in reader:
+            if len(parts) < len(header):
+                continue
+            rows.append({key: parts[i].strip() for i, key in enumerate(header)})
     return rows
 
 
@@ -135,6 +131,13 @@ async def _seed_instruments_from_upstox_locked(exchange_code: str = "NSE", force
                 logger.info(f"Created Exchange row: {exchange_code}")
 
             exchange_id = exchange.id
+            now = datetime.now(UTC)
+            batch_size = 500
+
+            # Deduplicate and filter rows before batched upserts (no N+1 queries).
+            inst_by_symbol: dict[str, dict] = {}
+            alias_rows: list[dict] = []
+            seen_keys: set[str] = set()
 
             for row in rows:
                 instrument_type = row.get("instrument_type", "").upper()
@@ -150,59 +153,145 @@ async def _seed_instruments_from_upstox_locked(exchange_code: str = "NSE", force
                     skipped += 1
                     continue
 
-                # Canonical symbol (bare, no exchange suffix)
                 canonical = trading_symbol.upper()
-
-                # Asset class
                 asset_class = "INDEX" if instrument_type == "INDEX" else "EQUITY"
 
-                # Upsert Instrument
-                inst_res = await db.execute(
-                    select(Instrument).where(
-                        Instrument.exchange_id == exchange_id,
-                        Instrument.canonical_symbol == canonical,
-                    )
-                )
-                instrument = inst_res.scalars().first()
-                if not instrument:
-                    instrument = Instrument(
-                        id=uuid.uuid4(),
-                        canonical_symbol=canonical,
-                        display_name=name,
-                        exchange_id=exchange_id,
-                        market_segment=instrument_type,
-                        asset_class=asset_class,
-                        currency="INR",
-                        isin=None,
-                        is_active=True,
-                        is_tradable=instrument_type == "EQ",
-                        source_metadata={"upstox_key": instrument_key},
-                        created_at=datetime.now(UTC),
-                        updated_at=datetime.now(UTC),
-                    )
-                    db.add(instrument)
-                    await db.flush()
-                    inserted_instruments += 1
+                if canonical not in inst_by_symbol:
+                    inst_by_symbol[canonical] = {
+                        "id": uuid.uuid4(),
+                        "canonical_symbol": canonical,
+                        "display_name": name,
+                        "exchange_id": exchange_id,
+                        "market_segment": instrument_type,
+                        "asset_class": asset_class,
+                        "currency": "INR",
+                        "isin": None,
+                        "is_active": True,
+                        "is_tradable": instrument_type == "EQ",
+                        "source_metadata": {"upstox_key": instrument_key},
+                        "created_at": now,
+                        "updated_at": now,
+                    }
 
-                # Upsert InstrumentAlias
-                alias_res = await db.execute(
-                    select(InstrumentAlias).where(
-                        InstrumentAlias.provider == "upstox",
-                        InstrumentAlias.provider_symbol == instrument_key,
+                if instrument_key not in seen_keys:
+                    seen_keys.add(instrument_key)
+                    alias_rows.append(
+                        {
+                            "canonical_symbol": canonical,
+                            "provider": "upstox",
+                            "alias_type": "instrument_key",
+                            "provider_symbol": instrument_key,
+                            "is_primary": True,
+                            "created_at": now,
+                        }
+                    )
+
+            dialect_name = db.bind.dialect.name if db.bind is not None else "postgresql"
+            inst_values = list(inst_by_symbol.values())
+
+            if dialect_name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+                for i in range(0, len(inst_values), batch_size):
+                    chunk = inst_values[i : i + batch_size]
+                    stmt = pg_insert(Instrument).values(chunk)
+                    stmt = stmt.on_conflict_do_update(
+                        constraint="uq_exchange_symbol",
+                        set_={
+                            "display_name": stmt.excluded.display_name,
+                            "market_segment": stmt.excluded.market_segment,
+                            "asset_class": stmt.excluded.asset_class,
+                            "is_active": True,
+                            "is_tradable": stmt.excluded.is_tradable,
+                            "source_metadata": stmt.excluded.source_metadata,
+                            "updated_at": now,
+                        },
+                    )
+                    await db.execute(stmt)
+                inserted_instruments = len(inst_values)
+
+                # Resolve canonical_symbol -> Instrument.id in one query.
+                id_res = await db.execute(
+                    select(Instrument.canonical_symbol, Instrument.id).where(
+                        Instrument.exchange_id == exchange_id
                     )
                 )
-                if not alias_res.scalars().first():
-                    alias = InstrumentAlias(
-                        id=uuid.uuid4(),
-                        instrument_id=instrument.id,
-                        provider="upstox",
-                        alias_type="instrument_key",
-                        provider_symbol=instrument_key,
-                        is_primary=True,
-                        created_at=datetime.now(UTC),
+                symbol_to_id = {sym: inst_id for sym, inst_id in id_res.all()}
+
+                alias_values = []
+                for a in alias_rows:
+                    inst_id = symbol_to_id.get(a["canonical_symbol"])
+                    if inst_id is None:
+                        continue
+                    alias_values.append(
+                        {
+                            "id": uuid.uuid4(),
+                            "instrument_id": inst_id,
+                            "provider": a["provider"],
+                            "alias_type": a["alias_type"],
+                            "provider_symbol": a["provider_symbol"],
+                            "is_primary": a["is_primary"],
+                            "created_at": a["created_at"],
+                        }
                     )
-                    db.add(alias)
+
+                for i in range(0, len(alias_values), batch_size):
+                    chunk = alias_values[i : i + batch_size]
+                    stmt = pg_insert(InstrumentAlias).values(chunk)
+                    stmt = stmt.on_conflict_do_update(
+                        constraint="uq_provider_symbol",
+                        set_={
+                            "instrument_id": stmt.excluded.instrument_id,
+                            "alias_type": stmt.excluded.alias_type,
+                            "is_primary": stmt.excluded.is_primary,
+                        },
+                    )
+                    await db.execute(stmt)
+                inserted_aliases = len(alias_values)
+            else:
+                # Dialect-neutral fallback (e.g. SQLite unit tests) without N+1 queries.
+                existing_inst_res = await db.execute(
+                    select(Instrument).where(Instrument.exchange_id == exchange_id)
+                )
+                symbol_to_inst = {
+                    inst.canonical_symbol: inst for inst in existing_inst_res.scalars().all()
+                }
+                for item in inst_values:
+                    canonical = item["canonical_symbol"]
+                    if canonical not in symbol_to_inst:
+                        obj = Instrument(**item)
+                        db.add(obj)
+                        symbol_to_inst[canonical] = obj
+                        inserted_instruments += 1
+                await db.flush()
+
+                existing_alias_res = await db.execute(
+                    select(InstrumentAlias.provider_symbol).where(
+                        InstrumentAlias.provider == "upstox"
+                    )
+                )
+                existing_keys = set(existing_alias_res.scalars().all())
+                new_aliases = []
+                for a in alias_rows:
+                    if a["provider_symbol"] in existing_keys:
+                        continue
+                    inst_obj = symbol_to_inst.get(a["canonical_symbol"])
+                    if inst_obj is None:
+                        continue
+                    new_aliases.append(
+                        InstrumentAlias(
+                            id=uuid.uuid4(),
+                            instrument_id=inst_obj.id,
+                            provider=a["provider"],
+                            alias_type=a["alias_type"],
+                            provider_symbol=a["provider_symbol"],
+                            is_primary=a["is_primary"],
+                            created_at=a["created_at"],
+                        )
+                    )
                     inserted_aliases += 1
+                if new_aliases:
+                    db.add_all(new_aliases)
 
             await db.commit()
 

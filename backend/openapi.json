@@ -665,7 +665,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -807,7 +807,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -957,7 +957,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -1211,7 +1211,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -1273,7 +1273,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -1393,7 +1393,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -1500,7 +1500,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -1864,7 +1864,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -2646,7 +2646,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -2812,7 +2812,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 20,
               "title": "Limit"
@@ -3222,7 +3222,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -3495,7 +3495,7 @@
           "debug"
         ],
         "summary": "Get Ws Url",
-        "description": "Return the WebSocket URL for clients.\n\nUses `WEBSOCKET_URL` when it is configured. When it is still the localhost\ndevelopment default, derive the URL from the host that served this request\nso a deployed backend never tells clients to connect to ws://localhost.",
+        "description": "Return the WebSocket URL for clients.\n\nDerives the URL strictly from trusted server configuration\n(`WEBSOCKET_URL`, `PUBLIC_API_BASE_URL`, or an allowlisted host in\n`ALLOWED_HOSTS`) rather than blindly trusting forwarded headers.",
         "operationId": "get_ws_url_api_v1_websocket_url_ws_url_get",
         "responses": {
           "200": {
@@ -4558,7 +4558,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -4945,7 +4945,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -5951,7 +5951,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 100,
               "minimum": 1,
               "default": 50,
               "title": "Limit"
@@ -7028,6 +7028,7 @@
             ]
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "strategy_name",
@@ -7215,8 +7216,16 @@
           },
           "status": {
             "type": "string",
+            "enum": [
+              "PENDING",
+              "QUEUED",
+              "RUNNING",
+              "DONE",
+              "FAILED",
+              "CANCELLED"
+            ],
             "title": "Status",
-            "description": "PENDING|RUNNING|DONE|FAILED"
+            "description": "PENDING|QUEUED|RUNNING|DONE|FAILED|CANCELLED"
           },
           "progress_pct": {
             "type": "integer",
@@ -7615,6 +7624,7 @@
             "default": 5
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "target_direction"
@@ -8082,6 +8092,7 @@
             "description": "Specific models to use. None = all available."
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "symbol"
@@ -9398,6 +9409,7 @@
             "default": true
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "universe",
@@ -10727,12 +10739,13 @@
           },
           "limit": {
             "type": "integer",
-            "maximum": 500.0,
+            "maximum": 100.0,
             "minimum": 1.0,
             "title": "Limit",
             "default": 50
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "exchange",
@@ -11164,6 +11177,7 @@
             "default": 0
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "symbol",

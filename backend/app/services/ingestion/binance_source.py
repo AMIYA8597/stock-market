@@ -48,6 +48,25 @@ class BinanceSource(MarketDataProvider):
             connect=min(5.0, total),
             sock_read=min(10.0, total),
         )
+        self._session: aiohttp.ClientSession | None = None
+        self._session_loop_id: int | None = None
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        loop_id = id(asyncio.get_running_loop())
+        if (
+            self._session is None
+            or self._session.closed
+            or self._session_loop_id != loop_id
+        ):
+            self._session = aiohttp.ClientSession(timeout=self.timeout)
+            self._session_loop_id = loop_id
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+        self._session_loop_id = None
 
     async def _get_json(self, path: str, params: dict | None = None):
         breaker = get_circuit_breaker("provider:binance")
@@ -56,20 +75,20 @@ class BinanceSource(MarketDataProvider):
         except CircuitOpenError as exc:
             raise DataUnavailableError(str(exc)) from exc
         try:
-            async with aiohttp.ClientSession(timeout=self.timeout) as session:
-                async with session.get(f"{_BASE_URL}{path}", params=params) as response:
-                    if response.status >= 400:
-                        if is_trip_worthy_http_status(response.status):
-                            breaker.record_failure(f"HTTP {response.status} from Binance")
-                        else:
-                            breaker.release_probe()
-                        body = await response.text()
-                        raise DataUnavailableError(
-                            f"Binance request failed ({response.status}): {body[:200]}"
-                        )
-                    payload = await response.json()
-                    breaker.record_success()
-                    return payload
+            session = await self._get_session()
+            async with session.get(f"{_BASE_URL}{path}", params=params) as response:
+                if response.status >= 400:
+                    if is_trip_worthy_http_status(response.status):
+                        breaker.record_failure(f"HTTP {response.status} from Binance")
+                    else:
+                        breaker.release_probe()
+                    body = await response.text()
+                    raise DataUnavailableError(
+                        f"Binance request failed ({response.status}): {body[:200]}"
+                    )
+                payload = await response.json()
+                breaker.record_success()
+                return payload
         except DataUnavailableError:
             raise
         except Exception as exc:

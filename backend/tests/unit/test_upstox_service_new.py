@@ -311,22 +311,26 @@ def test_on_message_ff(mock_run_coroutine):
 
 @pytest.mark.asyncio
 @patch("app.database.redis_client.get_redis_client")
-@patch("app.services.upstox_service.UpstoxService.enrich_tick_with_indicators")
+@patch("app.services.upstox_service.spawn_once")
 @patch("app.services.paper_trading.PaperTradingService.check_and_execute_limit_orders")
 @patch("app.database.connection.async_session_factory")
-async def test_publish_tick_to_redis(mock_session_factory, mock_check_orders, mock_enrich, mock_get_redis):
+async def test_publish_tick_to_redis(mock_session_factory, mock_check_orders, mock_spawn_once, mock_get_redis):
     mock_redis = AsyncMock()
     mock_get_redis.return_value = mock_redis
 
-    mock_enrich.return_value = {"symbol": "RELIANCE", "price": 100, "enriched": True}
-
     mock_session = AsyncMock()
+    pending_res = MagicMock()
+    pending_res.scalar_one_or_none.return_value = "order-1"
+    mock_session.execute = AsyncMock(return_value=pending_res)
     mock_session_factory.return_value.__aenter__.return_value = mock_session
 
     tick = {"symbol": "RELIANCE", "price": 100}
     await UpstoxService.publish_tick_to_redis(tick)
 
-    mock_enrich.assert_called_once_with(tick)
+    # Indicator computation is throttled off the hot tick path into a background task.
+    mock_spawn_once.assert_called_once()
+    coro = mock_spawn_once.call_args.args[1]
+    coro.close()
     mock_redis.publish.assert_called_once()
     mock_check_orders.assert_called_once_with(mock_session, "RELIANCE", Decimal("100"))
 

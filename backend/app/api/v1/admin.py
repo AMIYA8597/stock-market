@@ -46,7 +46,7 @@ class UpdateRoleRequest(BaseModel):
 
 @router.get("/users")
 async def list_users(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
@@ -140,7 +140,7 @@ async def update_user_role(
 
 @router.get("/content")
 async def content_control(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
@@ -182,7 +182,7 @@ async def trigger_ingestion(ctx: RequestContext = Depends(get_current_context)):
 @router.get("/dlq")
 async def list_dead_letter_jobs(
     queue: Annotated[str | None, Query(max_length=64)] = None,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     ctx: RequestContext = Depends(get_current_context),
 ):
     """List dead-lettered background jobs (platform administrators only)."""

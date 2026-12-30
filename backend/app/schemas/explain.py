@@ -3,7 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # ─────────────────────────────────────────────────────────────━━
 # SHAP Explainability
@@ -82,6 +82,8 @@ class CounterfactualInstance(BaseModel):
 
 class CounterfactualRequest(BaseModel):
     """POST /explain/counterfactual/{symbol} request body."""
+
+    model_config = ConfigDict(extra="forbid")
 
     target_direction: str = Field(..., description="BUY|SELL")
     num_cfs: int = Field(default=5, ge=1, le=20)

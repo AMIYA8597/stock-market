@@ -79,41 +79,6 @@ async def lifespan(app: FastAPI):
         from app.tasks import retraining_trigger as _retraining_trigger_tasks  # noqa: F401
     except Exception as exc:
         logger.warning("scheduled_task_registration_deferred", error=str(exc))
-    # Heal missing columns that migration c0698f36e21e may not have applied
-    # (deploy workflow uses continue-on-error: true for migrations). Without
-    # these columns, every authenticated request crashes because SQLAlchemy's
-    # User model references them in every SELECT.
-    try:
-        from sqlalchemy import text as _text
-
-        async with async_session_factory() as _heal_session:
-            _conn = await _heal_session.connection()
-            _existing_res = await _conn.execute(
-                _text(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_name='users' AND column_name IN "
-                    "('password_hash', 'failed_login_attempts', 'locked_until')"
-                )
-            )
-            _existing_cols = {row[0] for row in _existing_res.fetchall()}
-            _heal_ddls = (
-                ("password_hash", _text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)")),
-                (
-                    "failed_login_attempts",
-                    _text("ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0"),
-                ),
-                ("locked_until", _text("ALTER TABLE users ADD COLUMN locked_until TIMESTAMPTZ")),
-            )
-            _altered = False
-            for _col, _stmt in _heal_ddls:
-                if _col not in _existing_cols:
-                    await _conn.execute(_stmt)
-                    _altered = True
-                    logger.warning(f"healed_missing_column table=users column={_col}")
-            if _altered:
-                await _heal_session.commit()
-    except Exception as _heal_exc:
-        logger.warning(f"column_heal_check non-fatal: {_heal_exc}")
 
     background_tasks = await startup_events()
     # Seed instrument master data (NSE + BSE) if DB is nearly empty.
@@ -173,13 +138,14 @@ def _scrub_sentry_event(event: dict[str, Any], _hint: dict[str, Any]) -> dict[st
 
 
 def create_app() -> FastAPI:
+    _docs_enabled = not settings.is_production
     _app = FastAPI(
         title=settings.PROJECT_NAME,
         description="AI-Powered Stock Market Intelligence System",
         version="0.1.0",
-        docs_url="/api/docs",
-        redoc_url="/api/redoc",
-        openapi_url="/api/openapi.json",
+        docs_url="/api/docs" if _docs_enabled else None,
+        redoc_url="/api/redoc" if _docs_enabled else None,
+        openapi_url="/api/openapi.json" if _docs_enabled else None,
         lifespan=lifespan,
     )
 
@@ -207,23 +173,30 @@ def create_app() -> FastAPI:
             before_send=_scrub_sentry_event,
         )
 
+    # Starlette executes add_middleware in LIFO order (last added = outermost).
+    # Desired Outer -> Inner (inside _CORSWrapper):
+    #   1. _CORSWrapper
+    #   2. RequestIDMiddleware (ensures 504s and 429s always carry request_id)
+    #   3. PrometheusMetricsMiddleware (outside timeout so timeouts record 504)
+    #   4. RequestTimeoutMiddleware
+    #   5. CompressionMiddleware (Brotli + GZip fallback, inside timeout/metrics)
+    #   6. TrustedHostMiddleware
+    #   7. SecurityHeadersMiddleware
+    #   8. RateLimitMiddleware (innermost; CORS handled by _CORSWrapper)
     if settings.RATE_LIMIT_ENABLED:
         _app.add_middleware(RateLimitMiddleware)
-
     _app.add_middleware(SecurityHeadersMiddleware)
-
     if settings.ALLOWED_HOSTS:
         _app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
-
-    _app.add_middleware(RequestIDMiddleware)
-    _app.add_middleware(
-        PrometheusMetricsMiddleware, enabled=settings.ENABLE_PROMETHEUS_METRICS
-    )
+    _app.add_middleware(CompressionMiddleware, minimum_size=512, brotli_quality=4, gzip_level=6)
     _app.add_middleware(
         RequestTimeoutMiddleware,
         timeout_seconds=float(getattr(settings, "REQUEST_TIMEOUT_SECONDS", 60.0)),
     )
-    _app.add_middleware(CompressionMiddleware, minimum_size=512, brotli_quality=4, gzip_level=6)
+    _app.add_middleware(
+        PrometheusMetricsMiddleware, enabled=settings.ENABLE_PROMETHEUS_METRICS
+    )
+    _app.add_middleware(RequestIDMiddleware)
 
     register_exception_handlers(_app)
 
@@ -356,14 +329,28 @@ def create_app() -> FastAPI:
         health_status.update(schema_res)
         if schema_res["schema"] == "mismatch":
             health_status["status"] = "mismatch"
-        from app.core.telemetry import get_telemetry_status
-
-        health_status["circuit_breakers"] = breakers
-        health_status["background_tasks"] = get_background_task_status()
-        health_status["telemetry"] = get_telemetry_status()
+        # Redact internal breaker/task/telemetry diagnostics from the public /health endpoint.
         health_status["kill_switch_active"] = is_kill_switch_active_cached()
         health_status["uptime_seconds"] = round(time.time() - start_time, 3)
         return health_status
+
+    from fastapi import Depends as _Depends
+
+    from app.core.dependencies import require_platform_admin as _require_platform_admin
+    from app.core.security import get_current_context as _get_current_context
+
+    @_app.get("/health/detailed", tags=["health"], include_in_schema=False)
+    async def health_check_detailed(ctx=_Depends(_get_current_context)):
+        """Authenticated diagnostic health snapshot exposing internal breakers and tasks."""
+        _require_platform_admin(ctx)
+        from app.core.circuit_breaker import all_breaker_snapshots
+        from app.core.telemetry import get_telemetry_status
+
+        base = await health_check()
+        base["circuit_breakers"] = all_breaker_snapshots()
+        base["background_tasks"] = get_background_task_status()
+        base["telemetry"] = get_telemetry_status()
+        return base
 
     return _app
 

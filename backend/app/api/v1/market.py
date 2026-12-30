@@ -768,7 +768,7 @@ _NSE_STATIC_UNIVERSE = [
 
 @router.get("/universe", response_model=UniverseResponse)
 async def get_market_universe(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db),
 ) -> UniverseResponse:

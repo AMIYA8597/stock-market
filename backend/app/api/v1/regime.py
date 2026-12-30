@@ -46,9 +46,11 @@ async def get_regime_current(
     symbol: str, db: AsyncSession = Depends(get_db)
 ) -> RegimeCurrentResponse:
     try:
-        clean_symbol = symbol.split(".")[0].upper()
+        from app.services.market_data_service import MarketDataService
+
+        norm_symbol = MarketDataService._normalize_symbol(symbol)
         inst_res = await db.execute(
-            select(Instrument).where(Instrument.canonical_symbol.startswith(clean_symbol))
+            select(Instrument).where(Instrument.canonical_symbol == norm_symbol)
         )
         instrument = inst_res.scalars().first()
         regime = None
@@ -123,9 +125,11 @@ async def get_regime_history(
     symbol: str, days: int = Query(252, ge=1, le=1000), db: AsyncSession = Depends(get_db)
 ) -> RegimeHistoryResponse:
     try:
-        clean_symbol = symbol.split(".")[0].upper()
+        from app.services.market_data_service import MarketDataService
+
+        norm_symbol = MarketDataService._normalize_symbol(symbol)
         inst_res = await db.execute(
-            select(Instrument).where(Instrument.canonical_symbol.startswith(clean_symbol))
+            select(Instrument).where(Instrument.canonical_symbol == norm_symbol)
         )
         instrument = inst_res.scalars().first()
         points: list[RegimeHistoryPoint] = []

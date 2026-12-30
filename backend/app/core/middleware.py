@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import posixpath
-import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -22,16 +21,6 @@ from app.core.structured_logging import request_id_var
 from app.core.test_state import is_test_mode
 
 settings = get_settings()
-
-_LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
-
-
-def _is_allowed_origin(origin: str) -> bool:
-    if origin in settings.BACKEND_CORS_ORIGINS:
-        return True
-    if settings.is_production:
-        return False
-    return bool(_LOCAL_ORIGIN_RE.match(origin))
 
 
 @dataclass(slots=True)
@@ -190,7 +179,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 request_id_var.get()
                 or sanitize_request_id(request.headers.get("X-Request-ID"))
             )
-            origin = request.headers.get("origin")
             reset_ts = int(time.time() + retry_after)
             headers = {
                 "Retry-After": str(retry_after),
@@ -199,9 +187,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 "X-RateLimit-Remaining": "0",
                 "X-RateLimit-Reset": str(reset_ts),
             }
-            if origin and _is_allowed_origin(origin):
-                headers["Access-Control-Allow-Origin"] = origin
-                headers["Access-Control-Allow-Credentials"] = "true"
 
             return JSONResponse(
                 status_code=429,

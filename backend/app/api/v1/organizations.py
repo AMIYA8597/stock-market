@@ -39,7 +39,7 @@ class OrganizationResponse(BaseModel):
 
 @router.get("", response_model=list[OrganizationResponse])
 async def list_user_organizations(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db)
@@ -77,7 +77,7 @@ class MemberResponse(BaseModel):
 @router.get("/{org_id}/members", response_model=list[MemberResponse])
 async def list_members(
     org_id: str,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(require_permission(Permission.ORG_MEMBERS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db)
@@ -217,7 +217,7 @@ def _effective_status(inv: Invitation, now: datetime) -> str:
 @router.get("/{org_id}/invitations", response_model=list[InvitationResponse])
 async def list_invitations(
     org_id: str,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(require_permission(Permission.ORG_MEMBERS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db),
@@ -435,7 +435,7 @@ async def create_api_key(
 @router.get("/{org_id}/api-keys")
 async def list_api_keys(
     org_id: str,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(require_permission(Permission.ORG_API_KEYS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db)

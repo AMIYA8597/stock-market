@@ -6,7 +6,7 @@ import io
 import logging
 from datetime import UTC, datetime
 
-import aiohttp
+import httpx
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -39,14 +39,16 @@ class StooqProvider(MarketDataProvider):
 
     def __init__(self, timeout: int = 15):
         total = max(1.0, float(timeout))
-        self.timeout = aiohttp.ClientTimeout(
-            total=total,
+        self.timeout_seconds = total
+        self.timeout = httpx.Timeout(
+            total,
             connect=min(5.0, total),
-            sock_read=min(10.0, total),
+            read=min(10.0, total),
+            pool=min(5.0, total),
         )
 
     @retry(
-        retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
+        retry=retry_if_exception_type((httpx.HTTPError, asyncio.TimeoutError)),
         stop=stop_after_attempt(3),
         wait=wait_exponential_jitter(initial=1, max=10, jitter=2),
         reraise=True,
@@ -63,7 +65,7 @@ class StooqProvider(MarketDataProvider):
             response = await client.get(
                 url,
                 headers=headers,
-                timeout=build_timeout(float(self.timeout.total or 15), connect_seconds=5.0),
+                timeout=build_timeout(self.timeout_seconds, connect_seconds=5.0),
             )
             if response.status_code == 429:
                 breaker.record_failure(f"HTTP 429 from {self.name}")
@@ -78,19 +80,26 @@ class StooqProvider(MarketDataProvider):
             return response.text
         except (RateLimitExceededError, DataUnavailableError):
             raise
+        except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+            breaker.record_failure(exc)
+            raise
         except Exception as exc:
             breaker.record_failure(exc)
             raise DataUnavailableError(f"{self.name} request failed: {exc}") from exc
 
     def _map_symbol(self, symbol: str) -> str:
-        stooq_symbol = symbol.upper()
-        if stooq_symbol.endswith(".NS"):  # honesty: allow
-            stooq_symbol = stooq_symbol[:-3]
-        if symbol.endswith(".NS"):  # honesty: allow
-            return f"{stooq_symbol}.IN"
-        if "." not in symbol and symbol not in ("^NSEI", "^BSESN"):
-            return f"{stooq_symbol}.US"
-        return stooq_symbol
+        from app.services.stock_universe import ALL_STOCKS
+
+        raw = symbol.upper().strip()
+        if raw.endswith(".NS"):
+            return f"{raw[:-3]}.IN"
+        if raw.endswith(".BO"):
+            return f"{raw[:-3]}.IN"
+        if "." not in raw and raw not in ("^NSEI", "^BSESN"):
+            if raw in ALL_STOCKS:
+                return f"{raw}.IN"
+            return f"{raw}.US"
+        return raw
 
     async def get_quote(self, symbol: str) -> Quote:
         # Stooq doesn't provide a direct JSON quote API. We parse the latest daily bar.

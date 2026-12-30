@@ -56,12 +56,15 @@ def test_provider_sources_set_explicit_aiohttp_connect_and_read_timeouts() -> No
     for provider in (
         BinanceSource(timeout=15),
         NSESource(timeout=30),
-        StooqProvider(timeout=15),
         UpstoxSource(token="dummy", timeout=15),
     ):
         assert provider.timeout.total is not None and provider.timeout.total > 0
         assert provider.timeout.connect is not None and provider.timeout.connect <= 5.0
         assert provider.timeout.sock_read is not None and provider.timeout.sock_read <= 15.0
+
+    stooq = StooqProvider(timeout=15)
+    assert stooq.timeout.connect is not None and stooq.timeout.connect <= 5.0
+    assert stooq.timeout.read is not None and stooq.timeout.read <= 15.0
 
 
 def test_market_data_service_session_enforces_default_connect_read_timeout() -> None:

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import CacheKey, CacheTTL, get_or_set, invalidate_alerts
@@ -83,7 +83,7 @@ async def create_alert(
 
 @router.get("")
 async def list_alerts(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(require_permission(Permission.ALERTS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db)
@@ -94,6 +94,10 @@ async def list_alerts(
     org_uuid = uuid.UUID(ctx.organization_id)
 
     async def _load() -> dict:
+        total_res = await db.execute(
+            select(func.count(Alert.id)).where(Alert.organization_id == org_uuid)
+        )
+        total_count = int(total_res.scalar_one() or 0)
         result = await db.execute(
             select(Alert)
             .where(Alert.organization_id == org_uuid)
@@ -114,7 +118,7 @@ async def list_alerts(
             }
             for a in alerts_list
         ]
-        return {"alerts": items, "total_count": len(items), "limit": limit, "offset": offset}
+        return {"alerts": items, "total_count": total_count, "limit": limit, "offset": offset}
 
     return await get_or_set(
         CacheKey.alerts_list(ctx.organization_id, limit, offset),
@@ -193,7 +197,7 @@ async def delete_alert(
 
 @router.get("/history")
 async def alert_history(
-    limit: Annotated[int, Query(ge=1, le=200)] = 20,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(require_permission(Permission.ALERTS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db)
@@ -203,7 +207,7 @@ async def alert_history(
 
     org_uuid = uuid.UUID(ctx.organization_id)
 
-    async def _load() -> list | dict:
+    async def _load() -> list:
         try:
             result = await db.execute(
                 select(AlertEvent, Alert)
@@ -215,7 +219,10 @@ async def alert_history(
             )
         except Exception as exc:
             logger.warning("Alert history DB query failed: %s", exc)
-            return {"events": [], "total": 0}
+            raise HTTPException(
+                status_code=503,
+                detail="Alert history temporarily unavailable.",
+            ) from exc
         items = []
         for event, alert in result.all():
             data = event.event_data if isinstance(event.event_data, dict) else {}

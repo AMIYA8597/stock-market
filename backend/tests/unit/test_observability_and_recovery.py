@@ -586,9 +586,14 @@ async def test_create_app_exposes_metrics_and_diagnostic_health(monkeypatch):
         assert health.status_code == 200
         payload = health.json()
         assert payload["redis"] == "not_configured"
-        assert "circuit_breakers" in payload
-        assert "background_tasks" in payload
+        # Internal diagnostics are redacted from unauthenticated /health.
+        assert "circuit_breakers" not in payload
+        assert "background_tasks" not in payload
+        assert "telemetry" not in payload
         assert "kill_switch_active" in payload
+
+        detailed = await ac.get("/health/detailed")
+        assert detailed.status_code in (401, 403)
 
         # Disabled flag must return 404 cleanly
         fake_settings.ENABLE_PROMETHEUS_METRICS = False

@@ -251,6 +251,29 @@ async def requeue_dlq_entry(
     }
 
 
+_SYNC_REDIS_CLIENT: Any | None = None
+
+
+def _get_sync_redis_client() -> Any | None:
+    """Return a dedicated synchronous Redis client for Celery hooks (never shares async loops)."""
+    global _SYNC_REDIS_CLIENT
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    if not settings.REDIS_URL:
+        return None
+    if _SYNC_REDIS_CLIENT is None:
+        import redis as sync_redis
+
+        _SYNC_REDIS_CLIENT = sync_redis.Redis.from_url(
+            settings.REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=float(getattr(settings, "REDIS_CONNECT_TIMEOUT", 1.0)),
+            socket_timeout=float(getattr(settings, "REDIS_SOCKET_TIMEOUT", 2.0)),
+        )
+    return _SYNC_REDIS_CLIENT
+
+
 def push_to_dlq_sync(
     *,
     task_name: str,
@@ -262,7 +285,64 @@ def push_to_dlq_sync(
     traceback_text: str | None = None,
     retries: int = 0,
 ) -> dict[str, Any]:
-    """Synchronous wrapper for Celery ``on_failure`` / signal hooks."""
+    """Synchronous wrapper for Celery ``on_failure`` / signal hooks.
+
+    Uses a dedicated synchronous Redis client when ``REDIS_URL`` is configured
+    so signal hooks never collide with an active asyncio event loop or its
+    async Redis connection pool.
+    """
+    entry_id = uuid.uuid4().hex
+    safe_queue = (queue or "default").strip().lower()
+    sensitive_task = _is_sensitive_task(task_name)
+    record: dict[str, Any] = {
+        "id": entry_id,
+        "task_id": task_id,
+        "task_name": task_name,
+        "queue": safe_queue,
+        "args": _redact(list(args), redact_all_scalars=True if sensitive_task else False),
+        "kwargs": _redact(kwargs or {}),
+        "error": str(error)[:2000],
+        "traceback": (traceback_text or "")[:4000] or None,
+        "retries": int(retries),
+        "status": "dead_letter",
+        "failed_at": datetime.now(UTC).isoformat(),
+    }
+
+    sync_client = None
+    try:
+        sync_client = _get_sync_redis_client()
+    except Exception as exc:
+        logger.warning("dlq_sync_redis_init_failed error=%s", str(exc))
+
+    if sync_client is not None:
+        try:
+            serialized = json.dumps(record, default=str)
+            pipe = sync_client.pipeline()
+            pipe.setex(_entry_key(entry_id), DLQ_ENTRY_TTL_SECONDS, serialized)
+            pipe.lpush(_queue_key(safe_queue), entry_id)
+            pipe.ltrim(_queue_key(safe_queue), 0, DLQ_MAX_ENTRIES - 1)
+            pipe.lpush(DLQ_ALL_KEY, entry_id)
+            pipe.ltrim(DLQ_ALL_KEY, 0, DLQ_MAX_ENTRIES - 1)
+            pipe.execute()
+            try:
+                from app.core.metrics import record_dlq_push, set_dlq_depth
+
+                record_dlq_push(safe_queue, task_name)
+                set_dlq_depth(int(sync_client.llen(DLQ_ALL_KEY)))
+            except Exception:
+                pass
+            logger.error(
+                "task_moved_to_dlq",
+                entry_id=entry_id,
+                task_name=task_name,
+                queue=safe_queue,
+                retries=retries,
+                error=record["error"],
+            )
+            return record
+        except Exception as exc:
+            logger.error("dlq_sync_push_failed task=%s queue=%s error=%s", task_name, safe_queue, str(exc))
+
     import asyncio
 
     coro = push_to_dlq(
@@ -279,8 +359,6 @@ def push_to_dlq_sync(
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    # Already inside an event loop (e.g. eager mode / async unit tests):
-    # run in a dedicated helper thread so we never nest event loops.
     import concurrent.futures
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:

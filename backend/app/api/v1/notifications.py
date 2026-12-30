@@ -30,7 +30,7 @@ class NotificationCreate(BaseModel):
 
 @router.get("")
 async def list_notifications(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),

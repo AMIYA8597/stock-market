@@ -22,14 +22,10 @@ async def get_news_for_symbol(
     db: AsyncSession = Depends(get_db),
 ):
     """Get scraped news and sentiment for a specific symbol."""
-    clean_symbol = symbol.split(".")[0].upper()
     norm_symbol = MarketDataService._normalize_symbol(symbol)
     try:
         inst_res = await db.execute(
-            select(Instrument).where(
-                (Instrument.canonical_symbol == norm_symbol)
-                | (Instrument.canonical_symbol.startswith(clean_symbol))
-            )
+            select(Instrument).where(Instrument.canonical_symbol == norm_symbol)
         )
         instrument = inst_res.scalars().first()
     except Exception:

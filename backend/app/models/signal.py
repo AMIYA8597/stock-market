@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID
@@ -30,5 +30,5 @@ class EnsembleSignal(Base):
     regime_state: Mapped[int | None] = mapped_column(Integer)
     inputs_used: Mapped[dict | None] = mapped_column(JSON)
     outcome: Mapped[str] = mapped_column(String(20), default="PENDING")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     __table_args__ = (Index("ix_ensemble_signals_symbol_time", "symbol_id", "time"),)

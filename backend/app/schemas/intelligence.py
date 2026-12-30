@@ -159,6 +159,8 @@ class CounterfactualResponse(BaseModel):
 
 
 class CounterfactualRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     target_direction: Literal["BUY", "SELL"]
     num_cfs: int = Field(ge=1, le=10, default=5)
 

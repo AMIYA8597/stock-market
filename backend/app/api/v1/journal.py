@@ -27,7 +27,7 @@ async def get_db_user_id(current_user, db: AsyncSession) -> uuid.UUID:
 
 @router.get("", response_model=list[JournalResponse])
 async def get_journals(
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db),
     current_user: dict | None = Depends(get_current_user),

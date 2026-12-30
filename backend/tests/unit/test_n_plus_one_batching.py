@@ -146,12 +146,15 @@ async def test_portfolio_list_portfolios_does_not_double_query_wallet() -> None:
         portfolio_value=Decimal("12345.67"),
         timestamp=datetime.now(UTC),
     )
+    account_res = MagicMock()
+    account_res.scalar_one_or_none.return_value = Decimal("100000.00")
     db = AsyncMock()
+    db.execute = AsyncMock(return_value=account_res)
     with patch.object(portfolio_api, "get_holdings", AsyncMock(return_value=holdings_resp)):
         result = await portfolio_api.list_portfolios(current_user=fake_user, db=db)
 
-    assert db.execute.await_count == 0
-    assert result[0]["initial_capital"] == 12345.67
+    assert db.execute.await_count == 1
+    assert result[0]["initial_capital"] == 100000.0
     assert result[0]["cash_balance"] == 12345.67
 
 

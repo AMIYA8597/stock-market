@@ -100,11 +100,12 @@ async def test_redis_pool_singleton_throttles_health_pings() -> None:
     fake_redis = AsyncMock()
     fake_redis.ping = AsyncMock(return_value=True)
 
-    orig_client = rc._redis_client
-    orig_ping = rc._last_ping_mono
+    state = rc._get_loop_state()
+    orig_client = state.client
+    orig_ping = state.last_ping_mono
     try:
-        rc._redis_client = fake_redis
-        rc._last_ping_mono = 100.0
+        state.client = fake_redis
+        state.last_ping_mono = 100.0
         with patch.object(rc.time, "monotonic", return_value=105.0):
             c1 = await rc._redis_pool_singleton()
             c2 = await rc._redis_pool_singleton()
@@ -115,8 +116,8 @@ async def test_redis_pool_singleton_throttles_health_pings() -> None:
             await rc._redis_pool_singleton()
         assert fake_redis.ping.await_count == 1
     finally:
-        rc._redis_client = orig_client
-        rc._last_ping_mono = orig_ping
+        state.client = orig_client
+        state.last_ping_mono = orig_ping
 
 
 @pytest.mark.asyncio

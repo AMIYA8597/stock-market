@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -28,6 +29,9 @@ logger = logging.getLogger(__name__)
 
 # Cache for ticks: symbol (e.g. "RELIANCE") -> tick dict
 UPSTOX_TICK_CACHE: dict[str, dict] = {}
+# Throttled indicator overlay cache: symbol -> (monotonic timestamp, indicators dict)
+_INDICATOR_OVERLAY_CACHE: dict[str, tuple[float, dict[str, float | None]]] = {}
+_INDICATOR_REFRESH_INTERVAL_SECONDS: float = 60.0
 # Instrument mappings
 SYMBOL_TO_KEY: dict[str, str] = {}
 KEY_TO_SYMBOL: dict[str, str] = {}
@@ -80,7 +84,9 @@ class UpstoxService:
             }
             await redis.setex("nq:v1:upstox:session_status", 86400, json.dumps(status_payload, default=str))
             if access_token:
-                await redis.setex("nq:v1:upstox:access_token", 86400, access_token)
+                from app.core.security import encrypt_field
+
+                await redis.setex("nq:v1:upstox:access_token", 86400, encrypt_field(access_token))
         except Exception as exc:
             logger.debug("upstox_shared_session_persist_failed: %s", exc)
 
@@ -344,7 +350,14 @@ class UpstoxService:
                 redis = await get_redis_client()
                 cached_tok = await redis.get("nq:v1:upstox:access_token")
                 if cached_tok:
-                    token = cached_tok.decode("utf-8") if isinstance(cached_tok, bytes) else str(cached_tok)
+                    raw_tok = cached_tok.decode("utf-8") if isinstance(cached_tok, bytes) else str(cached_tok)
+                    try:
+                        from app.core.security import decrypt_field
+
+                        token = decrypt_field(raw_tok)
+                    except ValueError:
+                        # Legacy unencrypted token in Redis during rollout
+                        token = raw_tok
                     cls.ACCESS_TOKEN = token
             except Exception:
                 pass
@@ -502,7 +515,10 @@ class UpstoxService:
                                 open_p = ohlc.get("open", 0.0)
                                 high = ohlc.get("high", 0.0)
                                 low = ohlc.get("low", 0.0)
-                                prev_close = ohlc.get("close", prev_close)
+                                # Never overwrite previous close with the running 1d bar close,
+                                # which would zero out daily change and change_pct.
+                                if not prev_close or float(prev_close) <= 0.0:
+                                    prev_close = ohlc.get("close", 0.0)
                                 volume = ohlc.get("volume", 0)
 
                 if price is not None:
@@ -537,14 +553,47 @@ class UpstoxService:
 
     @classmethod
     async def publish_tick_to_redis(cls, tick: dict):
-        """Calculates indicators, enriches tick, and publishes to Redis channel 'prices.ticks'."""
+        """Attaches cached indicator overlay, schedules throttled recompute, and publishes tick."""
         try:
             from app.database.redis_client import get_redis_client
 
             redis_client = await get_redis_client()
+            sym_norm = str(tick["symbol"]).upper().strip()
 
-            # Enrich tick with overlay indicators
-            enriched_tick = await cls.enrich_tick_with_indicators(tick)
+            # Attach latest cached indicators immediately (never block tick fan-out).
+            cached_entry = _INDICATOR_OVERLAY_CACHE.get(sym_norm)
+            indicator_keys = (
+                "ema9",
+                "ema21",
+                "ema50",
+                "ema200",
+                "rsi",
+                "macd",
+                "macd_signal",
+                "macd_hist",
+                "vwap",
+                "supertrend",
+                "bb_basis",
+                "bb_upper",
+                "bb_lower",
+            )
+            enriched_tick = dict(tick)
+            if cached_entry is not None:
+                cached_at, overlay = cached_entry
+                enriched_tick.update(overlay)
+            else:
+                cached_at = 0.0
+                for k in indicator_keys:
+                    enriched_tick.setdefault(k, None)
+
+            # Debounce/throttle expensive FeaturePipeline + pandas_ta recomputation
+            # to a background task on a bounded cadence per symbol.
+            now_mono = time.monotonic()
+            if now_mono - cached_at >= _INDICATOR_REFRESH_INTERVAL_SECONDS:
+                spawn_once(
+                    f"upstox:indicators:{sym_norm}",
+                    cls._refresh_indicator_overlay(dict(tick)),
+                )
 
             # Publish to Redis channel
             await redis_client.publish("prices.ticks", json.dumps(enriched_tick))
@@ -575,6 +624,39 @@ class UpstoxService:
 
         except Exception as e:
             logger.debug(f"Redis publish fail for {tick['symbol']}: {e}")
+
+    @classmethod
+    async def _refresh_indicator_overlay(cls, tick: dict) -> None:
+        """Background throttled indicator recomputation cached per symbol."""
+        sym_norm = str(tick.get("symbol", "")).upper().strip()
+        if not sym_norm:
+            return
+        # Mark attempt timestamp first to avoid hammering upstream on transient failures.
+        prev = _INDICATOR_OVERLAY_CACHE.get(sym_norm)
+        _INDICATOR_OVERLAY_CACHE[sym_norm] = (
+            time.monotonic(),
+            prev[1] if prev is not None else {},
+        )
+        enriched = await cls.enrich_tick_with_indicators(tick)
+        overlay = {
+            k: enriched.get(k)
+            for k in (
+                "ema9",
+                "ema21",
+                "ema50",
+                "ema200",
+                "rsi",
+                "macd",
+                "macd_signal",
+                "macd_hist",
+                "vwap",
+                "supertrend",
+                "bb_basis",
+                "bb_upper",
+                "bb_lower",
+            )
+        }
+        _INDICATOR_OVERLAY_CACHE[sym_norm] = (time.monotonic(), overlay)
 
     @classmethod
     async def enrich_tick_with_indicators(cls, tick: dict) -> dict:

@@ -59,9 +59,8 @@ async def test_register_rejects_invalid_email(auth_client: AsyncClient):
         "/api/v1/auth/register",
         json={"email": "not-an-email", "password": STRONG_PASSWORD, "full_name": "X"},
     )
-    # This app's global RequestValidationError handler (app/core/errors.py)
-    # normalizes FastAPI's native 422 down to 400 with a structured envelope.
-    assert resp.status_code == 400
+    # RequestValidationError preserves HTTP 422 with our structured envelope.
+    assert resp.status_code == 422
 
 
 async def test_register_rejects_weak_password(auth_client: AsyncClient):

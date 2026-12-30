@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import Date, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
@@ -18,8 +18,8 @@ class PaperWallet(Base):
     daily_loss_limit: Mapped[float] = mapped_column(Numeric(18, 2), default=5000.00)
     daily_realized_loss: Mapped[float] = mapped_column(Numeric(18, 2), default=0.00)
     last_reset_date: Mapped[date] = mapped_column(Date, default=date.today)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
 
 class PaperOrder(Base):
@@ -38,9 +38,9 @@ class PaperOrder(Base):
     slippage: Mapped[float] = mapped_column(Numeric(18, 6), default=0.0)
     net_amount: Mapped[float] = mapped_column(Numeric(18, 6), default=0.0)
     signal_relation: Mapped[str | None] = mapped_column(String(50))  # AGREEMENT, AGAINST, INDEPENDENT
-    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
     __table_args__ = (
         Index("ix_paper_orders_user_timestamp", "user_id", "timestamp"),
         Index(
@@ -60,6 +60,6 @@ class PaperPosition(Base):
     quantity: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False)
     avg_buy_price: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False)
     realized_pnl: Mapped[float] = mapped_column(Numeric(18, 6), default=0.00)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
     __table_args__ = (UniqueConstraint("user_id", "symbol", name="uq_paper_pos_user_symbol"),)

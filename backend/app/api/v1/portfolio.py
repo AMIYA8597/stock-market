@@ -140,6 +140,25 @@ def compute_risk_metrics(
         "benchmark_volatility": bench_vol,
     }
 
+async def _fetch_initial_capital(db: AsyncSession, user_id: str) -> float:
+    """Return the user's recorded starting capital from PaperAccount (0.0 if absent)."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.models.ledger import PaperAccount
+
+    try:
+        uid = uuid.UUID(str(user_id))
+    except ValueError:
+        return 0.0
+    res = await db.execute(
+        select(PaperAccount.starting_balance).where(PaperAccount.user_id == uid).limit(1)
+    )
+    starting_balance = res.scalar_one_or_none()
+    return float(starting_balance) if starting_balance is not None else 0.0
+
+
 @router.get(
     "",
     summary="List portfolios for user",
@@ -152,8 +171,7 @@ async def list_portfolios(
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     holdings = await get_holdings(current_user=current_user, db=db)
-    # Reuse holdings.cash_balance rather than querying PaperWallet twice.
-    initial_cap = float(holdings.cash_balance)
+    initial_cap = await _fetch_initial_capital(db, str(current_user.id))
 
     return [
         {
@@ -528,12 +546,21 @@ async def post_transaction(
                     ).dict(),
                 ) from ve
 
+            if order.price is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail=ErrorResponse.create(
+                        code=ErrorCode.SERVICE_UNAVAILABLE,
+                        message="Server-side market execution price is unavailable.",
+                    ).dict(),
+                )
+
             return TransactionResponse(
                 transaction_id=str(order.id),
                 symbol=symbol_ticker,
                 type=tx_type,
                 quantity=Decimal(str(order.quantity)),
-                price=Decimal(str(order.price)) if order.price is not None else request.price,
+                price=Decimal(str(order.price)),
                 net_amount=Decimal(str(abs(order.net_amount))).quantize(Decimal("0.01")),
                 timestamp=order.timestamp,
                 portfolio_updated=True,
@@ -903,34 +930,48 @@ async def post_optimize(
         port_vol = float(np.sqrt(max(weights_arr.T @ cov_ann @ weights_arr, 1e-12)))
         port_sharpe = port_ret / port_vol if port_vol > 0 else 0.0
 
-        # Construct efficient frontier (exactly 100 points, as required by tests)
-        frontier = []
-        for ra in np.linspace(0.1, 10.0, 100):
-            w_step = optimize_mean_variance(
-                exp_returns=exp_returns, cov=cov_ann, risk_aversion=ra, max_weight=max_w
-            )
-            w_step = np.clip(w_step, 0.0, 1.0)
-            if w_step.sum() > 0:
-                w_step = w_step / w_step.sum()
-            else:
-                w_step = np.ones(N) / N
-
-            ret_step = float(w_step.T @ exp_returns)
-            vol_step = float(np.sqrt(max(w_step.T @ cov_ann @ w_step, 1e-12)))
-            sharpe_step = ret_step / vol_step if vol_step > 0 else 0.0
-
-            weights_dict = {
-                universe[idx]: Decimal(str(safe_round(w_step[idx], 4))) for idx in range(N)
-            }
-
-            frontier.append(
-                EfficientFrontierPoint(
-                    expected_return=Decimal(str(safe_round(ret_step, 4))),
-                    expected_volatility=Decimal(str(safe_round(vol_step, 4))),
-                    sharpe_ratio=Decimal(str(safe_round(sharpe_step, 4))),
-                    weights=weights_dict,
+        # Construct efficient frontier off the event loop (capped at 100 points).
+        def _compute_frontier(
+            exp_ret: np.ndarray,
+            cov_m: np.ndarray,
+            max_weight: float,
+            syms: list[str],
+            n_points: int = 100,
+        ) -> list[EfficientFrontierPoint]:
+            capped = max(2, min(n_points, 100))
+            n_assets = len(syms)
+            pts: list[EfficientFrontierPoint] = []
+            for ra in np.linspace(0.1, 10.0, capped):
+                w_step = optimize_mean_variance(
+                    exp_returns=exp_ret, cov=cov_m, risk_aversion=ra, max_weight=max_weight
                 )
-            )
+                w_step = np.clip(w_step, 0.0, 1.0)
+                if w_step.sum() > 0:
+                    w_step = w_step / w_step.sum()
+                else:
+                    w_step = np.ones(n_assets) / n_assets
+
+                ret_step = float(w_step.T @ exp_ret)
+                vol_step = float(np.sqrt(max(w_step.T @ cov_m @ w_step, 1e-12)))
+                sharpe_step = ret_step / vol_step if vol_step > 0 else 0.0
+
+                weights_dict = {
+                    syms[idx]: Decimal(str(safe_round(w_step[idx], 4))) for idx in range(n_assets)
+                }
+
+                pts.append(
+                    EfficientFrontierPoint(
+                        expected_return=Decimal(str(safe_round(ret_step, 4))),
+                        expected_volatility=Decimal(str(safe_round(vol_step, 4))),
+                        sharpe_ratio=Decimal(str(safe_round(sharpe_step, 4))),
+                        weights=weights_dict,
+                    )
+                )
+            return pts
+
+        frontier = await asyncio.to_thread(
+            _compute_frontier, exp_returns, cov_ann, max_w, universe, 100
+        )
 
         return OptimizationResponse(
             method=request.method,
@@ -968,22 +1009,7 @@ async def get_portfolio(
     if not current_user:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
-    import uuid
-
-    from sqlalchemy import select
-
-    from app.models.paper_trading import PaperWallet
-
-    uid = uuid.UUID(str(current_user.id))
-    deposits_res = await db.execute(
-        select(PaperWallet.balance).where(PaperWallet.user_id == uid)
-    )
-    # scalar_one() raises when a brand-new user has no PaperWallet row yet
-    # (nothing to fall back to via `or 0.0` if it never returns) - that was
-    # a 500 on every first /portfolio call for a freshly created account.
-    balance = deposits_res.scalar_one_or_none()
-    initial_cap = float(balance) if balance is not None else 0.0
-
+    initial_cap = await _fetch_initial_capital(db, str(current_user.id))
     holdings = await get_holdings(current_user=current_user, db=db)
 
     return {
