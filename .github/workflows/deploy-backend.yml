@@ -112,6 +112,7 @@ jobs:
         # Using individual env vars (not CLOUDRUN_ENV_YAML) avoids YAML-in-bash
         # quoting issues that caused the previous approach to fail silently.
         env:
+          CR_ALLOWED_HOSTS: ${{ secrets.CLOUDRUN_ALLOWED_HOSTS }}
           CR_DATABASE_URL: ${{ secrets.CLOUDRUN_DATABASE_URL }}
           CR_MIGRATIONS_DATABASE_URL: ${{ secrets.CLOUDRUN_MIGRATIONS_DATABASE_URL }}
           CR_REDIS_URL: ${{ secrets.CLOUDRUN_REDIS_URL }}
@@ -180,6 +181,7 @@ jobs:
               "SMTP_PASSWORD":           os.environ.get("CR_SMTP_PASSWORD", ""),
               "ALERT_EMAIL_ENABLED":     "true" if (os.environ.get("CR_SMTP_PASSWORD") or os.environ.get("CR_RESEND_API_KEY") or os.environ.get("CR_SENDGRID_API_KEY")) else "false",
               "ENVIRONMENT":             "production",
+              "ALLOWED_HOSTS":           os.environ.get("CR_ALLOWED_HOSTS") or "neuroquant-api-6g57r5groa-el.a.run.app",
               "BACKEND_CORS_ORIGINS":    "https://neuroquant-sm.vercel.app",
               "UPSTOX_ENABLED":          os.environ.get("CR_UPSTOX_ENABLED") or "false",
               "LIVE_DATA_PROVIDER":      os.environ.get("CR_LIVE_DATA_PROVIDER") or "yfinance",
@@ -207,7 +209,6 @@ jobs:
               "ENVIRONMENT",
               "BACKEND_CORS_ORIGINS",
               "RAZORPAY_WEBHOOK_SECRET",
-              "WS_TICKET_SECRET",
               "SUPABASE_JWT_SECRET",
               "REDIS_URL",
               "SENDGRID_API_KEY",
