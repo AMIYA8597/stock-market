@@ -650,6 +650,10 @@ class Settings(BaseSettings):
     )
 
     # ─── WebSocket URL ────────────────────────────────────────────────────────
+    PUBLIC_API_BASE_URL: str = Field(
+        default="",
+        description="Explicit public API base URL used to derive WebSocket endpoints without trusting forwarded headers.",
+    )
     WEBSOCKET_URL: str = Field(
         default="ws://localhost:8000/ws",
         description="WebSocket URL for clients (can be overridden via env var)",
@@ -718,8 +722,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_database_user(self) -> Settings:
+        import re
+
         if self.ENVIRONMENT != "test":
-            if "postgres:" in self.DATABASE_URL.lower():
+            if re.search(r"://postgres(?:[.:@])", self.DATABASE_URL.lower()):
                 if self.ENVIRONMENT == "production":
                     raise ValueError(
                         "Cannot run as postgres superuser in production. Use nq_api role."
@@ -763,38 +769,57 @@ class Settings(BaseSettings):
         )
 
     @model_validator(mode="after")
+    def validate_argon2_minimums(self) -> Settings:
+        if self.ARGON2_TIME_COST < 2:
+            raise ValueError("ARGON2_TIME_COST must be >= 2 (OWASP minimum).")
+        if self.ARGON2_MEMORY_COST_KIB < 19456:
+            raise ValueError("ARGON2_MEMORY_COST_KIB must be >= 19456 KiB (OWASP minimum).")
+        if self.ARGON2_PARALLELISM < 1:
+            raise ValueError("ARGON2_PARALLELISM must be >= 1.")
+        return self
+
+    @model_validator(mode="after")
     def validate_production_keys(self) -> Settings:
         if self.ENVIRONMENT == "production":
-            # UPSTOX_API_KEY/SECRET are intentionally not required here: this
-            # app is documented as fully functional in paper-trading mode
-            # with no broker keys at all (backend/.env.example, README.md).
-            # upstox_service.py already raises its own clear error the
-            # moment something actually tries to use the Upstox integration
-            # without them configured - that's the right place for this
-            # check, not a blanket production-startup crash that would take
-            # down the entire app (including paper trading, which needs no
-            # broker credentials) over an optional feature being unused.
-            # Never fall back from runtime DATABASE_URL to the privileged
-            # MIGRATIONS_DATABASE_URL (nq_migrator) in production.
-            if not self.MIGRATIONS_DATABASE_URL and self.DATABASE_URL:
-                self.MIGRATIONS_DATABASE_URL = self.DATABASE_URL
+            # Never silently copy runtime DATABASE_URL into MIGRATIONS_DATABASE_URL.
+            # Migrations must explicitly supply the nq_migrator URL.
+
+            def _is_placeholder(val: str) -> bool:
+                v = str(val).strip().lower()
+                return (
+                    not v
+                    or "changeme" in v
+                    or "your_" in v
+                    or "replace_me" in v
+                )
 
             required_keys = {
                 "DATABASE_URL": self.DATABASE_URL,
+                "WS_TICKET_SECRET": self.WS_TICKET_SECRET,
+                "METRICS_TOKEN": self.METRICS_TOKEN,
             }
             for key, val in required_keys.items():
-                val_lower = str(val).lower()
-                if (
-                    not val
-                    or "changeme" in val_lower
-                    or "your_" in val_lower
-                    or "replace_me" in val_lower
-                ):
+                if _is_placeholder(val):
                     raise ValueError(
                         f"Missing or insecure value for required production key: {key}"
                     )
 
-            # REDIS_URL is optional because backend gracefully falls back to in-memory cache
+            if not self.ALLOWED_HOSTS or any(h.strip() == "*" for h in self.ALLOWED_HOSTS):
+                raise ValueError(
+                    "ALLOWED_HOSTS must be explicitly configured without wildcards ('*') in production."
+                )
+
+            for rzp_key_name, rzp_val in (
+                ("RAZORPAY_KEY_ID", self.RAZORPAY_KEY_ID),
+                ("RAZORPAY_KEY_SECRET", self.RAZORPAY_KEY_SECRET),
+                ("RAZORPAY_WEBHOOK_SECRET", self.RAZORPAY_WEBHOOK_SECRET),
+            ):
+                if rzp_val and _is_placeholder(rzp_val):
+                    raise ValueError(
+                        f"Placeholder value is not allowed in production for {rzp_key_name}. "
+                        "Configure real credentials or leave unset."
+                    )
+
             if self.REDIS_URL:
                 val_lower = str(self.REDIS_URL).lower()
                 if (

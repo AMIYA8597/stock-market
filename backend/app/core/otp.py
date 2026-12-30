@@ -23,7 +23,7 @@ import bcrypt
 from argon2 import PasswordHasher
 from argon2 import Type as Argon2Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -176,6 +176,7 @@ async def verify_otp(db: AsyncSession, email: str, purpose: str, code: str) -> O
         )
         .order_by(EmailOTP.created_at.desc())
         .limit(1)
+        .with_for_update()
     )
     otp_row = res.scalars().first()
     if not otp_row:
@@ -223,13 +224,13 @@ def validate_password_strength(password: str, email: str | None = None) -> None:
     reasons: list[str] = []
     if len(password) < settings.PASSWORD_MIN_LENGTH:
         reasons.append(f"Must be at least {settings.PASSWORD_MIN_LENGTH} characters long")
-    if not any(c.isupper() for c in password):
+    if settings.PASSWORD_REQUIRE_UPPERCASE and not any(c.isupper() for c in password):
         reasons.append("Must contain at least one uppercase letter")
     if not any(c.islower() for c in password):
         reasons.append("Must contain at least one lowercase letter")
-    if not any(c.isdigit() for c in password):
+    if settings.PASSWORD_REQUIRE_NUMBERS and not any(c.isdigit() for c in password):
         reasons.append("Must contain at least one number")
-    if not any(not c.isalnum() for c in password):
+    if settings.PASSWORD_REQUIRE_SPECIAL and not any(not c.isalnum() for c in password):
         reasons.append("Must contain at least one special character")
     if password.lower() in COMMON_PASSWORDS:
         reasons.append("This password is too common - choose something less predictable")
@@ -253,12 +254,28 @@ def is_account_locked(user) -> bool:
 
 
 async def record_failed_login(db: AsyncSession, user) -> None:
-    """Increment the failed-attempt counter and lock the account if it crosses
-    the configured threshold. Committed immediately so the lockout is
-    enforced even if the caller's request otherwise fails afterward."""
-    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    """Atomically increment the failed-attempt counter and lock the account if
+    it crosses the configured threshold. Committed immediately so the lockout
+    is enforced even under concurrent login attempts."""
+    from app.models.identity import User
+
+    stmt = (
+        update(User)
+        .where(User.id == user.id)
+        .values(failed_login_attempts=User.failed_login_attempts + 1)
+        .returning(User.failed_login_attempts)
+    )
+    res = await db.execute(stmt)
+    new_attempts = res.scalar_one_or_none()
+    if new_attempts is None:
+        new_attempts = (user.failed_login_attempts or 0) + 1
+    user.failed_login_attempts = int(new_attempts)
     if user.failed_login_attempts >= settings.LOGIN_MAX_FAILED_ATTEMPTS:
-        user.locked_until = datetime.now(UTC) + timedelta(minutes=settings.LOGIN_LOCKOUT_MINUTES)
+        lock_until = datetime.now(UTC) + timedelta(minutes=settings.LOGIN_LOCKOUT_MINUTES)
+        await db.execute(
+            update(User).where(User.id == user.id).values(locked_until=lock_until)
+        )
+        user.locked_until = lock_until
     await db.commit()
 
 

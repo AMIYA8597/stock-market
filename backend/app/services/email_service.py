@@ -207,7 +207,14 @@ async def enqueue_otp_email(to_email: str, code: str, purpose: str) -> bool:
     try:
         from app.tasks.email_tasks import send_otp_email_task
 
-        send_otp_email_task.delay(to_email, code, purpose, settings.OTP_EXPIRE_MINUTES)
+        send_otp_email_task.delay(
+            to_email=to_email,
+            purpose=purpose,
+            payload={
+                "otp_code": code,
+                "expires_minutes": settings.OTP_EXPIRE_MINUTES,
+            },
+        )
         return True
     except Exception as exc:
         logging.getLogger(__name__).warning(

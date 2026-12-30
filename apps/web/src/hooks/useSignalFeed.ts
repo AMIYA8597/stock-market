@@ -19,6 +19,11 @@ export interface UseSignalFeedState {
 const globalSignals = new Map<string, LiveSignalTick>();
 const subscribers = new Set<() => void>();
 
+export function clearSignalFeedCache(): void {
+  globalSignals.clear();
+  subscribers.forEach((cb) => cb());
+}
+
 let initialized = false;
 
 function initGlobalListener() {

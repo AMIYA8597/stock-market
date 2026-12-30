@@ -292,11 +292,11 @@ async def test_get_history(mock_db):
 @pytest.mark.asyncio
 @patch("app.services.paper_trading.PaperTradingService.get_pnl", new_callable=AsyncMock)
 async def test_reset_wallet(mock_get_pnl, mock_db, test_wallet):
-    # db execute is called multiple times (delete positions, delete orders, select wallet)
+    # db execute is called in safe order: lock wallet FOR UPDATE first, then delete positions and orders
     mock_db.execute.side_effect = [
-        None, # delete pos
-        None, # delete orders
-        MockScalarResult([test_wallet]) # select wallet
+        MockScalarResult([test_wallet]),  # select wallet FOR UPDATE
+        None,  # delete pos
+        None,  # delete orders
     ]
     mock_get_pnl.return_value = {"cash_balance": 100000.0}
 

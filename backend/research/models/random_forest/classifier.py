@@ -52,4 +52,5 @@ class ClassicalDirectionalClassifier:
         if not Path(path).exists():
             return None
         with open(path, 'rb') as f:
-            return pickle.load(f)
+            # Trusted local model checkpoint only
+            return pickle.load(f)  # nosec B301

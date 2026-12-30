@@ -271,7 +271,8 @@ class LSTMDirectionalClassifier:
             return None
         try:
             with open(path, "rb") as f:
-                state = pickle.load(f)
+                # Trusted local model checkpoint only
+                state = pickle.load(f)  # nosec B301
 
             inst = cls(
                 window_size=state.get("window_size", 5), hidden_size=state.get("hidden_size", 16)

@@ -36,12 +36,14 @@ class RealtimeManager {
   private symbolRefs = new Map<string, number>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelay = 1000;
+  private manuallyDisconnected = false;
   // connect() awaits a session and a ticket before it creates the socket, so
   // without this flag two overlapping calls (e.g. two components mounting)
   // both pass the readyState guard and open duplicate sockets.
   private connecting = false;
 
   public async connect() {
+    this.manuallyDisconnected = false;
     if (this.connecting) {
       return;
     }
@@ -159,6 +161,10 @@ class RealtimeManager {
         return;
       }
       this.ws = null;
+      if (this.manuallyDisconnected) {
+        this.setStatus("disconnected");
+        return;
+      }
       this.setStatus("reconnecting");
       
       // Exponential backoff + jitter
@@ -172,6 +178,30 @@ class RealtimeManager {
     socket.onerror = () => {
       socket.close(); // triggers onclose
     };
+  }
+
+  public disconnect() {
+    this.manuallyDisconnected = true;
+    this.connecting = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectDelay = 1000;
+    this.symbolRefs.clear();
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      try {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.onmessage = null;
+        socket.close(1000, "logout");
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.setStatus("disconnected");
   }
   
   public subscribe(symbols: string[]) {

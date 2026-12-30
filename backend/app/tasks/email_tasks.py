@@ -138,13 +138,28 @@ def send_email_task(
 def send_otp_email_task(
     self: RetryingDLQTask,
     to_email: str,
-    code: str,
-    purpose: str,
+    code: str | None = None,
+    purpose: str = "signup",
     expires_minutes: int = 10,
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Deliver an OTP email asynchronously with retry and redacted DLQ fallback."""
+    """Deliver an OTP email asynchronously with retry and redacted DLQ fallback.
+
+    Prefers ``payload={"otp_code": ..., "expires_minutes": ...}`` so the DLQ
+    redacts sensitive keys instead of persisting plaintext OTP codes.
+    """
+    otp_code = (
+        str(payload.get("otp_code", "")) if isinstance(payload, dict) and payload.get("otp_code") is not None else str(code or "")
+    )
+    ttl_minutes = (
+        int(payload.get("expires_minutes", expires_minutes))
+        if isinstance(payload, dict)
+        else int(expires_minutes)
+    )
+    if not otp_code or otp_code == "[REDACTED]":
+        raise ValueError("Missing or redacted OTP code; refusing to send empty/replayed OTP email.")
     subject = OTP_SUBJECTS.get(purpose, "Your NeuroQuant verification code")
-    body = _render_otp_body(purpose, code, expires_minutes)
+    body = _render_otp_body(purpose, otp_code, ttl_minutes)
     asyncio.run(send_transactional_email(to_email, subject, body, purpose=purpose))
     return {"status": "sent", "purpose": purpose}
 

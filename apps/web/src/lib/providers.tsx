@@ -37,6 +37,13 @@ function makeQueryClient(): QueryClient {
 
 let browserQueryClient: QueryClient | undefined;
 
+export function clearBrowserQueryClient(): void {
+  if (browserQueryClient) {
+    browserQueryClient.cancelQueries();
+    browserQueryClient.clear();
+  }
+}
+
 function getQueryClient(): QueryClient {
   if (typeof window === "undefined") {
     return makeQueryClient();

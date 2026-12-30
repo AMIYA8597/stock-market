@@ -50,7 +50,8 @@ class EnsembleMetaLearner:
             )
             return cls()
         with open(target_path, "rb") as f:
-            obj = pickle.load(f)
+            # Trusted local model checkpoint only
+            obj = pickle.load(f)  # nosec B301
         logger.info(f"EnsembleMetaLearner loaded from {target_path}")
         return obj
 

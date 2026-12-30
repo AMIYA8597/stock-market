@@ -487,9 +487,157 @@ def test_environment_is_normalized_so_production_guards_still_apply(monkeypatch)
         ENVIRONMENT="  Production ",
         DATABASE_URL="postgresql+asyncpg://nq_api:not-a-default@db.example.com:5432/app",
         REDIS_URL="redis://cache.example.com:6379/0",
+        WS_TICKET_SECRET="prod-ws-ticket-secret-32-chars-minimum",
+        METRICS_TOKEN="prod-metrics-token-32-chars-minimum",
+        ALLOWED_HOSTS=["api.neuroquant.example"],
+        RAZORPAY_KEY_ID="rzp_live_example_key",
+        RAZORPAY_KEY_SECRET="rzp_live_example_secret",
+        RAZORPAY_WEBHOOK_SECRET="whsec_live_example_secret",
     )
     assert cfg.ENVIRONMENT == "production"
     assert cfg.is_production is True
+
+
+def test_production_blocks_supabase_pooler_postgres_superuser():
+    with pytest.raises(ValueError, match="postgres superuser"):
+        Settings(
+            _env_file=None,
+            ENVIRONMENT="production",
+            DATABASE_URL="postgresql+asyncpg://postgres.projref123:secret@pooler.supabase.com:6543/postgres",
+            REDIS_URL="redis://cache.example.com:6379/0",
+            WS_TICKET_SECRET="prod-ws-ticket-secret-32-chars-minimum",
+            METRICS_TOKEN="prod-metrics-token-32-chars-minimum",
+            ALLOWED_HOSTS=["api.neuroquant.example"],
+            RAZORPAY_KEY_ID="rzp_live_example_key",
+            RAZORPAY_KEY_SECRET="rzp_live_example_secret",
+            RAZORPAY_WEBHOOK_SECRET="whsec_live_example_secret",
+        )
+
+
+def test_production_requires_ws_secret_metrics_token_hosts_and_non_placeholder_razorpay():
+    base = dict(
+        _env_file=None,
+        ENVIRONMENT="production",
+        DATABASE_URL="postgresql+asyncpg://nq_api:not-a-default@db.example.com:5432/app",
+        REDIS_URL="redis://cache.example.com:6379/0",
+        WS_TICKET_SECRET="prod-ws-ticket-secret-32-chars-minimum",
+        METRICS_TOKEN="prod-metrics-token-32-chars-minimum",
+        ALLOWED_HOSTS=["api.neuroquant.example"],
+        RAZORPAY_KEY_ID="rzp_live_example_key",
+        RAZORPAY_KEY_SECRET="rzp_live_example_secret",
+        RAZORPAY_WEBHOOK_SECRET="whsec_live_example_secret",
+    )
+    with pytest.raises(ValueError, match="WS_TICKET_SECRET"):
+        Settings(**{**base, "WS_TICKET_SECRET": ""})
+    with pytest.raises(ValueError, match="METRICS_TOKEN"):
+        Settings(**{**base, "METRICS_TOKEN": ""})
+    with pytest.raises(ValueError, match="ALLOWED_HOSTS"):
+        Settings(**{**base, "ALLOWED_HOSTS": ["*"]})
+    with pytest.raises(ValueError, match="RAZORPAY_KEY_ID"):
+        Settings(**{**base, "RAZORPAY_KEY_ID": "replace_me_razorpay_key_id"})
+
+
+def test_is_test_mode_always_false_in_production(monkeypatch):
+    from app.core.test_state import is_test_mode
+
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/foo.py::test_bar")
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert is_test_mode() is False
+
+
+@pytest.mark.asyncio
+async def test_dlq_redacts_otp_positional_args_and_blocks_replay():
+    from app.core.dlq import push_to_dlq, requeue_dlq_entry
+
+    class FakeRedis:
+        def __init__(self):
+            self.store = {}
+            self.lists = {}
+
+        async def setex(self, k, ttl, v):
+            self.store[k] = v
+
+        async def get(self, k):
+            return self.store.get(k)
+
+        async def lpush(self, k, v):
+            self.lists.setdefault(k, []).insert(0, v)
+
+        async def ltrim(self, k, start, end):
+            pass
+
+        async def llen(self, k):
+            return len(self.lists.get(k, []))
+
+    redis = FakeRedis()
+    rec = await push_to_dlq(
+        task_name="app.tasks.email_tasks.send_otp_email_task",
+        queue="email",
+        args=("user@example.com", "123456", "signup"),
+        kwargs={"payload": {"otp_code": "123456", "expires_minutes": 10}},
+        error="SMTP timeout",
+        redis_client=redis,
+    )
+    assert "123456" not in str(rec["args"])
+    assert "123456" not in str(rec["kwargs"])
+    assert rec["kwargs"]["payload"]["otp_code"] == "[REDACTED]"
+    with pytest.raises(ValueError, match="Refusing to replay"):
+        await requeue_dlq_entry(rec["id"], redis_client=redis)
+
+
+@pytest.mark.asyncio
+async def test_safety_kill_switch_does_not_disengage_on_redis_miss(monkeypatch):
+    from app.core import safety
+
+    class EmptyRedis:
+        async def get(self, k):
+            return None
+
+        async def set(self, k, v):
+            pass
+
+        async def delete(self, k):
+            pass
+
+    async def fake_redis():
+        return EmptyRedis()
+
+    monkeypatch.setattr(safety, "get_redis_client", fake_redis)
+    monkeypatch.delenv("AUTOTRADE_ENABLED", raising=False)
+    safety.reset_local_kill_switch_for_tests()
+    await safety.engage_kill_switch(reason="test_emergency")
+    status = await safety.get_kill_switch_status()
+    assert status["active"] is True
+    safety.reset_local_kill_switch_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_ws_auth_rejects_replay_when_redis_set_nx_returns_none(monkeypatch):
+    from app.api.v1.websocket_url import sign_ws_ticket
+    from app.websocket import ws_auth
+
+    class ReplayRedis:
+        async def delete(self, k):
+            return 0
+
+        async def set(self, k, v, ex=None, nx=False):
+            return None  # redis-py returns None on NX collision!
+
+    async def fake_redis():
+        return ReplayRedis()
+
+    closed = []
+
+    class FakeWS:
+        async def close(self, code=1000, reason=""):
+            closed.append((code, reason))
+
+    monkeypatch.setenv("WS_TICKET_SECRET", "test-ws-secret-for-unit-tests-12345")
+    monkeypatch.setattr("app.database.redis_client.get_redis_client", fake_redis)
+    ticket = sign_ws_ticket("user-123", ttl_seconds=60)
+    res = await ws_auth.authenticate_ws(FakeWS(), ticket)
+    assert res is None
+    assert closed and closed[0][0] == 1008
 
 
 # ─── Password policy ─────────────────────────────────────────────────────────

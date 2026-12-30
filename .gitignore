@@ -27,6 +27,11 @@ out/
 # ───────────────────────────────────────────────────
 .env
 .env.*
+.env.local
+.env.cloudrun
+apps/web/prisma/.env
+prisma/.env
+backend/cloudrun-env.yaml
 !.env.example
 !.env.*.example
 *.pem

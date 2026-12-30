@@ -66,7 +66,8 @@ class OnlineAdaptiveLearner:
             return cls()
         try:
             with open(path, "rb") as f:
-                return pickle.load(f)
+                # Trusted local model checkpoint only
+                return pickle.load(f)  # nosec B301
         except Exception as e:
             logger.error(f"Failed to load OnlineAdaptiveLearner from {path}: {e}")
             return cls()

@@ -8407,20 +8407,15 @@
             "title": "Plan Id"
           },
           "method": {
-<<<<<<< HEAD
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 64
               },
               {
                 "type": "null"
               }
             ],
-=======
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
->>>>>>> origin/fix/test-db-guard-invitations-ui
             "title": "Method"
           },
           "currency": {

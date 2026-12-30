@@ -26,6 +26,14 @@ const globalTicks = new Map<string, LivePriceTick>();
 const subscribers = new Set<Subscriber>();
 const pendingSubscribers = new Set<Subscriber>();
 
+export function clearPriceFeedCache(): void {
+  globalTicks.clear();
+  pendingSubscribers.clear();
+  for (const sub of subscribers) {
+    sub.onUpdate();
+  }
+}
+
 let initialized = false;
 let rafId: number | null = null;
 let timeoutId: ReturnType<typeof setTimeout> | null = null;

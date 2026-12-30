@@ -1,11 +1,14 @@
 name: Deploy Backend → Cloud Run
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
     branches: [main]
-    paths:
-      - "backend/**"
-      - ".github/workflows/deploy-backend.yml"
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 # Serialize deployments so a newer push never cancels an in-progress rollback
 concurrency:
@@ -21,21 +24,25 @@ env:
 jobs:
   deploy:
     name: Build & Deploy
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    environment: production
     runs-on: ubuntu-latest
     permissions:
       contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
       - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v3
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           project_id: ${{ env.PROJECT_ID }}
 
@@ -77,12 +84,12 @@ jobs:
           echo "image=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
 
       - name: Run Migrations Against Production DB
         # Run alembic upgrade head against Supabase before deploying new image
@@ -228,8 +235,8 @@ jobs:
           }
           missing = [k for k, v in env_vars.items() if not v and k not in optional_vars]
           if missing:
-              print(f"⚠️  Missing critical secrets (will not set env vars): {missing}")
-              sys.exit(0)
+              print(f"❌ Missing critical secrets (failing closed): {missing}")
+              sys.exit(1)
           missing_optional = [k for k, v in env_vars.items() if not v and k in optional_vars - {"ENVIRONMENT", "BACKEND_CORS_ORIGINS"}]
           if missing_optional:
               print(f"ℹ️  Optional secrets not set (JWKS is primary): {missing_optional}")
@@ -335,7 +342,6 @@ jobs:
             --max-5xx-rate 0.0 \
             --max-p95-ms 3000 \
             --max-consecutive-failures 1 \
-            --metrics-token "$METRICS_TOKEN" \
             --report-path /tmp/deploy-candidate-report.json
 
       - name: Promote Candidate to 100% Traffic
@@ -365,7 +371,6 @@ jobs:
             --max-5xx-rate 0.01 \
             --max-p95-ms 2500 \
             --max-consecutive-failures 2 \
-            --metrics-token "$METRICS_TOKEN" \
             --report-path /tmp/deploy-health-report.json
 
       - name: Tag Verified Release as Latest
@@ -400,8 +405,7 @@ jobs:
             --request-timeout 8 \
             --max-error-rate 0.05 \
             --max-consecutive-failures 2 \
-            --metrics-token "$METRICS_TOKEN" \
-            --report-path /tmp/deploy-rollback-verify.json || true
+            --report-path /tmp/deploy-rollback-verify.json
 
           {
             echo "## ⚠️ Automated Rollback Executed"
@@ -416,7 +420,7 @@ jobs:
 
       - name: Upload Deploy Health Reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deploy-health-reports-${{ github.run_id }}
           path: |

@@ -400,9 +400,10 @@ class PaperTradingService:
             execute_price = quote_price + (slippage / qty_dec)
             net_amount = gross_amount + brokerage + stt + slippage + txn_charges
 
-            if wallet.balance < net_amount:
+            available_cash = wallet.balance - (wallet.locked_margin or Decimal("0.00"))
+            if available_cash < net_amount:
                 raise ValueError(
-                    f"Insufficient cash balance. Required: ₹{net_amount:,.2f}, Available: ₹{wallet.balance:,.2f}"
+                    f"Insufficient cash balance. Required: ₹{net_amount:,.2f}, Available: ₹{available_cash:,.2f}"
                 )
 
             wallet.balance -= net_amount
@@ -723,6 +724,11 @@ class PaperTradingService:
     @staticmethod
     async def reset_wallet(db: AsyncSession, user_id: str) -> dict:
         """Reset the virtual paper wallet back to starting balance of ₹1,00,000 and close positions."""
+        # Acquire row lock on wallet BEFORE deleting orders/positions to prevent concurrent order races
+        stmt = select(PaperWallet).where(PaperWallet.user_id == user_id).with_for_update()
+        res = await db.execute(stmt)
+        wallet = res.scalar_one_or_none()
+
         # Delete positions
         del_pos_stmt = delete(PaperPosition).where(PaperPosition.user_id == user_id)
         await db.execute(del_pos_stmt)
@@ -730,11 +736,6 @@ class PaperTradingService:
         # Delete orders
         del_ord_stmt = delete(PaperOrder).where(PaperOrder.user_id == user_id)
         await db.execute(del_ord_stmt)
-
-        # Update wallet under row lock
-        stmt = select(PaperWallet).where(PaperWallet.user_id == user_id).with_for_update()
-        res = await db.execute(stmt)
-        wallet = res.scalar_one_or_none()
 
         if wallet:
             wallet.balance = Decimal("100000.00")

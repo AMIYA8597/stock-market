@@ -26,10 +26,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -38,7 +38,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/postgresql.gpg
-          echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-client-17
           pg_dump --version
@@ -54,11 +54,10 @@ jobs:
             exit 1
           fi
           if [ -z "$ENC_KEY" ]; then
-            echo "::warning::BACKUP_ENCRYPTION_PASSPHRASE is not set. Will run checksum/TOC verification locally inside runner but refuse uploading unencrypted dump artifacts."
-            echo "encrypted_upload_allowed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "encrypted_upload_allowed=true" >> "$GITHUB_OUTPUT"
+            echo "::error::BACKUP_ENCRYPTION_PASSPHRASE is missing. Failing closed — refusing to proceed without backup encryption."
+            exit 1
           fi
+          echo "encrypted_upload_allowed=true" >> "$GITHUB_OUTPUT"
 
       - name: Run pg_dump backup with SHA-256 manifest
         id: dump
@@ -104,13 +103,13 @@ jobs:
 
       - name: Google Cloud Auth
         if: steps.check_secrets.outputs.encrypted_upload_allowed == 'true' && steps.gcs_check.outputs.enabled == 'true'
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
       - name: Set up Cloud SDK
         if: steps.check_secrets.outputs.encrypted_upload_allowed == 'true' && steps.gcs_check.outputs.enabled == 'true'
-        uses: google-github-actions/setup-gcloud@v3
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - name: Upload encrypted backup to GCS
         if: steps.check_secrets.outputs.encrypted_upload_allowed == 'true' && steps.gcs_check.outputs.enabled == 'true'
@@ -125,7 +124,7 @@ jobs:
 
       - name: Upload encrypted backup artifact (30-day retention)
         if: steps.check_secrets.outputs.encrypted_upload_allowed == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: db-backup-${{ steps.dump.outputs.backup_name }}
           path: |

@@ -171,7 +171,9 @@ async def check_rate_limit(key: str, requests: int, window: int) -> None:
 
     Raises HTTPException(429) if exceeded.
     """
-    if is_test_mode():
+    import os
+
+    if os.getenv("ENVIRONMENT", "").strip().lower() not in {"production", "prod"} and is_test_mode():
         return
     allowed, remaining, retry_after = await check_rate_limit_status(key, requests, window)
     if not allowed:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,17 +113,23 @@ async def get_audit_log(
     if ctx.organization_id:
         try:
             org_uuid = uuid.UUID(str(ctx.organization_id))
-            stmt = stmt.where(AuditLog.organization_id == org_uuid)
-            count_stmt = count_stmt.where(AuditLog.organization_id == org_uuid)
-        except ValueError:
-            pass
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid organization_id UUID.",
+            ) from exc
+        stmt = stmt.where(AuditLog.organization_id == org_uuid)
+        count_stmt = count_stmt.where(AuditLog.organization_id == org_uuid)
     elif ctx.user_id:
         try:
             user_uuid = uuid.UUID(str(ctx.user_id))
-            stmt = stmt.where(AuditLog.actor_user_id == user_uuid)
-            count_stmt = count_stmt.where(AuditLog.actor_user_id == user_uuid)
-        except ValueError:
-            pass
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid user_id UUID.",
+            ) from exc
+        stmt = stmt.where(AuditLog.actor_user_id == user_uuid)
+        count_stmt = count_stmt.where(AuditLog.actor_user_id == user_uuid)
 
     total = int((await db.execute(count_stmt)).scalar() or 0)
     rows = (

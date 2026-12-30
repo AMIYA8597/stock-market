@@ -51,13 +51,13 @@ describe('cookie hardening helpers', () => {
     expect(strict.maxAge).toBe(600);
   });
 
-  test('buildSupabaseCookieOptions enforces Secure, SameSite, Path=/, and maxAge cap', () => {
+  test('buildSupabaseCookieOptions enforces HttpOnly by default, Secure, SameSite, Path=/, and maxAge cap', () => {
     vi.stubEnv('NODE_ENV', 'production');
     const opts = buildSupabaseCookieOptions({
       sameSite: 'none' as unknown as 'lax',
       maxAge: 34560000,
     });
-    expect(opts.httpOnly).toBe(false);
+    expect(opts.httpOnly).toBe(true);
     expect(opts.sameSite).toBe('lax');
     expect(opts.secure).toBe(true);
     expect(opts.path).toBe('/');

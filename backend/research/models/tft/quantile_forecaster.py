@@ -61,7 +61,8 @@ class QuantileLGBForecaster:
             path = MODEL_DIR / f"quantile_lgb_q{int(q * 100)}.pkl"
             if os.path.exists(path):
                 with open(path, "rb") as f:
-                    forecaster.models[q] = pickle.load(f)
+                    # Trusted local model checkpoint only
+                    forecaster.models[q] = pickle.load(f)  # nosec B301
                 loaded += 1
         if loaded == len(forecaster.quantiles):
             logger.info("QuantileLGBForecaster models loaded successfully.")

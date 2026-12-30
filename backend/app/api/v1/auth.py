@@ -437,9 +437,20 @@ async def register(
         logger.error(f"ensure_personal_organization failed: {type(exc).__name__}: {exc}")
         raise HTTPException(status_code=500, detail="Registration failed while setting up your account. Please try again.") from exc
 
-    # If no email provider is configured (and not in test mode), skip OTP and auto-verify.
-    # In test mode the OTP path is used so tests can monkeypatch OTP generation.
+    # If no email provider is configured (and not in test mode or production), skip OTP and auto-verify.
+    # Auto-verification is strictly forbidden in production.
     if not settings.email_delivery_configured and not is_test_mode():
+        if settings.is_production:
+            await _supabase_delete_user(_auth_id)
+            try:
+                await db.delete(user)
+                await db.commit()
+            except Exception:
+                await db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Email verification service is not configured. Please try again later.",
+            )
         try:
             user.email_verified = True
             await db.commit()
@@ -497,13 +508,14 @@ async def register(
     except EmailDeliveryError as exc:
         # OTP email send failed — roll back the local user row and the Supabase auth
         # user so the person can retry registration cleanly once email is working.
+        auth_id_to_delete = user.auth_id
         try:
             await db.delete(user)
             await db.commit()
         except Exception:
             await db.rollback()
-        if not is_test_mode():
-            await _supabase_delete_user(user.auth_id)
+        if not is_test_mode() and auth_id_to_delete:
+            await _supabase_delete_user(auth_id_to_delete)
         raise HTTPException(
             status_code=503,
             detail="Could not send verification email. Please try again later.",
@@ -646,9 +658,17 @@ async def login(
             status_code=503,
             detail="Service temporarily unavailable. Please try again in a moment.",
         ) from exc
+    invalid_credentials = HTTPException(
+        status_code=401,
+        detail=ErrorResponse.create(
+            code=ErrorCode.INVALID_CREDENTIALS,
+            message="Invalid email or password.",
+        ).dict(),
+    )
+
     user = result.scalars().first()
     if not user:
-        raise HTTPException(status_code=404, detail="Account not found. Please register your account first.")
+        raise invalid_credentials
 
     if is_account_locked(user):
         raise HTTPException(
@@ -664,11 +684,6 @@ async def login(
             status_code=403,
             detail="Please verify your email before signing in. Check your inbox for the verification code, or request a new one.",
         )
-
-    invalid_credentials = HTTPException(
-        status_code=401,
-        detail=ErrorResponse.create(code=ErrorCode.INVALID_CREDENTIALS, message="Incorrect password.").dict(),
-    )
 
     if is_test_mode():
         if not user.password_hash or not verify_password(payload.password, user.password_hash):
@@ -758,38 +773,6 @@ async def refresh(
             verify_cookie_csrf_origin(request, settings=settings)
     if not refresh_token:
         raise HTTPException(status_code=401, detail="Missing refresh token")
-    if is_test_mode():
-        result = await db.execute(select(User))
-        user = result.scalars().first()
-        import time as _time
-        import uuid as _uuid
-
-        import jwt
-
-        now = int(_time.time())
-        expires_in = min(3600, settings.ACCESS_COOKIE_MAX_AGE_SECONDS)
-        secret = settings.SUPABASE_JWT_SECRET or TEST_JWT_SECRET
-        token = jwt.encode(
-            {
-                "sub": str(user.auth_id) if user and hasattr(user, "auth_id") else "test",
-                "type": "access",
-                "aud": "authenticated",
-                "iat": now,
-                "exp": now + expires_in,
-                "jti": str(_uuid.uuid4()),
-            },
-            secret,
-            algorithm="HS256",
-        )
-        tokens = TokenResponse(access_token=token, refresh_token="test_refresh_new", expires_in=expires_in)
-        set_auth_cookies(
-            response,
-            tokens.access_token,
-            tokens.refresh_token,
-            expires_in=tokens.expires_in,
-            request=request,
-        )
-        return tokens
 
     try:
         from app.core.circuit_breaker import CircuitOpenError
@@ -924,6 +907,13 @@ async def reset_password(
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(request: Request, current_user: User | None = Depends(get_current_user_or_none)):
+    has_auth_header = bool(request.headers.get("authorization"))
+    has_auth_cookie = bool(
+        request.cookies.get(settings.ACCESS_TOKEN_COOKIE_NAME)
+        or request.cookies.get(settings.REFRESH_TOKEN_COOKIE_NAME)
+    )
+    if not has_auth_header and has_auth_cookie:
+        verify_cookie_csrf_origin(request, settings=settings)
     if not current_user:
         raise HTTPException(status_code=401, detail="Unauthorized")
     import time
@@ -1086,11 +1076,17 @@ async def upstox_callback(
         marked = await redis.set(
             f"oauth:state:used:{nonce}", "1", ex=_UPSTOX_STATE_TTL_SECONDS, nx=True
         )
-        if marked is False:
+        if not marked:
             raise HTTPException(status_code=400, detail="OAuth state has already been used")
     except HTTPException:
         raise
     except Exception as exc:
+        if settings.is_production:
+            logger.error(f"upstox_state_nonce_check_failed_prod: {exc}")
+            raise HTTPException(
+                status_code=503,
+                detail="OAuth verification service temporarily unavailable.",
+            ) from exc
         logger.warning(f"upstox_state_nonce_check_failed: {exc}")
     try:
         from app.services.upstox_service import UpstoxService

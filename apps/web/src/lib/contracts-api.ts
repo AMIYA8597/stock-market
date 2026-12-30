@@ -463,6 +463,7 @@ async function getJson<T>(path: string): Promise<T> {
   const response = await fetchWithTimeout(`${API_URL}${path}`, {
     method: "GET",
     cache: "no-store",
+    credentials: "include",
     headers,
   });
   if (!response.ok) {
@@ -480,6 +481,7 @@ async function postJson<TResponse, TBody>(path: string, body: TBody): Promise<TR
   const response = await fetchWithTimeout(`${API_URL}${path}`, {
     method: "POST",
     cache: "no-store",
+    credentials: "include",
     headers,
     body: JSON.stringify(body),
   });
@@ -494,11 +496,14 @@ async function postJsonWithHeaders<TResponse, TBody>(
   body: TBody,
   headers: Record<string, string>,
 ): Promise<TResponse> {
+  const token = await getAccessToken();
   const response = await fetchWithTimeout(`${API_URL}${path}`, {
     method: "POST",
     cache: "no-store",
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
     body: JSON.stringify(body),

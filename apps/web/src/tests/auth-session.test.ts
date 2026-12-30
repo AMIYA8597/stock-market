@@ -1,22 +1,51 @@
 // @vitest-environment node
+import crypto from 'node:crypto';
 import { describe, test, expect } from 'vitest';
 import type { NextRequest } from 'next/server';
-import { getLocalSession, parseJwtExp } from '../lib/auth-session';
+import { getLocalSession, verifySupabaseJwt } from '../lib/auth-session';
+
+function signHs256(payload: Record<string, unknown>, secret: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`${header}.${body}`)
+    .digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
 
 describe('auth-session tests', () => {
-  test('parseJwtExp correctly extracts exp timestamp from valid JWT', () => {
-    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-    const payload = Buffer.from(JSON.stringify({ sub: 'user_123', exp: 1790383317 })).toString('base64url');
-    const token = `${header}.${payload}.mockSignature`;
+  test('verifySupabaseJwt accepts validly signed unexpired HS256 token', async () => {
+    const secret = 'test-super-secret-signing-key-32-bytes';
+    const now = Math.floor(Date.now() / 1000);
+    const token = signHs256({ sub: 'user_123', email: 'a@example.com', exp: now + 3600 }, secret);
 
-    const exp = parseJwtExp(token);
-    expect(exp).toBe(1790383317);
+    const verified = await verifySupabaseJwt(token, { hmacSecret: secret, nowSeconds: now });
+    expect(verified).not.toBeNull();
+    expect(verified?.sub).toBe('user_123');
+    expect(verified?.email).toBe('a@example.com');
   });
 
-  test('parseJwtExp returns null for invalid tokens', () => {
-    expect(parseJwtExp('')).toBeNull();
-    expect(parseJwtExp('not-a-jwt')).toBeNull();
-    expect(parseJwtExp('a.not_json.sig')).toBeNull();
+  test('verifySupabaseJwt rejects forged, unsigned, wrong-secret, and expired tokens', async () => {
+    const secret = 'test-super-secret-signing-key-32-bytes';
+    const now = Math.floor(Date.now() / 1000);
+
+    const forged = signHs256({ sub: 'admin', exp: now + 3600 }, 'attacker-secret');
+    expect(await verifySupabaseJwt(forged, { hmacSecret: secret, nowSeconds: now })).toBeNull();
+
+    const noneHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify({ sub: 'admin', exp: now + 3600 })).toString('base64url');
+    expect(await verifySupabaseJwt(`${noneHeader}.${body}.`, { hmacSecret: secret, nowSeconds: now })).toBeNull();
+    expect(await verifySupabaseJwt(`${noneHeader}.${body}.fake`, { hmacSecret: secret, nowSeconds: now })).toBeNull();
+
+    const expired = signHs256({ sub: 'user_123', exp: now - 10 }, secret);
+    expect(await verifySupabaseJwt(expired, { hmacSecret: secret, nowSeconds: now })).toBeNull();
+
+    const noSub = signHs256({ exp: now + 3600 }, secret);
+    expect(await verifySupabaseJwt(noSub, { hmacSecret: secret, nowSeconds: now })).toBeNull();
+
+    expect(await verifySupabaseJwt('not-a-jwt', { hmacSecret: secret, nowSeconds: now })).toBeNull();
+    expect(await verifySupabaseJwt('', { hmacSecret: secret, nowSeconds: now })).toBeNull();
   });
 
   test('getLocalSession returns null when no cookies are present', () => {
@@ -29,7 +58,7 @@ describe('auth-session tests', () => {
     expect(getLocalSession(mockRequest as unknown as NextRequest)).toBeNull();
   });
 
-  test('getLocalSession extracts valid unexpired session from single cookie', () => {
+  test('getLocalSession extracts cookie candidate without trusting expires_at claim', () => {
     const testToken = ['sample', Buffer.from(JSON.stringify({ exp: 1999999999 })).toString('base64url'), 'signature'].join('.');
     const sessionData = {
       access_token: testToken,
@@ -50,7 +79,8 @@ describe('auth-session tests', () => {
     const session = getLocalSession(mockRequest as unknown as NextRequest);
     expect(session).not.toBeNull();
     expect(session?.access_token).toBe(sessionData.access_token);
-    expect(session?.expires_at).toBe(1999999999);
+    expect(session?.expires_at).toBeUndefined();
+    expect(session?.user).toBeUndefined();
   });
 
   test('getLocalSession reassembles chunked cookies properly', () => {

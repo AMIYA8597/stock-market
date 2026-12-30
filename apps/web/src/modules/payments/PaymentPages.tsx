@@ -56,24 +56,23 @@ export function PricingPage(): JSX.Element {
   const handleSubscribe = async (plan: PlanItem) => {
     try {
       setLoadingPlan(plan.id);
-      await loadRazorpayScript();
-
       const intent = await paymentsApi.createIntent({ plan_id: plan.id });
 
       if (intent.is_test_mode) {
         // Test-mode intents have no real Razorpay order to check out against;
-        // the backend only requires a matching signature when running against
-        // real Razorpay credentials, so there is nothing safe to simulate
-        // here without a real checkout. Surface this honestly instead of
-        // faking a successful payment.
-        await paymentsApi.confirmIntent(intent.intent_id, `test_${intent.intent_id}`);
+        // do not silently confirm subscriptions client-side.
         pushToast({
-          tone: "success",
-          title: "Subscription Active (Test Mode)",
-          message: `Subscribed to ${plan.name} in test mode. No real payment was processed.`,
+          tone: "warning",
+          title: "Payments in test mode",
+          message: `Checkout for ${plan.name} is disabled while live payment credentials are not configured.`,
         });
         setLoadingPlan(null);
         return;
+      }
+
+      const loaded = await loadRazorpayScript();
+      if (!loaded || !(window as any).Razorpay) {
+        throw new Error("Unable to load payment checkout SDK. Please check your connection and try again.");
       }
 
       const options = {
@@ -187,16 +186,25 @@ export function PricingPage(): JSX.Element {
   );
 }
 
-const loadRazorpayScript = () => {
+const loadRazorpayScript = (): Promise<boolean> => {
   return new Promise((resolve) => {
-    if (document.getElementById("razorpay-script")) {
+    const existing = document.getElementById("razorpay-script");
+    if (existing && (window as any).Razorpay) {
       return resolve(true);
+    }
+    if (existing) {
+      existing.remove();
     }
     const script = document.createElement("script");
     script.id = "razorpay-script";
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.crossOrigin = "anonymous";
     script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
+    script.onerror = () => {
+      script.remove();
+      resolve(false);
+    };
     document.body.appendChild(script);
   });
 };

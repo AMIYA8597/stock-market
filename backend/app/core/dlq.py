@@ -30,22 +30,45 @@ _SENSITIVE_KEY_PARTS: Final[tuple[str, ...]] = (
     "secret",
     "token",
     "otp",
+    "otp_code",
     "code",
     "api_key",
     "authorization",
     "signature",
 )
 
+_SENSITIVE_TASK_SUBSTRINGS: Final[tuple[str, ...]] = (
+    "otp",
+    "password",
+    "reset_password",
+    "login",
+    "token",
+    "secret",
+)
 
-def _redact(value: Any, *, key_name: str = "") -> Any:
-    """Recursively redact sensitive fields before storing payloads in DLQ."""
+
+def _is_sensitive_task(task_name: str) -> bool:
+    lower = (task_name or "").lower()
+    return any(part in lower for part in _SENSITIVE_TASK_SUBSTRINGS)
+
+
+def _redact(value: Any, *, key_name: str = "", redact_all_scalars: bool = False) -> Any:
+    """Recursively redact sensitive fields and positional args before storing payloads in DLQ."""
     lower_key = key_name.lower()
     if any(part in lower_key for part in _SENSITIVE_KEY_PARTS):
         return "[REDACTED]"
     if isinstance(value, dict):
-        return {str(k): _redact(v, key_name=str(k)) for k, v in value.items()}
+        return {
+            str(k): _redact(v, key_name=str(k), redact_all_scalars=redact_all_scalars)
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [_redact(item) for item in value]
+        return [
+            _redact(item, key_name=key_name, redact_all_scalars=redact_all_scalars)
+            for item in value
+        ]
+    if redact_all_scalars and value is not None:
+        return "[REDACTED]"
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return str(value)[:500]
@@ -89,12 +112,13 @@ async def push_to_dlq(
     """Persist a dead-lettered job record in Redis (bounded, redacted)."""
     entry_id = uuid.uuid4().hex
     safe_queue = (queue or "default").strip().lower()
+    sensitive_task = _is_sensitive_task(task_name)
     record: dict[str, Any] = {
         "id": entry_id,
         "task_id": task_id,
         "task_name": task_name,
         "queue": safe_queue,
-        "args": _redact(list(args)),
+        "args": _redact(list(args), redact_all_scalars=True if sensitive_task else False),
         "kwargs": _redact(kwargs or {}),
         "error": str(error)[:2000],
         "traceback": (traceback_text or "")[:4000] or None,
@@ -197,6 +221,12 @@ async def requeue_dlq_entry(
     entry = await get_dlq_entry(entry_id, redis_client=redis)
     if entry is None:
         return None
+
+    # Block replay of sensitive / OTP tasks whose payloads are redacted or expired.
+    if _is_sensitive_task(str(entry.get("task_name", ""))):
+        raise ValueError(
+            f"Refusing to replay sensitive/expired task '{entry.get('task_name')}' from DLQ."
+        )
 
     async_result = celery_app.send_task(
         entry["task_name"],

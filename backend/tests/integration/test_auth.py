@@ -231,12 +231,12 @@ async def test_resend_otp_issues_a_working_new_code(auth_client: AsyncClient, mo
 # ─── Login ───────────────────────────────────────────────────────────────
 
 
-async def test_login_with_unregistered_email_says_account_not_found(auth_client: AsyncClient):
+async def test_login_with_unregistered_email_returns_unified_401(auth_client: AsyncClient):
     resp = await auth_client.post(
         "/api/v1/auth/login", json={"email": _unique_email(), "password": "whatever123!A"}
     )
-    assert resp.status_code == 404
-    assert "register" in resp.json()["error"]["message"].lower()
+    assert resp.status_code == 401
+    assert "invalid email or password" in resp.json()["error"]["message"].lower()
 
 
 async def test_check_email_reports_existence_without_a_password(auth_client: AsyncClient, monkeypatch: pytest.MonkeyPatch):

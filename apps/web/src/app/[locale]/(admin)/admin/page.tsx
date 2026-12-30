@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ConfirmDialog } from "@neuroquant/ui";
 import { adminApi } from "@/lib/api-client";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 import { useAuth } from "@/hooks/useAuth";
@@ -44,6 +45,10 @@ function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updating, setUpdating] = useState<string | null>(null); // userId of the user being updated
+  const [pendingRoleChange, setPendingRoleChange] = useState<{
+    user: User;
+    newRole: "USER" | "ADMIN";
+  } | null>(null);
 
   useEffect(() => {
     fetchUsers();
@@ -62,14 +67,17 @@ function AdminDashboard() {
     }
   };
 
-  const handleRoleChange = async (userId: string, newRole: "USER" | "ADMIN") => {
-    setUpdating(userId);
+  const confirmRoleChange = async () => {
+    if (!pendingRoleChange) return;
+    const { user: targetUser, newRole } = pendingRoleChange;
+    setUpdating(targetUser.id);
     setError(null);
     try {
-      const updatedUser = await adminApi.updateUserRole(userId, newRole);
+      const updatedUser = await adminApi.updateUserRole(targetUser.id, newRole);
       setUsers((prev) =>
-        prev.map((user) => (user.id === userId ? updatedUser : user))
+        prev.map((user) => (user.id === targetUser.id ? updatedUser : user))
       );
+      setPendingRoleChange(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update user role");
     } finally {
@@ -140,7 +148,12 @@ function AdminDashboard() {
                 </td>
                 <td className="px-6 py-4 text-center">
                   <button
-                    onClick={() => handleRoleChange(user.id, user.role === "ADMIN" ? "USER" : "ADMIN")}
+                    onClick={() =>
+                      setPendingRoleChange({
+                        user,
+                        newRole: user.role === "ADMIN" ? "USER" : "ADMIN",
+                      })
+                    }
                     disabled={updating === user.id}
                     className={`inline-flex items-center justify-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors ${
                       user.role === "ADMIN"
@@ -167,6 +180,26 @@ function AdminDashboard() {
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        open={pendingRoleChange !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRoleChange(null);
+        }}
+        title="Confirm role change"
+        description={
+          pendingRoleChange
+            ? `Change ${pendingRoleChange.user.email} from ${pendingRoleChange.user.role} to ${pendingRoleChange.newRole}?`
+            : ""
+        }
+        confirmLabel={
+          pendingRoleChange?.newRole === "ADMIN" ? "Promote to ADMIN" : "Demote to USER"
+        }
+        cancelLabel="Cancel"
+        variant="destructive"
+        isLoading={updating !== null}
+        onConfirm={confirmRoleChange}
+      />
     </div>
   );
 }

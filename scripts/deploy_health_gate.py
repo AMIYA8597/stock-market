@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -333,6 +334,7 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
         print("Error: at least one endpoint is required", file=sys.stderr)
         return 2
 
+    metrics_token = args.metrics_token or os.environ.get("METRICS_TOKEN", "")
     report = evaluate_release(
         base_url=args.base_url,
         duration_seconds=args.duration_seconds,
@@ -344,7 +346,7 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
         max_consecutive_failures=args.max_consecutive_failures,
         min_metric_requests=args.min_metric_requests,
         endpoints=endpoints,
-        metrics_token=args.metrics_token or "",
+        metrics_token=metrics_token,
     )
 
     if args.report_path:

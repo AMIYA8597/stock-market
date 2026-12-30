@@ -4,11 +4,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
-<<<<<<< HEAD
-from typing import Any
-=======
-from typing import Annotated, Literal
->>>>>>> origin/fix/test-db-guard-invitations-ui
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -447,34 +443,21 @@ async def razorpay_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Invalid webhook payload")
 
-<<<<<<< HEAD
     event_type = str(payload.get("event") or "unknown")[:100]
-    # Razorpay identifies an event by the x-razorpay-event-id header, which its
-    # automatic retries keep; event bodies have no top-level "id" (the body id
-    # stays as a fallback for other senders). An unverified request gets a
-    # random id, so it can never occupy, and thereby suppress, a real event's id.
-    claimed_event_id = str(request.headers.get("x-razorpay-event-id") or payload.get("id") or "").strip()
-    if not is_verified:
-        provider_event_id = f"unverified_{uuid.uuid4()}"
-    elif claimed_event_id:
-        provider_event_id = claimed_event_id[:255]
-    else:
-        provider_event_id = f"no_event_id_{uuid.uuid4()}"
-    logger.info(f"Billing webhook received: event={event_type}, verified={is_verified}")
-=======
-    event_type = str(payload.get("event", "unknown"))
     header_event_id = (request.headers.get("x-razorpay-event-id") or "").strip()[:255]
     raw_idem_header = request.headers.get("idempotency-key")
     validated_idem = validate_idempotency_key(raw_idem_header) if raw_idem_header else None
     body_digest = hashlib.sha256(raw_body).hexdigest()[:40]
-    provider_event_id = (
-        header_event_id
-        or validated_idem
-        or str(payload.get("id") or "")[:255]
-        or f"evt_sha256_{body_digest}"
-    )
-    logger.info("Billing webhook received: event=%s, verified=True", event_type)
->>>>>>> origin/fix/test-db-guard-invitations-ui
+    if not is_verified:
+        provider_event_id = f"unverified_{uuid.uuid4()}"
+    else:
+        provider_event_id = (
+            header_event_id
+            or validated_idem
+            or str(payload.get("id") or "")[:255]
+            or f"evt_sha256_{body_digest}"
+        )
+    logger.info("Billing webhook received: event=%s, verified=%s", event_type, is_verified)
 
     if is_verified:
         # Razorpay redelivers events on any non-2xx or timeout. provider_event_id
@@ -486,13 +469,7 @@ async def razorpay_webhook(
         if existing.first() is not None:
             return {"status": "duplicate"}
 
-<<<<<<< HEAD
-    # Every request is recorded, verified or not.
-=======
-    # 2. Persist verified event as pending so Razorpay gets a fast 200 ACK;
-    # offload subscription state transitions & cache invalidation to the
-    # `webhooks` Celery queue (with retries + DLQ + periodic sweeper).
->>>>>>> origin/fix/test-db-guard-invitations-ui
+    # Persist event (verified or unverified) before dispatching transition handling.
     audit = PaymentEvent(
         provider="razorpay",
         provider_event_id=provider_event_id,
@@ -510,22 +487,24 @@ async def razorpay_webhook(
         return {"status": "duplicate"}
     await db.refresh(audit)
 
-<<<<<<< HEAD
     # Tolerate explicit nulls anywhere in the nested body.
+    if not is_verified:
+        _mark(audit, "rejected", "Unverified webhook signature")
+        await db.commit()
+        raise HTTPException(status_code=400, detail="Invalid webhook signature")
+
     inner = payload.get("payload")
     inner = inner if isinstance(inner, dict) else {}
     if event_type in PAID_ORDER_EVENTS:
         await _apply_paid_order_event(db, audit, inner)
-    elif event_type in SUBSCRIPTION_EVENTS:
+        return {"status": "ok"}  # honesty: allow (processed after commit above)
+    if event_type in SUBSCRIPTION_EVENTS:
         await _apply_subscription_event(db, audit, event_type, inner)
-    else:
-        _mark(audit, "ignored", f"Unhandled event type {event_type}")
-=======
+        return {"status": "ok"}  # honesty: allow (processed after commit above)
+
     from app.core.celery_app import celery_app
 
     if celery_app.conf.task_always_eager:
-        # In eager/dev mode, avoid calling asyncio.run() inside this running loop;
-        # process directly inline while preserving exact webhook semantics.
         if audit.id is not None:
             from app.tasks.webhook_tasks import process_payment_event_by_id
 
@@ -544,25 +523,17 @@ async def razorpay_webhook(
             type(exc).__name__,
         )
         from app.tasks.webhook_tasks import process_payment_event_by_id
->>>>>>> origin/fix/test-db-guard-invitations-ui
 
         await process_payment_event_by_id(str(audit.id))
         return {"status": "ok"}  # honesty: allow (processed after commit above)
 
 class IntentPayload(BaseModel):
     plan_id: str
-<<<<<<< HEAD
     # The customer picks UPI, card or netbanking inside Razorpay Checkout, after
-    # the order exists, so the web client does not send this. It was required,
-    # which made every web checkout fail validation with a 422.
-    method: str | None = None
-    currency: str = "INR"
-    description: str | None = None
-=======
-    method: str = Field(..., min_length=1, max_length=64)
+    # the order exists, so the web client does not send this.
+    method: str | None = Field(default=None, max_length=64)
     currency: Literal["INR"] = "INR"
     description: str | None = Field(default=None, max_length=255)
->>>>>>> origin/fix/test-db-guard-invitations-ui
 
 
 class ConfirmPayload(BaseModel):
@@ -591,47 +562,7 @@ async def create_intent(
         raise HTTPException(status_code=403, detail="Organization context required")
     require_billing_role(ctx)
 
-<<<<<<< HEAD
-    try:
-        plan_uuid = uuid.UUID(payload.plan_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid plan_id") from exc
-    # Plan prices are rupees and the order amount is computed in paise. Taking the
-    # currency from the client would charge that many minor units of whatever
-    # currency it names, some of them worth a small fraction of a paisa.
-    if payload.currency.strip().upper() != "INR":
-        raise HTTPException(status_code=400, detail="Only INR payments are supported")
-
-    plan_result = await db.execute(select(Plan).where(Plan.id == plan_uuid, Plan.is_active))
-    plan = plan_result.scalar_one_or_none()
-    if plan is None:
-        raise HTTPException(status_code=404, detail="Plan not found or inactive")
-
-    key_id = getattr(settings, "RAZORPAY_KEY_ID", "")
-    key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
-    is_production = _is_production()
-    keys_configured = not (_is_placeholder(key_id) or _is_placeholder(key_secret))
-    if is_production and not keys_configured:
-        # Production must never fall back to a test-mode intent: those are
-        # confirmed without any payment signature, which would grant a paid
-        # plan for free. Refuse instead.
-        raise HTTPException(status_code=503, detail="Payment provider is not configured.")
-    is_test_mode = not is_production
-
-    intent_id = f"pi_{uuid.uuid4().hex[:16]}"
-    # Amount always comes from the server-side Plan record, never the client,
-    # so a caller cannot pay less than the real plan price.
-    amount_paise = int(round(float(plan.price_inr) * 100))
-
-    provider_order_id: str
-    if is_test_mode:
-        provider_order_id = f"test_order_{uuid.uuid4().hex[:16]}"
-    else:
-        # Real Razorpay Orders API call. Any failure here is surfaced as a
-        # 503, never as a fabricated "created" response.
-=======
     async def _op() -> dict:
->>>>>>> origin/fix/test-db-guard-invitations-ui
         try:
             plan_uuid = uuid.UUID(payload.plan_id)
         except ValueError as exc:
@@ -739,20 +670,9 @@ async def create_intent(
         return {
             "intent_id": intent_id,
             "provider_order_id": provider_order_id,
-<<<<<<< HEAD
-            "currency": "INR",
-            "amount_inr": float(plan.price_inr),
-            "method": payload.method,
-        },
-        processing_status="test_mode" if is_test_mode else "pending",
-    )
-    db.add(audit)
-    await db.commit()
-=======
             "status": "created",
             "is_test_mode": is_test_mode,
         }
->>>>>>> origin/fix/test-db-guard-invitations-ui
 
     return await run_idempotent(
         db,
@@ -779,73 +699,6 @@ async def confirm_intent(
     by the webhook handler above. Supports ``Idempotency-Key`` so retries
     replay the original confirmation cleanly instead of returning 409.
     """
-<<<<<<< HEAD
-    # Locked so this and the order.paid / payment.captured webhook cannot both
-    # activate the same intent.
-    event_result = await db.execute(
-        select(PaymentEvent)
-        .where(
-            PaymentEvent.provider_event_id == payload.intent_id,
-            PaymentEvent.event_type == "intent.created",
-        )
-        .with_for_update()
-    )
-    intent = event_result.scalar_one_or_none()
-    if intent is None:
-        raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
-    # An intent is bound to the organization that created it. Without this check
-    # any signed-in user who learns an intent_id could confirm it for their own org.
-    intent_org = str((intent.payload or {}).get("organization_id") or "")
-    if not ctx.organization_id or intent_org != str(ctx.organization_id):
-        raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
-    if intent.processing_status == "test_mode" and _is_production():
-        raise HTTPException(status_code=409, detail="Test-mode intents cannot be confirmed in production")
-    if intent.processing_status == "processed":
-        # The webhook can land before the browser's confirm call. For the same
-        # payment, report the success that already happened: a 409 here is shown
-        # to a paying customer as "Payment verification failed".
-        recorded = intent.payload.get("razorpay_payment_id") if isinstance(intent.payload, dict) else None
-        if recorded and recorded == payload.razorpay_payment_id:
-            return {
-                "intent_id": payload.intent_id,
-                "status": "success",
-                "completed_at": intent.processed_at.isoformat() if intent.processed_at else None,
-            }
-        raise HTTPException(status_code=409, detail="Intent already processed")
-    if intent.processing_status not in ("pending", "test_mode"):
-        raise HTTPException(status_code=409, detail=f"Intent already {intent.processing_status}")
-
-    key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
-    provider_order_id = intent.payload.get("provider_order_id", "")
-
-    if intent.processing_status == "pending":
-        # Real Razorpay checkout signature: HMAC-SHA256(order_id|payment_id, key_secret)
-        if not payload.razorpay_signature or _is_placeholder(key_secret):
-            intent.processing_status = "failed"
-            intent.error_message = "Missing signature or provider not configured"
-            await db.commit()
-            raise HTTPException(status_code=400, detail="Payment signature verification failed")
-
-        expected_sig = hmac.new(
-            key_secret.encode(),
-            f"{provider_order_id}|{payload.razorpay_payment_id}".encode(),
-            hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(expected_sig, payload.razorpay_signature):
-            intent.processing_status = "failed"
-            intent.error_message = "Signature mismatch"
-            await db.commit()
-            raise HTTPException(status_code=400, detail="Payment signature verification failed")
-
-    await _activate_intent(db, intent, payload.razorpay_payment_id)
-    await db.commit()
-
-    return {
-        "intent_id": payload.intent_id,
-        "status": "success",
-        "completed_at": intent.processed_at.isoformat(),
-    }
-=======
     require_billing_role(ctx)
 
     async def _op() -> dict:
@@ -860,8 +713,7 @@ async def confirm_intent(
         intent = event_result.scalar_one_or_none()
         if intent is None:
             raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
-        # An intent is bound to the organization that created it. Without this check
-        # any signed-in user who learns an intent_id could confirm it for their own org.
+        # An intent is bound to the organization that created it.
         intent_org = str((intent.payload or {}).get("organization_id") or "")
         if not ctx.organization_id or intent_org != str(ctx.organization_id):
             raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
@@ -869,6 +721,15 @@ async def confirm_intent(
             raise HTTPException(
                 status_code=409, detail="Test-mode intents cannot be confirmed in production"
             )
+        if intent.processing_status == "processed":
+            recorded = intent.payload.get("razorpay_payment_id") if isinstance(intent.payload, dict) else None
+            if recorded and recorded == payload.razorpay_payment_id:
+                return {
+                    "intent_id": payload.intent_id,
+                    "status": "success",
+                    "completed_at": intent.processed_at.isoformat() if intent.processed_at else None,
+                }
+            raise HTTPException(status_code=409, detail="Intent already processed")
         if intent.processing_status not in ("pending", "test_mode"):
             raise HTTPException(status_code=409, detail=f"Intent already {intent.processing_status}")
 
@@ -894,35 +755,8 @@ async def confirm_intent(
                 await db.commit()
                 raise HTTPException(status_code=400, detail="Payment signature verification failed")
 
-        intent.processing_status = "processed"
-        intent.processed_at = datetime.now(UTC)
-        intent.payload = {**intent.payload, "razorpay_payment_id": payload.razorpay_payment_id}
-
-        plan_id = intent.payload.get("plan_id")
-        if plan_id and ctx.organization_id:
-            org_id = uuid.UUID(ctx.organization_id)
-            sub_result = await db.execute(
-                select(OrganizationSubscription).where(
-                    OrganizationSubscription.organization_id == org_id
-                )
-            )
-            sub = sub_result.scalar_one_or_none()
-            if sub is None:
-                sub = OrganizationSubscription(
-                    organization_id=org_id,
-                    plan_id=uuid.UUID(plan_id),
-                    status="active",
-                    provider="razorpay",
-                    provider_subscription_id=provider_order_id or None,
-                )
-                db.add(sub)
-            else:
-                sub.plan_id = uuid.UUID(plan_id)
-                sub.status = "active"
-
+        await _activate_intent(db, intent, payload.razorpay_payment_id)
         await db.commit()
-        if plan_id and ctx.organization_id:
-            await invalidate_subscription(ctx.organization_id)
 
         return {
             "intent_id": payload.intent_id,
@@ -938,4 +772,3 @@ async def confirm_intent(
         payload=payload.model_dump(mode="json"),
         operation=_op,
     )
->>>>>>> origin/fix/test-db-guard-invitations-ui

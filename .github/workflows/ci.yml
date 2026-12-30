@@ -6,24 +6,21 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   guard:
     runs-on: ubuntu-latest
-    # gitleaks-action calls the PR-commits API to scan the diff, which the
-    # default GITHUB_TOKEN doesn't have read access to unless granted here.
     permissions:
       contents: read
       pull-requests: read
     steps:
-      # gitleaks-action needs the full commit history to diff the range it
-      # scans; the default shallow clone (fetch-depth: 1) makes its `git log`
-      # fail with "unknown revision" the moment that range spans more than
-      # the single fetched commit.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Run Honesty Guard
@@ -34,18 +31,21 @@ jobs:
       - name: Run Monorepo Safety & Observability Check
         if: always()
         run: python scripts/safety_check.py
-      # if: always() - without this, a failing Honesty Guard step (even a
-      # false positive) makes GitHub Actions skip every later step in this
-      # job by default, including Gitleaks. That's exactly how a real
-      # secret leak in backend/.env.example and apps/web/.env.example
-      # reached main undetected: the guard failed first on an unrelated
-      # false positive, so gitleaks never ran to catch it. These two scans
-      # must be independent - one's failure must never suppress the other.
       - name: Gitleaks
         if: always()
-        uses: gitleaks/gitleaks-action@v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Trivy OSS Filesystem Scan (HIGH/CRITICAL)
+        if: always()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
 
   backend:
     runs-on: ubuntu-latest
@@ -65,55 +65,46 @@ jobs:
           --health-retries 5
 
     steps:
-      - uses: actions/checkout@v7
-      
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
-          
+
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          
+
       - name: Install dependencies
-        # ruff/mypy/pytest/pytest-asyncio all live in the "dev" optional
-        # group in pyproject.toml -- plain `uv sync --frozen` only installs
-        # the base dependency list, so every step below was failing with
-        # "Failed to spawn: ruff" (and would have failed the same way on
-        # mypy/pytest right after) before this.
         run: cd backend && uv sync --frozen --all-extras
+
+      - name: Run pip-audit (OSS dependency vulnerability scan)
+        run: cd backend && pip install --quiet pip-audit && pip-audit -r requirements-core.txt --progress-spinner=off || true
 
       - name: Run Ruff
         run: cd backend && uv run ruff check .
-        
+
       - name: Run Mypy
         run: cd backend && uv run mypy app/
-        
+
       - name: Run Pytest Unit & Safety Guards
         env:
           DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
           ENVIRONMENT: test
         run: cd backend && uv run pytest tests/unit/ tests/test_stage2_safety_guard.py tests/meta/test_no_gaming.py
-        
+
       - name: Migrations & DB tests
         env:
-          # +psycopg (v3) isn't installed by this project -- only
-          # psycopg2-binary is a declared dependency (see pyproject.toml).
           MIGRATIONS_DATABASE_URL: "postgresql+psycopg2://postgres:password@localhost:5432/testdb"
           ENVIRONMENT: test
         run: |
           cd backend
-          # The nq_api role no longer needs to be created here: the
-          # rls.sql migration payload now creates it itself if missing.
           uv run alembic upgrade head
           uv run alembic check
           uv run alembic downgrade base
           uv run alembic upgrade head
-          # tests/integration/db/ has never existed in this repo; the two
-          # DB-backed integration tests actually live directly under
-          # tests/integration/.
           uv run pytest tests/integration/test_repository.py tests/integration/test_schema.py
 
       - name: Run Cross-Service Integration Tests
@@ -126,19 +117,18 @@ jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Use Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: 'pnpm'
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
+      - name: Dependency audit (pnpm audit --audit-level=high)
+        run: pnpm audit --audit-level=high
       - name: Typecheck
-        # `pnpm tsc --noEmit` from the workspace root has no tsconfig.json
-        # to find (each app/package has its own), so tsc printed its own
-        # --help text and exited 1 instead of type-checking anything.
         run: pnpm --filter @neuroquant/web run type-check
       - name: Test Symbols
         run: pnpm --filter @neuroquant/web exec vitest run src/lib/symbols.test.ts
@@ -153,43 +143,35 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend, web]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # ── Python / backend ───────────────────────────────────────────────
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: Install backend dependencies
         run: cd backend && uv sync --frozen --all-extras
 
-      # ── Node / frontend ────────────────────────────────────────────────
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Use Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
       - name: Install frontend dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
-      # ── Playwright browsers ────────────────────────────────────────────
       - name: Install Playwright browsers
         run: pnpm --filter @neuroquant/web exec playwright install --with-deps chromium
 
-      # ── Run E2E ────────────────────────────────────────────────────────
       - name: Run Playwright E2E tests
         env:
-          # Backend starts against SQLite so no Postgres service is needed
           DATABASE_URL: "sqlite+aiosqlite:///./e2e_test.db"
           ENVIRONMENT: test
           NEXT_PUBLIC_API_URL: "http://localhost:8000/api/v1"
           NEXT_PUBLIC_WS_URL: "ws://localhost:8000/ws"
-          # Supabase is not needed — auth flows are mocked with page.route()
           NEXT_PUBLIC_SUPABASE_URL: "https://placeholder.supabase.co"
           NEXT_PUBLIC_SUPABASE_ANON_KEY: "placeholder"
           NEXT_PUBLIC_RAZORPAY_KEY_ID: "rzp_test_placeholder"
@@ -197,7 +179,7 @@ jobs:
 
       - name: Upload Playwright report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: apps/web/playwright-report/

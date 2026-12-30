@@ -339,6 +339,43 @@ async def accept_invitation(
     }
 
 # API Keys
+ALLOWED_API_KEY_SCOPES: frozenset[str] = frozenset({
+    "market:read",
+    "signals:read",
+    "predictions:read",
+    "portfolio:read",
+    "portfolio:write",
+    "paper:read",
+    "paper:write",
+    "alerts:read",
+    "alerts:write",
+    "backtests:read",
+    "backtests:write",
+    "research:read",
+    "watchlists:read",
+    "watchlists:write",
+    "org:read",
+})
+
+
+def _validate_api_key_scopes(raw_scopes: str) -> str:
+    tokens = [
+        tok.strip().lower()
+        for part in raw_scopes.split(",")
+        for tok in part.split()
+        if tok.strip()
+    ]
+    if not tokens:
+        raise HTTPException(status_code=400, detail="At least one valid API key scope is required.")
+    invalid = sorted({t for t in tokens if t not in ALLOWED_API_KEY_SCOPES})
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported API key scope(s): {', '.join(invalid)}.",
+        )
+    return ",".join(dict.fromkeys(tokens))
+
+
 class ApiKeyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     scopes: str = Field(..., min_length=1, max_length=500)
@@ -355,6 +392,8 @@ async def create_api_key(
     if ctx.organization_id != org_id:
         raise HTTPException(status_code=403, detail="Cross-organization access denied")
 
+    normalized_scopes = _validate_api_key_scopes(payload.scopes)
+
     from app.core.idempotency import run_idempotent
 
     async def _op() -> dict:
@@ -368,7 +407,7 @@ async def create_api_key(
             prefix=prefix,
             key_hash=key_hash,
             name=payload.name,
-            scopes=payload.scopes,
+            scopes=normalized_scopes,
             status="active",
         )
         db.add(api_key)
@@ -449,7 +488,10 @@ async def create_organization(
         await db.commit()
         from app.core.security import invalidate_auth_context_cache_distributed
 
-        await invalidate_auth_context_cache_distributed()
+        user_auth_id = getattr(getattr(ctx, "user", None), "auth_id", None)
+        await invalidate_auth_context_cache_distributed(
+            str(user_auth_id) if user_auth_id else str(ctx.user_id)
+        )
         return OrganizationResponse(id=str(org.id), name=org.name, slug=org.slug, role="OWNER")
 
     return await run_idempotent(

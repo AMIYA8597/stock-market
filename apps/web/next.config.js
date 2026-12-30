@@ -15,9 +15,6 @@ function normalizeApiBase(url) {
 const nextConfig = {
   // Gzip compression for self-hosted `next start` (Vercel edge serves Brotli + gzip automatically).
   compress: true,
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
   reactStrictMode: true,
   transpilePackages: ["@neuroquant/ui", "@neuroquant/types", "react-resizable-panels"],
   images: {
@@ -37,10 +34,48 @@ const nextConfig = {
     ],
   },
   async headers() {
+    const isProd = process.env.NODE_ENV === "production";
+    const apiBase = normalizeApiBase(process.env.NEXT_PUBLIC_API_URL);
+    const apiWsBase = apiBase.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
+    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "https://*.supabase.co").replace(/\/+$/, "");
+    const supabaseWs = supabaseUrl.replace(/^https:/, "wss:");
+    const scriptSrc = [
+      "'self'",
+      "'sha256-BfiRF79YTMIhUTsnbj3z9K8Gsr7PmtZ54AkXjt0sdlg='",
+      "https://checkout.razorpay.com",
+      ...(isProd ? [] : ["'unsafe-eval'"]),
+    ].join(" ");
+    const connectSrc = [
+      "'self'",
+      apiBase,
+      apiWsBase,
+      supabaseUrl,
+      supabaseWs,
+      "https://api.razorpay.com",
+      "https://lumberjack.razorpay.com",
+      "https://checkout.razorpay.com",
+      ...(isProd ? [] : ["http://localhost:8000", "ws://localhost:8000"]),
+    ].join(" ");
+    const csp = [
+      "default-src 'self'",
+      `script-src ${scriptSrc}`,
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
+      "font-src 'self' data:",
+      `connect-src ${connectSrc}`,
+      "frame-src https://api.razorpay.com https://checkout.razorpay.com",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "object-src 'none'",
+      ...(isProd ? ["upgrade-insecure-requests"] : []),
+    ].join("; ");
+
     return [
       {
         source: "/(.*)",
         headers: [
+          { key: "Content-Security-Policy", value: csp },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-XSS-Protection", value: "0" },
@@ -78,7 +113,7 @@ const nextConfig = {
         destination: `${apiBase}/api/v1/:path*`,
       },
       {
-        source: "/api/:path((?!v1/).*)",
+        source: "/api/:path((?!v1/|internal/).*)",
         destination: `${apiBase}/api/:path*`,
       },
     ];

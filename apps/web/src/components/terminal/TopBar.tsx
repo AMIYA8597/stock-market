@@ -9,7 +9,7 @@ import { systemApi, tradingApi, fetchApi } from "@/lib/api-client";
 import { useUIStore } from "@/stores/ui-store";
 import type { SignalResponse } from "@/types/intelligence";
 import { useTradingStore } from "@/stores/tradingStore";
-import { Skeleton, createLogger } from "@neuroquant/ui";
+import { ConfirmDialog, Skeleton, createLogger } from "@neuroquant/ui";
 
 const log = createLogger("TopBar");
 import { useToastStore } from "@/stores/toast-store";
@@ -82,7 +82,8 @@ export default function TopBar({
   const { tradingMode } = useTradingStore();
   const { refetch: fetchStatus } = useTradingModeQuery();
   const { data: brokerStatus } = useBrokerStatusQuery();
-  const { mutateAsync: triggerKillSwitch } = useTriggerKillSwitchMutation();
+  const { mutateAsync: triggerKillSwitch, isPending: killSwitchPending } = useTriggerKillSwitchMutation();
+  const [killSwitchConfirmOpen, setKillSwitchConfirmOpen] = useState(false);
   // Only report what the backend's Upstox service actually says; anything
   // unknown (request failed, not signed in) shows as disconnected.
   const connectionStatus: string = brokerStatus?.connection_status ?? "disconnected";
@@ -451,9 +452,30 @@ export default function TopBar({
 
         <button
           type="button"
-          onClick={async () => {
+          onClick={() => setKillSwitchConfirmOpen(true)}
+          className={`inline-flex items-center gap-1 rounded border px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider transition terminal:px-2 ${
+            tradingMode === "LIVE"
+              ? "border-[#FF3B5C] bg-[rgba(255,59,92,0.18)] text-[#FF3B5C] motion-safe:animate-pulse"
+              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-muted)]"
+          }`}
+          title="Emergency Kill Switch: immediately reverts to PAPER and cancels simulation orders"
+        >
+          🚨 <span className="hidden terminal:inline">Kill Switch </span>({tradingMode})
+        </button>
+
+        <ConfirmDialog
+          open={killSwitchConfirmOpen}
+          onOpenChange={setKillSwitchConfirmOpen}
+          title="Activate Emergency Kill Switch?"
+          description="This will immediately force trading mode back to PAPER and cancel all pending simulation orders. Continue?"
+          confirmLabel="Activate Kill Switch"
+          cancelLabel="Cancel"
+          variant="destructive"
+          isLoading={killSwitchPending}
+          onConfirm={async () => {
             try {
               await triggerKillSwitch();
+              setKillSwitchConfirmOpen(false);
               useToastStore.getState().pushToast({
                 title: "Emergency Kill Switch Activated",
                 message: "Trading mode forced to PAPER. Pending simulation orders cancelled.",
@@ -469,15 +491,7 @@ export default function TopBar({
               });
             }
           }}
-          className={`inline-flex items-center gap-1 rounded border px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider transition terminal:px-2 ${
-            tradingMode === "LIVE"
-              ? "border-[#FF3B5C] bg-[rgba(255,59,92,0.18)] text-[#FF3B5C] motion-safe:animate-pulse"
-              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-muted)]"
-          }`}
-          title="Emergency Kill Switch: immediately reverts to PAPER and cancels simulation orders"
-        >
-          🚨 <span className="hidden terminal:inline">Kill Switch </span>({tradingMode})
-        </button>
+        />
 
         <button
           type="button"

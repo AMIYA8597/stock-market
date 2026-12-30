@@ -33,6 +33,9 @@ async def authenticate_ws(
     # 1. Check HMAC-signed ticket with atomic single-use nonce consumption
     hmac_user_id = verify_ws_ticket(token)
     if hmac_user_id:
+        from app.core.config import get_settings
+
+        settings = get_settings()
         try:
             from app.database.redis_client import get_redis_client
 
@@ -42,12 +45,16 @@ async def authenticate_ws(
             marked = await redis.set(
                 f"ws:ticket:used:{digest}", "1", ex=_TICKET_USED_TTL_SECONDS, nx=True
             )
-            if marked is False:
+            if not marked:
                 logger.warning("WS ticket replay rejected")
                 await websocket.close(code=1008, reason="Ticket already used")
                 return None
         except Exception as exc:
-            logger.debug(f"WS ticket replay check skipped: {exc}")
+            if settings.is_production:
+                logger.error(f"WS ticket replay check failed in production (fail closed): {exc}")
+                await websocket.close(code=1011, reason="Authentication service unavailable")
+                return None
+            logger.debug(f"WS ticket replay check skipped in non-prod: {exc}")
         return hmac_user_id
 
     # 2. Check Redis-stored ticket (atomic GETDEL)

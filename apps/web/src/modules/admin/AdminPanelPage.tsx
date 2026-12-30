@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { MoreHorizontal, Search } from "lucide-react";
 import { Badge } from "@neuroquant/ui";
-import { DataTable, type Column } from "@neuroquant/ui";
+import { ConfirmDialog, DataTable, type Column } from "@neuroquant/ui";
 import {
   Dropdown,
   DropdownContent,
@@ -42,12 +42,19 @@ export function AdminPanelPage(): JSX.Element {
   const { data: apiUsers = [] } = useAdminUsersQuery();
   const { data: content = { posts: [] } } = useAdminContentQuery();
   const updateRoleMutation = useUpdateUserRoleMutation();
+  const [pendingRoleChange, setPendingRoleChange] = useState<{
+    user: AdminUser;
+    nextRole: "USER" | "ADMIN";
+  } | null>(null);
 
-  const handleRoleChange = (user: AdminUser, nextRole: "USER" | "ADMIN") => {
+  const confirmRoleChange = () => {
+    if (!pendingRoleChange) return;
+    const { user, nextRole } = pendingRoleChange;
     updateRoleMutation.mutate(
       { userId: user.id, role: nextRole },
       {
         onSuccess: () => {
+          setPendingRoleChange(null);
           pushToast({
             tone: "success",
             title: "Role updated",
@@ -165,7 +172,7 @@ export function AdminPanelPage(): JSX.Element {
               </button>
             </DropdownTrigger>
             <DropdownContent align="end">
-              <DropdownItem onSelect={() => handleRoleChange(row, nextRole)}>
+              <DropdownItem onSelect={() => setPendingRoleChange({ user: row, nextRole })}>
                 {nextRole === "ADMIN" ? "Promote to Admin" : "Demote to Analyst"}
               </DropdownItem>
             </DropdownContent>
@@ -244,6 +251,25 @@ export function AdminPanelPage(): JSX.Element {
           </TabsContent>
         </Tabs>
       </CardContent>
+      <ConfirmDialog
+        open={pendingRoleChange !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRoleChange(null);
+        }}
+        title="Confirm role change"
+        description={
+          pendingRoleChange
+            ? `Change ${pendingRoleChange.user.email} to ${pendingRoleChange.nextRole === "ADMIN" ? "Admin" : "Analyst"}?`
+            : ""
+        }
+        confirmLabel={
+          pendingRoleChange?.nextRole === "ADMIN" ? "Promote to Admin" : "Demote to Analyst"
+        }
+        cancelLabel="Cancel"
+        variant="destructive"
+        isLoading={updateRoleMutation.isPending}
+        onConfirm={confirmRoleChange}
+      />
     </Card>
   );
 }

@@ -186,13 +186,21 @@ The Brier score measures calibration quality (how close predicted probabilities 
     print(f"DM Stat:   {dm_stat:.4f} | P-value:   {p_val:.6f}")
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--conversation-id", default="c84188db-56e3-41da-a280-838b3405e70a")
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Directory to write walk_forward_report.md (defaults to BACKTEST_REPORT_DIR or backend/data/reports).",
+    )
     args, unknown = parser.parse_known_args()
 
-    # Save report to artifacts directory
-    artifact_dir = Path("C:/Users/USER/.gemini/antigravity/brain") / args.conversation_id
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    report_path = artifact_dir / "walk_forward_report.md"
+    import os
+
+    output_dir = args.output_dir or os.environ.get(
+        "BACKTEST_REPORT_DIR", str(project_root / "data" / "reports")
+    )
+    report_dir = Path(output_dir).resolve()
+    report_dir.mkdir(parents=True, exist_ok=True)
+    report_path = report_dir / "walk_forward_report.md"
 
     with open(report_path, "w") as f:
         f.write(report_content)

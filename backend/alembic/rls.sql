@@ -1,7 +1,16 @@
--- RLS Helpers
+-- =============================================================================
+-- NeuroQuant Canonical PostgreSQL Row-Level Security (RLS) Policy Definition
+-- Standardized Session GUCs (set by backend/app/core/security.py:set_rls_context):
+--   - app.user_id   : UUID string of the authenticated internal users.id
+--   - app.auth_id   : Supabase auth.users UUID string
+--   - app.is_system : 'true' for trusted background/system tasks, else 'false'
+-- Idempotent: safe to run repeatedly on live databases.
+-- =============================================================================
+
+-- RLS Helper Functions
 CREATE OR REPLACE FUNCTION current_auth_id() RETURNS text AS $$
 BEGIN
-    RETURN current_setting('app.auth_id', true);
+    RETURN NULLIF(current_setting('app.auth_id', true), '');
 EXCEPTION WHEN OTHERS THEN
     RETURN NULL;
 END;
@@ -9,7 +18,7 @@ $$ LANGUAGE plpgsql STABLE;
 
 CREATE OR REPLACE FUNCTION current_user_id() RETURNS uuid AS $$
 BEGIN
-    RETURN current_setting('app.user_id', true)::uuid;
+    RETURN NULLIF(current_setting('app.user_id', true), '')::uuid;
 EXCEPTION WHEN OTHERS THEN
     RETURN NULL;
 END;
@@ -23,40 +32,7 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$ LANGUAGE plpgsql STABLE;
 
--- RLS Enablement
-ALTER TABLE users ENABLE ROW LEVEL SECURITY;
-ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE org_members ENABLE ROW LEVEL SECURITY;
-ALTER TABLE usage_counters ENABLE ROW LEVEL SECURITY;
-ALTER TABLE api_keys ENABLE ROW LEVEL SECURITY;
-ALTER TABLE invitations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE exchanges ENABLE ROW LEVEL SECURITY;
-ALTER TABLE instruments ENABLE ROW LEVEL SECURITY;
-ALTER TABLE instrument_aliases ENABLE ROW LEVEL SECURITY;
-ALTER TABLE market_calendar ENABLE ROW LEVEL SECURITY;
-ALTER TABLE ohlcv ENABLE ROW LEVEL SECURITY;
-ALTER TABLE quote_snapshots ENABLE ROW LEVEL SECURITY;
-ALTER TABLE ingestion_runs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE data_quality_events ENABLE ROW LEVEL SECURITY;
-ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
-ALTER TABLE datasets ENABLE ROW LEVEL SECURITY;
-ALTER TABLE experiments ENABLE ROW LEVEL SECURITY;
-ALTER TABLE model_registry ENABLE ROW LEVEL SECURITY;
-ALTER TABLE predictions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE paper_accounts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE paper_ledger_entries ENABLE ROW LEVEL SECURITY;
-ALTER TABLE plans ENABLE ROW LEVEL SECURITY;
-ALTER TABLE plan_entitlements ENABLE ROW LEVEL SECURITY;
-ALTER TABLE organization_subscriptions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE payment_events ENABLE ROW LEVEL SECURITY;
-
--- Base grants for nq_api. The role is created here (if missing) rather than
--- assumed to pre-exist: nothing else in this repo ever creates it, so
--- running this against any fresh database (including a brand new Supabase
--- project) failed with `role "nq_api" does not exist` before this existed.
--- No LOGIN/password is set here -- add those with ALTER ROLE when you
--- actually want a connection to run as this least-privilege role instead
--- of the default postgres/pooler user.
+-- Ensure least-privilege role nq_api exists
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nq_api') THEN
@@ -69,54 +45,242 @@ GRANT USAGE ON SCHEMA public TO nq_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nq_api;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nq_api;
 
--- Policies
+-- Enable RLS across ALL 48 application tables (idempotent)
+DO $$
+DECLARE
+    tbl text;
+    all_tables text[] := ARRAY[
+        -- Identity & Org
+        'users', 'organizations', 'org_members', 'usage_counters', 'api_keys', 'invitations',
+        -- Market Data & Reference
+        'exchanges', 'instruments', 'instrument_aliases', 'market_calendar', 'ohlcv', 'quote_snapshots',
+        -- Operational & Audit
+        'ingestion_runs', 'data_quality_events', 'audit_log', 'idempotency_keys',
+        -- Research & ML
+        'datasets', 'experiments', 'model_registry', 'predictions', 'model_explanations',
+        'feature_vectors', 'regime_states', 'model_artifacts', 'model_metrics', 'ml_predictions',
+        'ensemble_signals', 'news_sentiment', 'blog_posts',
+        -- Ledger & Paper Trading
+        'paper_accounts', 'paper_ledger_entries', 'paper_wallets', 'paper_orders', 'paper_positions',
+        -- User Features & Auth Security
+        'alerts', 'alert_events', 'backtest_jobs', 'auto_trade_settings',
+        'notifications', 'trade_journals', 'user_watchlists',
+        'email_otps', 'email_jobs', 'csrf_tokens',
+        -- Billing
+        'plans', 'plan_entitlements', 'organization_subscriptions', 'payment_events'
+    ];
+BEGIN
+    FOREACH tbl IN ARRAY all_tables LOOP
+        IF to_regclass('public.' || tbl) IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+        END IF;
+    END LOOP;
+END
+$$;
 
--- Users
-CREATE POLICY users_system ON users FOR ALL USING (is_system());
-CREATE POLICY users_self ON users FOR ALL USING (auth_id = current_auth_id());
+-- Append-only audit log enforcement
+DO $$
+BEGIN
+    IF to_regclass('public.audit_log') IS NOT NULL THEN
+        REVOKE UPDATE, DELETE ON public.audit_log FROM nq_api;
+    END IF;
+END
+$$;
 
--- Organizations
-CREATE POLICY org_system ON organizations FOR ALL USING (is_system());
-CREATE POLICY org_member ON organizations FOR SELECT USING (id IN (SELECT organization_id FROM org_members WHERE user_id = current_user_id()));
+-- Helper block: recreate policies cleanly and idempotently
+DO $$
+DECLARE
+    tbl text;
+    public_read_tables text[] := ARRAY[
+        'exchanges', 'instruments', 'instrument_aliases', 'market_calendar', 'ohlcv', 'quote_snapshots',
+        'ingestion_runs', 'data_quality_events', 'datasets', 'experiments', 'model_registry',
+        'predictions', 'model_explanations', 'plans', 'plan_entitlements', 'blog_posts',
+        'news_sentiment', 'ensemble_signals', 'feature_vectors', 'regime_states',
+        'model_artifacts', 'model_metrics', 'ml_predictions'
+    ];
+    user_owned_tables text[] := ARRAY[
+        'paper_wallets', 'paper_orders', 'paper_positions', 'paper_accounts',
+        'backtest_jobs', 'auto_trade_settings', 'notifications', 'trade_journals',
+        'user_watchlists', 'csrf_tokens'
+    ];
+    system_only_tables text[] := ARRAY[
+        'email_otps', 'email_jobs', 'payment_events', 'idempotency_keys'
+    ];
+BEGIN
+    -- 1. Public-read / System-write tables
+    FOREACH tbl IN ARRAY public_read_tables LOOP
+        IF to_regclass('public.' || tbl) IS NOT NULL THEN
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_system', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_read', tbl);
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR ALL USING (is_system()) WITH CHECK (is_system())',
+                tbl || '_system', tbl
+            );
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR SELECT USING (true)',
+                tbl || '_read', tbl
+            );
+        END IF;
+    END LOOP;
 
--- Org Members
-CREATE POLICY org_members_system ON org_members FOR ALL USING (is_system());
-CREATE POLICY org_members_self ON org_members FOR SELECT USING (user_id = current_user_id());
+    -- 2. User-owned tables: full CRUD limited to owning user_id (or system)
+    FOREACH tbl IN ARRAY user_owned_tables LOOP
+        IF to_regclass('public.' || tbl) IS NOT NULL THEN
+            EXECUTE format('DROP POLICY IF EXISTS system_all ON public.%I', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'select_own_' || tbl, tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_system', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_select_own', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_insert_own', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_update_own', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_delete_own', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS accounts_system ON public.%I', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS accounts_self ON public.%I', tbl);
 
--- Market Data (Public/System)
-CREATE POLICY market_system ON exchanges FOR ALL USING (is_system());
-CREATE POLICY market_read_exchanges ON exchanges FOR SELECT USING (true);
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR ALL USING (is_system()) WITH CHECK (is_system())',
+                tbl || '_system', tbl
+            );
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR SELECT USING (user_id = current_user_id())',
+                tbl || '_select_own', tbl
+            );
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR INSERT WITH CHECK (user_id = current_user_id())',
+                tbl || '_insert_own', tbl
+            );
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR UPDATE USING (user_id = current_user_id()) WITH CHECK (user_id = current_user_id())',
+                tbl || '_update_own', tbl
+            );
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR DELETE USING (user_id = current_user_id())',
+                tbl || '_delete_own', tbl
+            );
+        END IF;
+    END LOOP;
 
-CREATE POLICY inst_system ON instruments FOR ALL USING (is_system());
-CREATE POLICY inst_read ON instruments FOR SELECT USING (true);
+    -- 3. System-only internal tables
+    FOREACH tbl IN ARRAY system_only_tables LOOP
+        IF to_regclass('public.' || tbl) IS NOT NULL THEN
+            EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_system', tbl);
+            EXECUTE format(
+                'CREATE POLICY %I ON public.%I FOR ALL USING (is_system()) WITH CHECK (is_system())',
+                tbl || '_system', tbl
+            );
+        END IF;
+    END LOOP;
+END
+$$;
 
-CREATE POLICY alias_system ON instrument_aliases FOR ALL USING (is_system());
-CREATE POLICY alias_read ON instrument_aliases FOR SELECT USING (true);
+-- 4. Explicit policies for identity, org-scoped, ledger, alerts, billing, and audit_log
 
-CREATE POLICY cal_system ON market_calendar FOR ALL USING (is_system());
-CREATE POLICY cal_read ON market_calendar FOR SELECT USING (true);
+-- users
+DROP POLICY IF EXISTS users_system ON public.users;
+DROP POLICY IF EXISTS users_self ON public.users;
+CREATE POLICY users_system ON public.users FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY users_self ON public.users FOR ALL
+    USING (auth_id = current_auth_id() OR id = current_user_id())
+    WITH CHECK (auth_id = current_auth_id() OR id = current_user_id());
 
-CREATE POLICY ohlcv_system ON ohlcv FOR ALL USING (is_system());
-CREATE POLICY ohlcv_read ON ohlcv FOR SELECT USING (true);
+-- organizations
+DROP POLICY IF EXISTS org_system ON public.organizations;
+DROP POLICY IF EXISTS org_member ON public.organizations;
+CREATE POLICY org_system ON public.organizations FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY org_member ON public.organizations FOR SELECT
+    USING (id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
 
-CREATE POLICY quote_system ON quote_snapshots FOR ALL USING (is_system());
-CREATE POLICY quote_read ON quote_snapshots FOR SELECT USING (true);
+-- org_members
+DROP POLICY IF EXISTS org_members_system ON public.org_members;
+DROP POLICY IF EXISTS org_members_self ON public.org_members;
+CREATE POLICY org_members_system ON public.org_members FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY org_members_self ON public.org_members FOR SELECT
+    USING (
+        user_id = current_user_id()
+        OR organization_id IN (SELECT om.organization_id FROM public.org_members om WHERE om.user_id = current_user_id() AND om.status = 'active')
+    );
 
-CREATE POLICY ingestion_system ON ingestion_runs FOR ALL USING (is_system());
-CREATE POLICY ingestion_read ON ingestion_runs FOR SELECT USING (true);
+-- usage_counters
+DROP POLICY IF EXISTS usage_counters_system ON public.usage_counters;
+DROP POLICY IF EXISTS usage_counters_read ON public.usage_counters;
+CREATE POLICY usage_counters_system ON public.usage_counters FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY usage_counters_read ON public.usage_counters FOR SELECT
+    USING (
+        user_id = current_user_id()
+        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+    );
 
-CREATE POLICY datasets_system ON datasets FOR ALL USING (is_system());
-CREATE POLICY datasets_read ON datasets FOR SELECT USING (true);
+-- api_keys
+DROP POLICY IF EXISTS api_keys_system ON public.api_keys;
+DROP POLICY IF EXISTS api_keys_select ON public.api_keys;
+DROP POLICY IF EXISTS api_keys_admin_write ON public.api_keys;
+CREATE POLICY api_keys_system ON public.api_keys FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY api_keys_select ON public.api_keys FOR SELECT
+    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
+CREATE POLICY api_keys_admin_write ON public.api_keys FOR ALL
+    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')))
+    WITH CHECK (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')));
 
-CREATE POLICY models_system ON model_registry FOR ALL USING (is_system());
-CREATE POLICY models_read ON model_registry FOR SELECT USING (true);
+-- invitations
+DROP POLICY IF EXISTS invitations_system ON public.invitations;
+DROP POLICY IF EXISTS invitations_select ON public.invitations;
+DROP POLICY IF EXISTS invitations_admin_write ON public.invitations;
+CREATE POLICY invitations_system ON public.invitations FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY invitations_select ON public.invitations FOR SELECT
+    USING (
+        organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+        OR lower(email) = (SELECT lower(u.email) FROM public.users u WHERE u.id = current_user_id())
+    );
+CREATE POLICY invitations_admin_write ON public.invitations FOR ALL
+    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')))
+    WITH CHECK (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN')));
 
-CREATE POLICY predictions_system ON predictions FOR ALL USING (is_system());
-CREATE POLICY predictions_read ON predictions FOR SELECT USING (true);
+-- organization_subscriptions
+DROP POLICY IF EXISTS org_subscriptions_system ON public.organization_subscriptions;
+DROP POLICY IF EXISTS org_subscriptions_select ON public.organization_subscriptions;
+CREATE POLICY org_subscriptions_system ON public.organization_subscriptions FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY org_subscriptions_select ON public.organization_subscriptions FOR SELECT
+    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
 
--- Ledger
-CREATE POLICY ledger_system ON paper_ledger_entries FOR ALL USING (is_system());
-CREATE POLICY ledger_read ON paper_ledger_entries FOR SELECT USING (account_id IN (SELECT id FROM paper_accounts WHERE user_id = current_user_id()));
+-- paper_ledger_entries
+DROP POLICY IF EXISTS ledger_system ON public.paper_ledger_entries;
+DROP POLICY IF EXISTS ledger_read ON public.paper_ledger_entries;
+DROP POLICY IF EXISTS ledger_insert ON public.paper_ledger_entries;
+CREATE POLICY ledger_system ON public.paper_ledger_entries FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY ledger_read ON public.paper_ledger_entries FOR SELECT
+    USING (account_id IN (SELECT id FROM public.paper_accounts WHERE user_id = current_user_id()));
+CREATE POLICY ledger_insert ON public.paper_ledger_entries FOR INSERT
+    WITH CHECK (account_id IN (SELECT id FROM public.paper_accounts WHERE user_id = current_user_id()));
 
-CREATE POLICY accounts_system ON paper_accounts FOR ALL USING (is_system());
-CREATE POLICY accounts_self ON paper_accounts FOR ALL USING (user_id = current_user_id());
+-- alerts
+DROP POLICY IF EXISTS alerts_system ON public.alerts;
+DROP POLICY IF EXISTS alerts_own_all ON public.alerts;
+CREATE POLICY alerts_system ON public.alerts FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY alerts_own_all ON public.alerts FOR ALL
+    USING (
+        user_id = current_user_id()
+        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+    )
+    WITH CHECK (
+        user_id = current_user_id()
+        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active')
+    );
+
+-- alert_events
+DROP POLICY IF EXISTS alert_events_system ON public.alert_events;
+DROP POLICY IF EXISTS alert_events_select ON public.alert_events;
+CREATE POLICY alert_events_system ON public.alert_events FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY alert_events_select ON public.alert_events FOR SELECT
+    USING (organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active'));
+
+-- audit_log (append-only for nq_api)
+DROP POLICY IF EXISTS audit_log_system ON public.audit_log;
+DROP POLICY IF EXISTS audit_log_select ON public.audit_log;
+DROP POLICY IF EXISTS audit_log_insert ON public.audit_log;
+CREATE POLICY audit_log_system ON public.audit_log FOR ALL USING (is_system()) WITH CHECK (is_system());
+CREATE POLICY audit_log_select ON public.audit_log FOR SELECT
+    USING (
+        actor_user_id = current_user_id()
+        OR organization_id IN (SELECT organization_id FROM public.org_members WHERE user_id = current_user_id() AND status = 'active' AND upper(role) IN ('OWNER', 'ADMIN'))
+    );
+CREATE POLICY audit_log_insert ON public.audit_log FOR INSERT
+    WITH CHECK (is_system() OR actor_user_id = current_user_id() OR actor_user_id IS NULL);

@@ -127,6 +127,7 @@ export async function fetchApi<T>(
   try {
     response = await fetch(url, {
       ...options,
+      credentials: options.credentials ?? "include",
       headers,
       signal: controller.signal,
     });
@@ -181,12 +182,6 @@ export const authApi = {
       method: "POST",
       credentials: "include",
       body: JSON.stringify(data),
-    });
-  },
-  checkEmail(email: string): Promise<{ exists: boolean }> {
-    return fetchApi("/auth/check-email", {
-      method: "POST",
-      body: JSON.stringify({ email }),
     });
   },
   login(data: { email: string; password: string }): Promise<TokenResponse> {

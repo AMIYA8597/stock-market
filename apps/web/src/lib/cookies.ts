@@ -83,7 +83,7 @@ export function buildSupabaseCookieOptions(
   return {
     ...options,
     path: options.path ?? '/',
-    httpOnly: config.httpOnly ?? false,
+    httpOnly: config.httpOnly ?? true,
     sameSite: normalizeSameSite(options.sameSite),
     secure: isSecureCookieContext(request) || Boolean(options.secure),
     ...(maxAge !== undefined ? { maxAge } : {}),

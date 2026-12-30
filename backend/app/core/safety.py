@@ -52,8 +52,12 @@ def apply_kill_switch_broadcast(parsed: dict[str, Any]) -> None:
 
 
 def _env_force_disabled() -> bool:
-    raw = os.getenv("AUTOTRADE_ENABLED", "true").strip().lower()
-    return raw in {"0", "false", "no", "off"}
+    from app.core.config import get_settings
+
+    raw = os.getenv("AUTOTRADE_ENABLED")
+    if raw is not None:
+        return raw.strip().lower() in {"0", "false", "no", "off"}
+    return not bool(get_settings().AUTOTRADE_ENABLED)
 
 
 def is_kill_switch_active_cached() -> bool:
@@ -83,17 +87,22 @@ async def get_kill_switch_status() -> dict[str, Any]:
                 }
                 _local_state.update(state)
         else:
-            # Key missing/deleted in Redis means kill switch is disengaged —
-            # clear local mirror so replicas never stay stuck ON after reset.
-            state = {
-                "active": False,
-                "reason": None,
-                "triggered_by": None,
-                "triggered_at": None,
-            }
-            _local_state.update(state)
+            # Fail-safe: NEVER auto-disengage the kill switch on Redis key miss.
+            # Disengaging requires an explicit call to reset_kill_switch().
+            if _local_state.get("active"):
+                logger.warning("kill_switch_redis_key_missing_keeping_engaged")
+            state = dict(_local_state)
     except Exception as exc:
         logger.warning("kill_switch_redis_read_failed", error=str(exc))
+        from app.core.config import get_settings
+
+        if get_settings().is_production:
+            state = {
+                "active": True,
+                "reason": "redis_unavailable_fail_closed",
+                "triggered_by": "system",
+                "triggered_at": datetime.now(UTC).isoformat(),
+            }
 
     effective_active = env_disabled or bool(state["active"])
     _sync_metric(effective_active)

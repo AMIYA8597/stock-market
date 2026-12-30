@@ -326,7 +326,10 @@ def main():
         }
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--conversation-id", default="c84188db-56e3-41da-a280-838b3405e70a")
+    parser.add_argument(
+        "--output-dir",
+        default=os.environ.get("BACKTEST_REPORT_DIR", str(project_root / "data" / "reports")),
+    )
     args, unknown = parser.parse_known_args()
 
     # Save metrics JSON to backend/data/models
@@ -339,9 +342,9 @@ def main():
     print(f"Metrics JSON saved to {metrics_json_path}")
 
     print("\nWriting individual model backtest report...")
-    artifact_dir = pathlib.Path("C:/Users/USER/.gemini/antigravity/brain") / args.conversation_id
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    report_path = artifact_dir / "individual_model_backtest_report.md"
+    report_dir = pathlib.Path(args.output_dir).resolve()
+    report_dir.mkdir(parents=True, exist_ok=True)
+    report_path = report_dir / "individual_model_backtest_report.md"
 
     with open(report_path, "w") as f:
         f.write(report_output)

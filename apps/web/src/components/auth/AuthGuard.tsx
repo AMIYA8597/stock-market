@@ -10,6 +10,16 @@ interface AuthGuardProps {
   fallback?: ReactNode;
 }
 
+function sanitizeNextPath(raw: string | null | undefined): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) {
+    return "/dashboard";
+  }
+  if (/[\u0000-\u001f\u007f]/.test(raw) || raw.includes("..") || raw.includes("://")) {
+    return "/dashboard";
+  }
+  return raw;
+}
+
 export function AuthGuard({ children, fallback }: AuthGuardProps): JSX.Element {
   const { isAuthenticated, isLoading, user, error } = useAuth();
   const router = useRouter();
@@ -17,7 +27,8 @@ export function AuthGuard({ children, fallback }: AuthGuardProps): JSX.Element {
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
-      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+      const safeNext = sanitizeNextPath(pathname);
+      router.replace(`/login?nq_next=${encodeURIComponent(safeNext)}`);
     }
   }, [isLoading, isAuthenticated, router, pathname, error, user]);
 
