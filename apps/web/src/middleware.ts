@@ -3,7 +3,12 @@ import { createServerClient } from '@supabase/ssr';
 import type { User } from '@supabase/supabase-js';
 import createMiddleware from 'next-intl/middleware';
 import { routing } from './i18n/routing';
-import { getLocalSession, verifySupabaseJwt } from './lib/auth-session';
+import {
+  NQ_SESSION_ACCESS_COOKIE,
+  NQ_SESSION_REFRESH_COOKIE,
+  getLocalSession,
+  verifySupabaseJwt,
+} from './lib/auth-session';
 import {
   DEFAULT_REDIRECT_COOKIE_MAX_AGE_SECONDS,
   buildServerCookieOptions,
@@ -180,6 +185,8 @@ export async function middleware(request: NextRequest) {
       buildServerCookieOptions({ maxAge: DEFAULT_REDIRECT_COOKIE_MAX_AGE_SECONDS }, request),
     );
     if (hadInvalidOrExpiredCookie) {
+      deleteCookieWithAttrs(redirect, NQ_SESSION_ACCESS_COOKIE, request, { httpOnly: true });
+      deleteCookieWithAttrs(redirect, NQ_SESSION_REFRESH_COOKIE, request, { httpOnly: true });
       const allCookies = request.cookies.getAll();
       allCookies
         .filter((c) => c.name.startsWith('sb-') && c.name.includes('-auth-token'))

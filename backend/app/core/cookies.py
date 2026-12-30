@@ -155,6 +155,19 @@ def verify_cookie_csrf_origin(
         request.headers.get("referer")
     )
     if not origin:
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site in {"same-origin", "same-site"}:
+            return
+        if sec_fetch_site:
+            logger.warning(
+                "csrf_sec_fetch_site_rejected sec_fetch_site=%s path=%s",
+                sec_fetch_site,
+                request.url.path,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-site cookie-authenticated request rejected.",
+            )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Missing Origin/Referer header for cookie-authenticated request.",

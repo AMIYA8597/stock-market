@@ -211,6 +211,8 @@ class XGBoostDirectionalClassifier:
                 # If state is a raw XGBoostDirectionalClassifier instance
                 inst = state
             return inst
+        except ValueError:
+            raise
         except Exception as e:
             logger.error(f"Failed to load XGBoost model from {path}: {e}")
             return None

@@ -51,11 +51,13 @@ CREATE OR REPLACE FUNCTION current_user_admin_org_ids() RETURNS SETOF uuid AS $$
       AND upper(role) IN ('OWNER', 'ADMIN');
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
--- Ensure least-privilege role nq_api exists
+-- Ensure least-privilege role nq_api exists with explicit non-privileged attributes
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'nq_api') THEN
-        CREATE ROLE nq_api;
+        CREATE ROLE nq_api NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+    ELSE
+        ALTER ROLE nq_api NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
     END IF;
 END
 $$;
@@ -64,7 +66,14 @@ GRANT USAGE ON SCHEMA public TO nq_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nq_api;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nq_api;
 
--- Enable RLS across ALL 48 application tables (idempotent)
+-- Least-privilege defaults for any future tables/sequences/functions in public
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM nq_api;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM nq_api;
+
+-- Enable & FORCE RLS across ALL 48 application tables (idempotent)
 DO $$
 DECLARE
     tbl text;
@@ -92,6 +101,7 @@ BEGIN
     FOREACH tbl IN ARRAY all_tables LOOP
         IF to_regclass('public.' || tbl) IS NOT NULL THEN
             EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+            EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', tbl);
         END IF;
     END LOOP;
 END
@@ -302,4 +312,7 @@ CREATE POLICY audit_log_select ON public.audit_log FOR SELECT
         OR organization_id IN (SELECT current_user_admin_org_ids())
     );
 CREATE POLICY audit_log_insert ON public.audit_log FOR INSERT
-    WITH CHECK (is_system() OR actor_user_id = current_user_id() OR actor_user_id IS NULL);
+    WITH CHECK (
+        current_setting('app.is_system', true) = 'true'
+        OR actor_user_id::text = current_setting('app.user_id', true)
+    );

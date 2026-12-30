@@ -243,6 +243,8 @@ class LSTMAttentionClassifier:
                 inst.model = LSTMAttentionNet(input_dim=len(inst.features))
                 inst.model.load_state_dict(state["model_state_dict"])
             return inst
+        except ValueError:
+            raise
         except Exception as e:
             logger.error(f"Failed to load LSTM model from {path}: {e}")
             return None

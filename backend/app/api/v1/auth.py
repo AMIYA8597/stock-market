@@ -680,10 +680,8 @@ async def login(
         )
 
     if not user.email_verified:
-        raise HTTPException(
-            status_code=403,
-            detail="Please verify your email before signing in. Check your inbox for the verification code, or request a new one.",
-        )
+        # Uniform 401 prevents account enumeration (never hint an email exists but is unverified).
+        raise invalid_credentials
 
     if is_test_mode():
         if not user.password_hash or not verify_password(payload.password, user.password_hash):

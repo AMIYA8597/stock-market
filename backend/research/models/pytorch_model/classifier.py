@@ -291,6 +291,8 @@ class LSTMDirectionalClassifier:
             inst.features = state.get("features", inst.features)
             inst.model_state_dict = state.get("model_state_dict")
             return inst
+        except ValueError:
+            raise
         except Exception as e:
             logger.error(f"Failed to load LSTM model from {path}: {e}")
             return None

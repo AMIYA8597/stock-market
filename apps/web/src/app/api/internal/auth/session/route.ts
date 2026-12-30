@@ -11,12 +11,18 @@ const REFRESH_COOKIE = 'nq_session_refresh';
 
 function isSameOrigin(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
-  if (!origin) return true;
-  try {
-    return new URL(origin).origin === request.nextUrl.origin;
-  } catch {
-    return false;
+  if (origin) {
+    try {
+      return new URL(origin).origin === request.nextUrl.origin;
+    } catch {
+      return false;
+    }
   }
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  if (secFetchSite) {
+    return secFetchSite === 'same-origin' || secFetchSite === 'same-site';
+  }
+  return false;
 }
 
 export async function POST(request: NextRequest) {

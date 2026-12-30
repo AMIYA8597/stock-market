@@ -91,9 +91,9 @@ async def test_valid_registration_sends_otp_and_does_not_grant_immediate_access(
     email = _unique_email()
     await _register_and_capture_otp(auth_client, monkeypatch, email, STRONG_PASSWORD)
 
-    # Cannot log in until the OTP is verified.
+    # Cannot log in until the OTP is verified; returns uniform 401 to avoid account enumeration.
     login_resp = await auth_client.post("/api/v1/auth/login", json={"email": email, "password": STRONG_PASSWORD})
-    assert login_resp.status_code == 403
+    assert login_resp.status_code == 401
 
 
 async def test_registration_race_does_not_create_duplicate_accounts(auth_client: AsyncClient, monkeypatch: pytest.MonkeyPatch):

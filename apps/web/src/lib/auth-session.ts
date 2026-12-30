@@ -63,8 +63,15 @@ function getExpectedAuthCookieName(): string | null {
   }
 }
 
+export const NQ_SESSION_ACCESS_COOKIE = 'nq_session_access';
+export const NQ_SESSION_REFRESH_COOKIE = 'nq_session_refresh';
+
 /**
  * Extract the raw auth cookie candidate from the request.
+ *
+ * Prefers the hardened HttpOnly `nq_session_access` / `nq_session_refresh`
+ * cookies set by `/api/internal/auth/session`, falling back to Supabase's
+ * `sb-*-auth-token` cookie when present.
  *
  * SECURITY: This does NOT verify the JWT signature or trust any claims
  * inside the cookie. Callers MUST verify the token cryptographically via
@@ -72,6 +79,15 @@ function getExpectedAuthCookieName(): string | null {
  * granting access to protected routes.
  */
 export function getLocalSession(request: Pick<NextRequest, 'cookies'>): LocalSession | null {
+  const nqAccess = request.cookies.get(NQ_SESSION_ACCESS_COOKIE)?.value?.trim();
+  if (nqAccess) {
+    const nqRefresh = request.cookies.get(NQ_SESSION_REFRESH_COOKIE)?.value?.trim();
+    return {
+      access_token: nqAccess,
+      refresh_token: nqRefresh || undefined,
+    };
+  }
+
   const allCookies = request.cookies.getAll();
   const expectedBase = getExpectedAuthCookieName();
   const authCookie = allCookies.find((c) => {
@@ -153,20 +169,23 @@ async function fetchJwksKeys(jwksUrl: string): Promise<JwkKey[]> {
 }
 
 /**
- * Cryptographically verify a JWT signature and standard claims (`exp`, `nbf`, `sub`)
+ * Cryptographically verify a JWT signature and standard claims (`exp`, `nbf`, `sub`, `aud`, `iss`)
  * using Web Crypto (Edge & Node compatible).
  *
  * Supports:
  * - HS256 when `options.hmacSecret` (or `process.env.SUPABASE_JWT_SECRET`) is set.
  * - RS256 / ES256 via JWKS when `options.jwksUrl` (or `NEXT_PUBLIC_SUPABASE_URL`) is set.
  *
- * Always rejects unsigned (`alg: "none"`), malformed, expired, or forged tokens.
+ * Always rejects unsigned (`alg: "none"`), malformed, expired, wrong-audience,
+ * wrong-issuer, or forged tokens.
  */
 export async function verifySupabaseJwt(
   token: string,
   options: {
     hmacSecret?: string;
     jwksUrl?: string;
+    audience?: string;
+    issuer?: string;
     clockSkewSeconds?: number;
     nowSeconds?: number;
   } = {},
@@ -198,6 +217,28 @@ export async function verifySupabaseJwt(
   }
   if (typeof sub !== 'string' || !sub) {
     return null;
+  }
+
+  // Enforce `aud` claim against expected audience (default: Supabase 'authenticated').
+  const expectedAud = options.audience ?? 'authenticated';
+  const aud = payload.aud;
+  const audMatches =
+    typeof aud === 'string'
+      ? aud === expectedAud
+      : Array.isArray(aud) && aud.some((entry) => entry === expectedAud);
+  if (!audMatches) {
+    return null;
+  }
+
+  // Enforce `iss` claim against NEXT_PUBLIC_SUPABASE_URL/auth/v1 when configured.
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const expectedIss =
+    options.issuer ??
+    (supabaseUrl ? `${supabaseUrl.replace(/\/+$/, '')}/auth/v1` : undefined);
+  if (expectedIss) {
+    if (typeof payload.iss !== 'string' || payload.iss.replace(/\/+$/, '') !== expectedIss.replace(/\/+$/, '')) {
+      return null;
+    }
   }
 
   let signatureBytes: Uint8Array;

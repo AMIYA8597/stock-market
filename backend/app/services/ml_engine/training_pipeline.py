@@ -312,11 +312,14 @@ class TrainingPipeline:
             version_tag = f"{best_model_name.lower()}_{self.symbol}_{uuid.uuid4().hex[:8]}"
             artifact_path = os.path.join(artifact_dir, f"{version_tag}.pkl")
 
+            from app.core.artifact_integrity import safe_joblib_dump, write_artifact_manifest
+
             if hasattr(final_model, "save"):
                 final_model.save(artifact_path)
+                if os.path.isfile(artifact_path):
+                    write_artifact_manifest(artifact_path)
             else:
-                import joblib
-                joblib.dump(final_model, artifact_path)
+                safe_joblib_dump(final_model, artifact_path)
         else:
             artifact_path = ""
 
