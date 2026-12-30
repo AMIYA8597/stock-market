@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.core.structured_logging import request_id_var
+from app.core.logging import request_id_var
 from app.schemas.errors import ErrorCode, ErrorDetail, ErrorResponse
 
 logger = logging.getLogger(__name__)

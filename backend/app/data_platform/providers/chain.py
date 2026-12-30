@@ -2,10 +2,10 @@ import logging
 import time
 
 import pandas as pd
+from app.core.resilience import CircuitOpenError, circuit_breakers
 
 from app.core.config import get_settings
 from app.core.metrics import record_provider_call
-from app.core.resilience import CircuitOpenError, circuit_breakers
 from app.data_platform.providers.base import BaseProvider, ProviderError
 
 logger = logging.getLogger(__name__)

@@ -485,14 +485,30 @@ def check_slo_and_latency_monitoring_invariants() -> list[str]:
 
 
 def check_no_tracked_env_files() -> list[str]:
+    import subprocess
+
     errors: list[str] = []
-    for rel in (".env", "backend/.env", "apps/web/.env", "apps/web/.env.local"):
-        path = ROOT / rel
-        if path.exists():
-            # Verify via .gitignore rule coverage only; never read secret contents.
-            gitignore = _read(".gitignore")
-            if ".env" not in gitignore:
-                errors.append(".gitignore: missing .env exclusion rule")
+    gitignore = _read(".gitignore")
+    if ".env" not in gitignore:
+        errors.append(".gitignore: missing .env exclusion rule")
+
+    res = subprocess.run(
+        ["git", "ls-files"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode == 0:
+        for tracked in res.stdout.splitlines():
+            norm = tracked.strip().replace("\\", "/")
+            name = Path(norm).name
+            if name.startswith(".env") and not name.endswith(".example"):
+                errors.append(f"git tracked secret env file: {norm}")
+            elif name == "cloudrun-env.yaml":
+                errors.append(f"git tracked Cloud Run env file: {norm}")
+            elif name.endswith(".db") and not norm.startswith("data/samples/"):
+                errors.append(f"git tracked database file: {norm}")
     return errors
 
 

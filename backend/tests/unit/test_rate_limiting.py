@@ -78,21 +78,19 @@ async def test_backend_middleware_tiers_and_path_normalization(monkeypatch):
             return False, 0, 42
         return True, limit - 1, window
 
-    monkeypatch.setattr(mw, "is_test_mode", lambda: False)
-    monkeypatch.setattr(mw, "check_rate_limit_status", fake_status)
-    monkeypatch.setattr(
-        mw,
-        "settings",
-        types.SimpleNamespace(
-            API_V1_PREFIX="/api/v1",
-            DEFAULT_RATE_LIMIT="300/minute",
-            AUTH_RATE_LIMIT="10/minute",
-            SEARCH_RATE_LIMIT="60/minute",
-            WRITE_RATE_LIMIT="30/minute",
-            BACKEND_CORS_ORIGINS=[],
-            is_production=True,
-        ),
+    fake_settings = types.SimpleNamespace(
+        API_V1_PREFIX="/api/v1",
+        RATE_LIMIT_ENABLED=True,
+        DEFAULT_RATE_LIMIT="300/minute",
+        AUTH_RATE_LIMIT="10/minute",
+        SEARCH_RATE_LIMIT="60/minute",
+        WRITE_RATE_LIMIT="30/minute",
+        BACKEND_CORS_ORIGINS=[],
+        is_production=True,
     )
+    monkeypatch.setattr(mw, "check_rate_limit_status", fake_status)
+    monkeypatch.setattr(mw, "settings", fake_settings)
+    monkeypatch.setattr(mw, "get_settings", lambda: fake_settings)
 
     test_app = FastAPI()
     test_app.add_middleware(mw.RateLimitMiddleware)
@@ -223,17 +221,22 @@ async def test_gateway_redis_lua_eval_and_local_failover(monkeypatch):
 
 
 def test_middleware_cors_rejects_arbitrary_vercel_subdomain_in_prod(monkeypatch):
+    import app.main as main_mod
+
     monkeypatch.setattr(
-        mw,
-        "settings",
-        types.SimpleNamespace(
+        main_mod,
+        "get_settings",
+        lambda: types.SimpleNamespace(
             BACKEND_CORS_ORIGINS=["https://neuroquant-sm.vercel.app"],
+            CORS_ALLOW_METHODS=["GET", "POST"],
+            CORS_ALLOW_HEADERS=["Authorization", "Content-Type"],
             is_production=True,
         ),
     )
-    assert mw._is_allowed_origin("https://neuroquant-sm.vercel.app") is True
-    assert mw._is_allowed_origin("https://neuroquant-attacker.vercel.app") is False
-    assert mw._is_allowed_origin("http://localhost:3000") is False
+    wrapper = main_mod._CORSWrapper(lambda *_args, **_kwargs: None)
+    assert wrapper._allowed("https://neuroquant-sm.vercel.app") is True
+    assert wrapper._allowed("https://neuroquant-attacker.vercel.app") is False
+    assert wrapper._allowed("http://localhost:3000") is False
 
 
 def test_sensitive_endpoints_wire_rate_limit_dependencies():

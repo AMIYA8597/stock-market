@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import CacheKey, CacheTTL, get_or_set
 from app.core.dependencies import get_rate_limiter
+from app.core.regime import REGIME_LABELS as _REGIME_LABELS
 from app.core.security import RequestContext, get_current_context
 from app.database.connection import get_db
 from app.models.market import OHLCV, Exchange, Instrument, InstrumentAlias, QuoteSnapshot
@@ -35,7 +36,6 @@ from app.schemas.market import (
     UniverseResponse,
 )
 from app.services.market_data_service import MarketDataService
-from app.core.regime import REGIME_LABELS as _REGIME_LABELS
 from app.services.market_status import MarketStatusService
 
 

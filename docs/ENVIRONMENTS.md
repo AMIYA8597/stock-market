@@ -57,10 +57,12 @@ Copy `backend/.env.local.example` → `backend/.env` to use the docker-compose s
 | `MIGRATIONS_DATABASE_URL` | — | set in `.env` | `MIGRATIONS_DATABASE_URL` | ✅ | ✅ |
 | `INGEST_DATABASE_URL` | `DATABASE_URL` | set in `.env` | — | ✅ | ⚙️ |
 | `DB_POOL_MODE` | `session` | — | — | — | ⚙️ |
-| `DB_POOL_SIZE` | `5` | — | — | — | ⚙️ |
-| `DB_MAX_OVERFLOW` | `2` | — | — | — | ⚙️ |
+| `DB_POOL_SIZE` | `10` | — | — | `10` | ⚙️ |
+| `DB_MAX_OVERFLOW` | `10` | — | — | `10` | ⚙️ |
+| `DB_POOL_TIMEOUT` | `10` | — | — | `10` | ⚙️ |
 | `DB_POOL_RECYCLE` | `1800` | — | — | — | ⚙️ |
 | `DB_SSL_REQUIRED` | `true` | `false` (docker) | — | `true` | ⚙️ |
+| `DB_STATEMENT_TIMEOUT_MS` | `15000` | — | — | `15000` | ⚙️ |
 
 ### Redis
 
@@ -113,7 +115,7 @@ coordinate rate limits across Cloud Run instances, so `/readiness` returns
 | `PASSWORD_REQUIRE_UPPERCASE` | `true` | — | — | — | ⚙️ |
 | `PASSWORD_REQUIRE_NUMBERS` | `true` | — | — | — | ⚙️ |
 | `PASSWORD_REQUIRE_SPECIAL` | `true` | — | — | — | ⚙️ |
-| `PASSWORD_HASH_ALGORITHM` | `argon2` | — | — | — | ⚙️ |
+| `PASSWORD_HASH_ALGORITHM` | `argon2id` | — | — | — | ⚙️ |
 | `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES` | `30` | — | — | — | ⚙️ |
 
 ### Field Encryption
@@ -157,15 +159,17 @@ coordinate rate limits across Cloud Run instances, so `/readiness` returns
 | Variable | Default | Local | GitHub Secrets | Cloud Run | Required |
 |----------|---------|-------|----------------|-----------|----------|
 | `RATE_LIMIT_ENABLED` | `true` | — | — | — | ⚙️ |
-| `DEFAULT_RATE_LIMIT` | `100/minute` | — | — | — | ⚙️ |
+| `DEFAULT_RATE_LIMIT` | `600/minute` | — | — | — | ⚙️ |
 | `AUTH_RATE_LIMIT` | `10/minute` | — | — | — | ⚙️ |
+| `SEARCH_RATE_LIMIT` | `60/minute` | — | — | — | ⚙️ |
+| `WRITE_RATE_LIMIT` | `60/minute` | — | — | — | ⚙️ |
 | `PREMIUM_RATE_LIMIT` | `1000/minute` | — | — | — | ⚙️ |
 
 ### Live Market Data
 
 | Variable | Default | Local | GitHub Secrets | Cloud Run | Required |
 |----------|---------|-------|----------------|-----------|----------|
-| `LIVE_DATA_PROVIDER` | `upstox` | — | — | — | ⚙️ |
+| `LIVE_DATA_PROVIDER` | `yfinance` | — | — | — | ⚙️ |
 | `LIVE_DATA_YFINANCE_RATE_LIMIT` | `5` | — | — | — | ⚙️ |
 | `LIVE_DATA_ALPHA_VANTAGE_RATE_LIMIT` | `5` | — | — | — | ⚙️ |
 
@@ -176,7 +180,7 @@ coordinate rate limits across Cloud Run instances, so `/readiness` returns
 | `UPSTOX_API_KEY` | — | — | `UPSTOX_API_KEY` | ✅ | ✅ 🔒 |
 | `UPSTOX_API_SECRET` | — | — | `UPSTOX_API_SECRET` | ✅ | ✅ 🔒 |
 | `UPSTOX_REDIRECT_URI` | — | set in `.env` | — | ✅ | ✅ |
-| `UPSTOX_ENABLED` | `true` | — | — | — | ⚙️ |
+| `UPSTOX_ENABLED` | `false` | — | — | — | ⚙️ |
 | `UPSTOX_MAX_ORDER_VALUE` | `10000.0` | — | — | — | ⚙️ |
 | `UPSTOX_ANALYTICS_TOKEN` | — | — | `UPSTOX_ANALYTICS_TOKEN` | ⚙️ | ⚙️ 🔒 |
 | `UPSTOX_BASE_URL` | `https://api.upstox.com` | — | — | — | ⚙️ |
@@ -213,7 +217,8 @@ coordinate rate limits across Cloud Run instances, so `/readiness` returns
 
 | Variable | Default | Local | GitHub Secrets | Cloud Run | Required |
 |----------|---------|-------|----------------|-----------|----------|
-| `MODEL_CHECKPOINT_DIR` | `./data/models` | — | — | ✅ (mounted volume) | ⚙️ |
+| `MODEL_DIR` | *(defaults to `backend/data/models`)* | — | — | — | ⚙️ |
+| `MODEL_CHECKPOINT_DIR` | `./data/models` | — | — | *(legacy alias)* | ⚙️ |
 | `ENABLE_GPU` | `false` | — | — | — | ⚙️ |
 | `ONLINE_LEARNING_ENABLED` | `true` | — | — | — | ⚙️ |
 | `DRIFT_DETECTION_ENABLED` | `true` | — | — | — | ⚙️ |
@@ -234,7 +239,13 @@ coordinate rate limits across Cloud Run instances, so `/readiness` returns
 | Variable | Default | Local | GitHub Secrets | Cloud Run | Required |
 |----------|---------|-------|----------------|-----------|----------|
 | `SENTRY_DSN` | — | — | `SENTRY_DSN` | ✅ | ⚙️ 🔒 |
-| `ENABLE_PROMETHEUS_METRICS` | `false` | — | — | — | ⚙️ |
+| `ENABLE_PROMETHEUS_METRICS` | `true` | — | — | `true` | ⚙️ |
+| `METRICS_TOKEN` | — | optional | `CLOUDRUN_METRICS_TOKEN` | ✅ (fail closed) | ✅ (prod) 🔒 |
+| `PROMETHEUS_MULTIPROC_DIR` | — | — | — | `/tmp/prometheus_multiproc` | ⚙️ |
+| `OTEL_ENABLED` | `false` | — | — | — | ⚙️ |
+| `OTEL_SERVICE_NAME` | `neuroquant-api` | — | — | — | ⚙️ |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | — | — | — | ⚙️ |
+| `OTEL_TRACES_SAMPLER_ARG` | `0.1` | — | — | — | ⚙️ |
 | `METRICS_COLLECTION_INTERVAL_SECONDS` | `60` | — | — | — | ⚙️ |
 | `MLFLOW_TRACKING_URI` | `http://localhost:5000` | — | — | ⚙️ | ⚙️ |
 | `MLFLOW_EXPERIMENT_NAME` | `neuroquant-prod` | `neuroquant-local` | — | — | ⚙️ |

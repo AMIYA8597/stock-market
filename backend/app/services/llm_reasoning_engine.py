@@ -2,10 +2,11 @@ import json
 import os
 from typing import Any, Protocol
 
-from loguru import logger
-
 from app.core.circuit_breaker import CircuitOpenError, get_circuit_breaker
 from app.core.http_client import build_timeout, get_http_client
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 class LLMProvider(Protocol):

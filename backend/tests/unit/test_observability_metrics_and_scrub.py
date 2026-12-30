@@ -126,3 +126,38 @@ async def test_maintenance_task_calls_purge_helper() -> None:
 
     assert deleted == 42
     mock_purge.assert_awaited_once_with(mock_session, batch_size=500)
+
+
+def test_metrics_endpoint_fails_closed_in_production() -> None:
+    from starlette.requests import Request
+
+    from app.core.metrics import metrics_response, verify_metrics_token
+
+    def _make_req(headers: list[tuple[bytes, bytes]]) -> Request:
+        return Request({"type": "http", "method": "GET", "path": "/metrics", "headers": headers})
+
+    # Unset token in production -> 503 fail closed
+    resp_missing = metrics_response(_make_req([]), enabled=True, token="", fail_closed=True)
+    assert resp_missing.status_code == 503
+    assert verify_metrics_token(_make_req([]), "", fail_closed=True) is False
+
+    # Wrong/missing header -> 401
+    resp_unauth = metrics_response(_make_req([]), enabled=True, token="secret-tok", fail_closed=True)
+    assert resp_unauth.status_code == 401
+    resp_bad = metrics_response(
+        _make_req([(b"authorization", b"Bearer wrong-tok")]),
+        enabled=True,
+        token="secret-tok",
+        fail_closed=True,
+    )
+    assert resp_bad.status_code == 401
+
+    # Valid Bearer token -> 200
+    resp_ok = metrics_response(
+        _make_req([(b"authorization", b"Bearer secret-tok")]),
+        enabled=True,
+        token="secret-tok",
+        fail_closed=True,
+    )
+    assert resp_ok.status_code == 200
+    assert b"nq_http_requests_total" in resp_ok.body

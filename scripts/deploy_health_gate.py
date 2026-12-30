@@ -121,7 +121,7 @@ def _http_get(url: str, *, timeout: float, headers: dict[str, str] | None = None
 
 def _check_health_payload(data: dict[str, Any]) -> tuple[bool, str]:
     status = str(data.get("status", "")).lower()
-    if status in {"unhealthy", "critical", "error", "down"}:
+    if status in {"unhealthy", "critical", "error", "down", "degraded", "mismatch"}:
         return False, f"health_status_{status}"
     db_state = data.get("database")
     db_status = (
@@ -244,6 +244,7 @@ def evaluate_release(
     min_metric_requests: float = 5.0,
     endpoints: tuple[str, ...] = ("/liveness", "/readiness", "/health"),
     metrics_token: str = "",
+    require_metrics: bool = False,
     sleep_fn=time.sleep,
     clock_fn=time.monotonic,
 ) -> GateReport:
@@ -303,6 +304,8 @@ def evaluate_release(
         min_metric_requests=min_metric_requests,
         max_5xx_rate=max_5xx_rate,
     )
+    if require_metrics and not metrics_available:
+        reasons.append("metrics_unavailable_fail_closed")
     if metrics_reason:
         reasons.append(metrics_reason)
 
@@ -334,7 +337,12 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
         print("Error: at least one endpoint is required", file=sys.stderr)
         return 2
 
-    metrics_token = args.metrics_token or os.environ.get("METRICS_TOKEN", "")
+    metrics_token = os.environ.get("METRICS_TOKEN", "").strip()
+    if args.metrics_token:
+        print(
+            "Warning: ignoring --metrics-token CLI flag; set METRICS_TOKEN in environment instead.",
+            file=sys.stderr,
+        )
     report = evaluate_release(
         base_url=args.base_url,
         duration_seconds=args.duration_seconds,
@@ -347,6 +355,7 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
         min_metric_requests=args.min_metric_requests,
         endpoints=endpoints,
         metrics_token=metrics_token,
+        require_metrics=bool(args.require_metrics),
     )
 
     if args.report_path:
@@ -385,7 +394,12 @@ def build_parser() -> argparse.ArgumentParser:
     mon.add_argument("--max-consecutive-failures", type=int, default=2)
     mon.add_argument("--min-metric-requests", type=float, default=5.0)
     mon.add_argument("--endpoints", default="/liveness,/readiness,/health")
-    mon.add_argument("--metrics-token", default="")
+    mon.add_argument("--metrics-token", default="", help="Deprecated; use METRICS_TOKEN env var.")
+    mon.add_argument(
+        "--require-metrics",
+        action="store_true",
+        help="Fail closed (rollback) if /metrics scrape fails or is unavailable.",
+    )
     mon.add_argument("--report-path", default="")
     mon.set_defaults(func=_cmd_monitor)
     return parser

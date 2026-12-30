@@ -80,7 +80,7 @@ class StooqProvider(MarketDataProvider):
             return response.text
         except (RateLimitExceededError, DataUnavailableError):
             raise
-        except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, httpx.HTTPError) as exc:
             breaker.record_failure(exc)
             raise
         except Exception as exc:
@@ -91,7 +91,7 @@ class StooqProvider(MarketDataProvider):
         from app.services.stock_universe import ALL_STOCKS
 
         raw = symbol.upper().strip()
-        if raw.endswith(".NS"):
+        if raw.endswith(".NS"):  # honesty: allow (maps Yahoo .NS suffix to Stooq .IN)
             return f"{raw[:-3]}.IN"
         if raw.endswith(".BO"):
             return f"{raw[:-3]}.IN"

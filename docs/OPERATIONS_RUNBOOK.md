@@ -15,14 +15,17 @@ curl -s https://neuroquant-api-6g57r5groa-el.a.run.app/liveness | jq .
 curl -s https://neuroquant-api-6g57r5groa-el.a.run.app/readiness | jq .
 curl -s https://neuroquant-api-6g57r5groa-el.a.run.app/api/v1/ready | jq .
 
-# Full diagnostic status (DB, Redis, schema, circuit breakers, background tasks, kill switch)
+# Full public health status (internal breakers/tasks/telemetry redacted)
 curl -s https://neuroquant-api-6g57r5groa-el.a.run.app/health | jq .
+
+# Detailed diagnostics (requires platform-admin Bearer token)
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" https://neuroquant-api-6g57r5groa-el.a.run.app/health/detailed | jq .
 
 # Live Data Provider Feed Status
 curl -s https://neuroquant-api-6g57r5groa-el.a.run.app/api/v1/health/live-data | jq .
 
-# Prometheus Metrics (pass Authorization: Bearer $METRICS_TOKEN if configured)
-curl -s https://neuroquant-api-6g57r5groa-el.a.run.app/metrics | grep -E "^nq_" | head -n 40
+# Prometheus Metrics (METRICS_TOKEN is REQUIRED in production; fails closed 503/401)
+curl -s -H "Authorization: Bearer $METRICS_TOKEN" https://neuroquant-api-6g57r5groa-el.a.run.app/metrics | grep -E "^nq_" | head -n 40
 ```
 
 ---
@@ -70,8 +73,8 @@ Upstox access tokens expire daily.
    - Verify the client requests a ticket via `POST /api/v1/websocket_url/ticket` before connecting.
    - Inspect `nq_ws_active_connections` on `/metrics`.
 2. **Mitigation**:
-   - Verify `NEXT_PUBLIC_WS_URL` is set to `wss://neuroquant-api-6g57r5groa-el.a.run.app/ws/stream`.
-   - Cloud Run service settings must include `--session-affinity` and `--timeout=3600s` to support long-lived WebSockets.
+   - Verify `NEXT_PUBLIC_WS_URL` is set to `wss://neuroquant-api-6g57r5groa-el.a.run.app/ws`.
+   - Cloud Run deploys with `--port 7860 --no-session-affinity --timeout 300s`; cross-instance WebSocket fan-out uses shared Redis Pub/Sub (avoiding sticky-session imbalance).
 
 ### SOP-05: Paper Trading & Emergency Kill Switch
 1. **Verification**:
@@ -114,10 +117,10 @@ Upstox access tokens expire daily.
 
 ### Backend (Google Cloud Run — Automated & Manual)
 Every push to `main` touching `backend/**` runs a serialized blue/green deploy in `.github/workflows/deploy-backend.yml` (`cancel-in-progress: false`):
-1. Builds and tags an immutable image (`gcr.io/tradebit-396406/neuroquant-api:<commit-sha>` + `:latest`).
-2. Captures the currently serving stable revision (`PREV_REVISION`) and deploys the new candidate with `--no-traffic --tag candidate`.
-3. Runs `scripts/deploy_health_gate.py monitor` against the candidate URL (20s soak, 0% probe error budget, 0% 5xx budget, 1 consecutive failure limit).
-4. Promotes 100% traffic only after the candidate gate passes, then runs a 60s post-shift soak & error-budget gate (`max-error-rate 0.05`, `max-5xx-rate 0.01`, `max-p95-ms 2500`, `max-consecutive-failures 2`).
+1. Builds and tags an immutable image from `backend/Dockerfile` (multi-stage lean image, `requirements-core.txt`, `PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus_multiproc`, port `7860`) as `gcr.io/tradebit-396406/neuroquant-api:<commit-sha>` (and tags `:latest` only after soak succeeds).
+2. Captures the currently serving stable revision (`PREV_REVISION`) and deploys the new candidate with `--no-traffic --tag candidate` and `METRICS_TOKEN` from `CLOUDRUN_METRICS_TOKEN`.
+3. Runs `scripts/deploy_health_gate.py monitor --require-metrics` against the candidate URL (20s soak, 0% probe error budget, 0% 5xx budget, rejects `"degraded"` status, fails closed if `/metrics` is unavailable, reads `METRICS_TOKEN` from env only).
+4. Promotes 100% traffic only after the candidate gate passes, then runs a 60s post-shift soak & error-budget gate (`--require-metrics`, `max-error-rate 0.05`, `max-5xx-rate 0.01`, `max-p95-ms 2500`, `max-consecutive-failures 2`).
 5. On any gate failure, automatically shifts 100% traffic back to `PREV_REVISION`, verifies `/liveness`, `/readiness`, and `/health`, writes a rollback summary to `$GITHUB_STEP_SUMMARY`, uploads JSON reports, and fails the workflow run.
 
 Manual emergency rollback:
@@ -132,7 +135,10 @@ Manual emergency rollback:
 ---
 
 ## 4. Database Backup & Restore Drills
-Full backup schedule, PITR verification matrix, GFS retention policy, GCS lifecycle rules, and the tested PostgreSQL 18 restore drill are documented in [BACKUP_AND_RESTORE_RUNBOOK.md](file:///d:/work/stock-market/docs/BACKUP_AND_RESTORE_RUNBOOK.md).
+Full backup schedule, PITR verification matrix, GFS retention policy, GCS versioning/retention lifecycle rules, and the encrypted PostgreSQL 17 restore drill are documented in [BACKUP_AND_RESTORE_RUNBOOK.md](file:///d:/work/stock-market/docs/BACKUP_AND_RESTORE_RUNBOOK.md).
+
+Note: `scripts/db_backup_restore.py` strips URL passwords and passes them via `PGPASSWORD` env var (never on CLI argv).
+Kubernetes hardening (`infrastructure/k8s/`): Postgres `17.4` and Redis `7.2.7-alpine` run as `StatefulSet`s with PVCs, `redis.conf` + secret `auth.conf` (never `-a` on argv), `NetworkPolicy` restricting DB/Redis to backend/worker pods, `frontend-service` as `ClusterIP` behind Ingress, hardened read-only Celery workers with `PodDisruptionBudget` including ML workers, and Alertmanager OSS wired in `infrastructure/prometheus/prometheus.yml` + `alertmanager.yml`.
 
 Automated workflows:
 - Daily encrypted off-site backup (`02:00 IST`): `.github/workflows/db-backup.yml`

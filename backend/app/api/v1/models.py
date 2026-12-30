@@ -6,7 +6,6 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 
 import numpy as np
 from fastapi import APIRouter, Depends
@@ -14,6 +13,8 @@ from scipy.stats import ks_2samp
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# Canonical model directory from artifact_store
+from app.core.artifact_store import MODEL_DIR
 from app.core.dependencies import get_db
 from app.models.prediction import MLPrediction
 from app.schemas.monitor import (
@@ -25,9 +26,6 @@ from app.schemas.monitor import (
     ModelDriftMetrics,
     WeightsHistoryResponse,
 )
-
-# Canonical model directory from artifact_store
-from app.core.artifact_store import MODEL_DIR
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/monitor", tags=["monitoring"])

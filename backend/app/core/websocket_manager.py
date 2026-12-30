@@ -16,10 +16,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import WebSocket
-from loguru import logger
 
 from app.core.config import get_settings
+from app.core.logging import get_logger
 from app.core.rate_limit import get_client_ip
+
+logger = get_logger(__name__)
 
 _MAX_CONSECUTIVE_TIMEOUTS = 3
 _BROADCAST_CONCURRENCY = 64

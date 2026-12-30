@@ -1,10 +1,12 @@
 import hashlib
 
 from fastapi import WebSocket
-from loguru import logger
 
 from app.api.v1.websocket_url import verify_ws_ticket
+from app.core.logging import get_logger
 from app.core.security import verify_supabase_token
+
+logger = get_logger(__name__)
 
 _TICKET_USED_TTL_SECONDS = 60
 

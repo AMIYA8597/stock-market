@@ -1,11 +1,37 @@
-# OpenTelemetry Collector configuration for NeuroQuant (Cloud Run / K8s / local)
+# OpenTelemetry Collector OSS configuration for NeuroQuant (production hardened)
+#
+# Required env vars in production:
+#   OTEL_INGEST_TOKEN     - Bearer token expected from collectors/services
+#   OTEL_BACKEND_ENDPOINT - Upstream OTLP/gRPC endpoint (TLS required)
+# Optional env vars:
+#   OTEL_BIND_ADDRESS     - Defaults to 127.0.0.1 (set explicitly to pod IP only behind NetworkPolicy)
+#   OTEL_TLS_CA_FILE      - Path to CA certificate for upstream OTLP exporter
+#   OTEL_TLS_CERT_FILE    - Optional mTLS client cert for collector receiver/exporter
+#   OTEL_TLS_KEY_FILE     - Optional mTLS client key for collector receiver/exporter
+
+extensions:
+  bearertokenauth/ingest:
+    token: "${env:OTEL_INGEST_TOKEN}"
+  health_check:
+    endpoint: 127.0.0.1:13133
+
 receivers:
   otlp:
     protocols:
       grpc:
-        endpoint: 0.0.0.0:4317
+        endpoint: "${env:OTEL_BIND_ADDRESS:-127.0.0.1}:4317"
+        auth:
+          authenticator: bearertokenauth/ingest
+        tls:
+          cert_file: "${env:OTEL_RECEIVER_CERT_FILE}"
+          key_file: "${env:OTEL_RECEIVER_KEY_FILE}"
       http:
-        endpoint: 0.0.0.0:4318
+        endpoint: "${env:OTEL_BIND_ADDRESS:-127.0.0.1}:4318"
+        auth:
+          authenticator: bearertokenauth/ingest
+        tls:
+          cert_file: "${env:OTEL_RECEIVER_CERT_FILE}"
+          key_file: "${env:OTEL_RECEIVER_KEY_FILE}"
 
 processors:
   memory_limiter:
@@ -19,6 +45,8 @@ processors:
         action: delete
       - key: http.request.header.cookie
         action: delete
+      - key: http.request.header.x-api-key
+        action: delete
       - key: user.email
         action: delete
       - key: db.statement
@@ -30,16 +58,27 @@ processors:
     send_batch_size: 512
 
 exporters:
-  debug:
-    verbosity: basic
-  otlp/jaeger:
-    endpoint: jaeger:4317
+  # NOTE: `debug` exporter is intentionally disabled in production to prevent
+  # leaking span payloads or high-volume stdout log amplification.
+  otlp/backend:
+    endpoint: "${env:OTEL_BACKEND_ENDPOINT}"
     tls:
-      insecure: true
+      insecure: false
+      ca_file: "${env:OTEL_TLS_CA_FILE}"
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 1024
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
 
 service:
+  extensions: [bearertokenauth/ingest, health_check]
   pipelines:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, attributes/scrub_pii, batch]
-      exporters: [otlp/jaeger, debug]
+      exporters: [otlp/backend]

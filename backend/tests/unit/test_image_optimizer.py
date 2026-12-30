@@ -12,16 +12,22 @@ from app.core.image_optimizer import convert_image_to_webp, convert_static_image
 
 
 def _make_png(size: tuple[int, int] = (200, 200), mode: str = "RGBA") -> bytes:
+    import random
+
+    rng = random.Random(42)
     img = Image.new(mode, size, (20, 120, 200, 180) if mode == "RGBA" else (20, 120, 200))
-    # Draw subtle gradient so it compresses well without being degenerate
+    # Deterministic textured pixels so lossy WebP meaningfully beats lossless PNG.
     pixels = img.load()
     assert pixels is not None
     for y in range(size[1]):
         for x in range(size[0]):
+            r = (x + rng.randint(0, 12)) % 256
+            g = (y + rng.randint(0, 12)) % 256
+            b = ((x + y) // 2 + rng.randint(0, 12)) % 256
             if mode == "RGBA":
-                pixels[x, y] = (x % 256, y % 256, (x + y) % 256, 200)
+                pixels[x, y] = (r, g, b, 200)
             else:
-                pixels[x, y] = (x % 256, y % 256, (x + y) % 256)
+                pixels[x, y] = (r, g, b)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -40,7 +46,8 @@ def _make_jpeg(size: tuple[int, int] = (240, 180)) -> bytes:
 
 
 def test_convert_png_with_alpha_to_webp() -> None:
-    src = _make_png(mode="RGBA")
+    # Use a larger gradient image where WebP reliably beats PNG payload size.
+    src = _make_png(size=(512, 512), mode="RGBA")
     result = convert_image_to_webp(src, original_name="banner.png", quality=80)
 
     assert result.converted is True
@@ -111,7 +118,7 @@ def test_validation_errors() -> None:
 
 def test_convert_static_image_file_keeps_original_fallback(tmp_path: Path) -> None:
     src = tmp_path / "hero.png"
-    src.write_bytes(_make_png(mode="RGBA"))
+    src.write_bytes(_make_png(size=(512, 512), mode="RGBA"))
 
     out = convert_static_image_file(src, quality=80)
     assert out is not None

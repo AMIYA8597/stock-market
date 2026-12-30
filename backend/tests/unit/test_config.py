@@ -50,6 +50,12 @@ def test_supabase_and_sendgrid_key_fallbacks(monkeypatch):
 def test_production_rejects_localhost_redis(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://nq_api:secret@example.test/db")
+    monkeypatch.setenv("WS_TICKET_SECRET", "prod-ws-secret-value-at-least-32-chars!!")
+    monkeypatch.setenv("METRICS_TOKEN", "prod-metrics-secret-token")
+    monkeypatch.setenv("ALLOWED_HOSTS", "api.example.test")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "")
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "")
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
 
     try:
@@ -63,6 +69,12 @@ def test_production_rejects_localhost_redis(monkeypatch):
 def test_production_allows_empty_redis(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://nq_api:secret@example.test/db")
+    monkeypatch.setenv("WS_TICKET_SECRET", "prod-ws-secret-value-at-least-32-chars!!")
+    monkeypatch.setenv("METRICS_TOKEN", "prod-metrics-secret-token")
+    monkeypatch.setenv("ALLOWED_HOSTS", "api.example.test")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "")
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "")
     monkeypatch.setenv("REDIS_URL", "")
 
     settings = Settings(_env_file=None)

@@ -14,11 +14,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
 from app.core.config import get_settings
+from app.core.logging import request_id_var
 from app.core.metrics import RATE_LIMIT_EXCEEDED_TOTAL
 from app.core.rate_limit import check_rate_limit_status, get_client_ip
 from app.core.request_id_middleware import sanitize_request_id
-from app.core.structured_logging import request_id_var
-from app.core.test_state import is_test_mode
 
 settings = get_settings()
 
@@ -166,7 +165,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         remaining = active_limit.max_requests
         retry_after = active_limit.window_seconds
 
-        if not is_test_mode():
+        if get_settings().RATE_LIMIT_ENABLED:
             allowed, remaining, retry_after = await check_rate_limit_status(
                 bucket_key,
                 active_limit.max_requests,

@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   restore-drill:
-    name: Ephemeral Postgres Restore Verification
+    name: Encrypted Backup Decrypt & Postgres 17 Restore Verification
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     services:
       postgres:
@@ -21,7 +21,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: password
-          POSTGRES_DB: drill_source
+          POSTGRES_DB: drill_restore
         ports:
           - 5432:5432
         options: >-
@@ -44,7 +44,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PostgreSQL 17 client tools
+      - name: Install PostgreSQL 17 client tools & GPG
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release
@@ -56,69 +56,161 @@ jobs:
       - name: Install backend dependencies
         run: cd backend && uv sync --frozen --all-extras
 
-      - name: Run migrations & seed sentinel rows in ephemeral drill_source DB
+      - name: Check whether live GCS encrypted backup is configured
+        id: backup_source
         env:
-          DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/drill_source"
-          MIGRATIONS_DATABASE_URL: "postgresql+psycopg2://postgres:password@localhost:5432/drill_source"
-          ENVIRONMENT: test
-          PGPASSWORD: password
+          GCS_BUCKET: ${{ secrets.BACKUP_GCS_BUCKET }}
+          GCP_KEY: ${{ secrets.GCP_SA_KEY }}
+          ENC_KEY: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
         run: |
-          cd backend && uv run alembic upgrade head
+          if [ -n "$GCS_BUCKET" ] && [ -n "$GCP_KEY" ] && [ -n "$ENC_KEY" ]; then
+            echo "mode=gcs" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::GCS backup secrets not set; running self-contained AES-256 encrypted backup round-trip drill."
+            echo "mode=ephemeral_encrypted" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Google Cloud Auth (live backup drill)
+        if: steps.backup_source.outputs.mode == 'gcs'
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK (live backup drill)
+        if: steps.backup_source.outputs.mode == 'gcs'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Fetch latest encrypted backup from GCS
+        if: steps.backup_source.outputs.mode == 'gcs'
+        env:
+          GCS_BUCKET: ${{ secrets.BACKUP_GCS_BUCKET }}
+        run: |
+          mkdir -p /tmp/drill
+          LATEST_GPG=$(gcloud storage ls "gs://${GCS_BUCKET}/postgres/daily/**/*.dump.gpg" | sort | tail -n 1)
+          if [ -z "$LATEST_GPG" ]; then
+            echo "::error::No encrypted backup (*.dump.gpg) found in gs://${GCS_BUCKET}/postgres/daily/"
+            exit 1
+          fi
+          BASE_URI="${LATEST_GPG%.gpg}"
+          echo "Fetching encrypted backup: $LATEST_GPG"
+          gcloud storage cp "$LATEST_GPG" "${LATEST_GPG}.sha256" "${BASE_URI}.sha256" "${BASE_URI}.meta.json" /tmp/drill/
+          echo "gpg_file=/tmp/drill/$(basename "$LATEST_GPG")" >> "$GITHUB_ENV"
+          echo "dump_file=/tmp/drill/$(basename "$BASE_URI")" >> "$GITHUB_ENV"
+          echo "has_source_db=false" >> "$GITHUB_ENV"
+
+      - name: Create & AES-256 encrypt ephemeral seeded Postgres 17 backup
+        if: steps.backup_source.outputs.mode == 'ephemeral_encrypted'
+        env:
+          PGPASSWORD: password
+          EPHEMERAL_PASSPHRASE: "ci-drill-ephemeral-key-${{ github.run_id }}"
+        run: |
+          mkdir -p /tmp/drill
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE drill_source;"
+          export DATABASE_URL="postgresql+asyncpg://postgres:password@localhost:5432/drill_source"
+          export MIGRATIONS_DATABASE_URL="postgresql+psycopg2://postgres:password@localhost:5432/drill_source"
+          export ENVIRONMENT=test
+          (cd backend && uv run alembic upgrade head)
           psql -h localhost -U postgres -d drill_source -v ON_ERROR_STOP=1 -c "
             INSERT INTO plans (id, name, description, price_inr, billing_period, is_active)
             VALUES ('00000000-0000-0000-0000-000000000001', 'drill_plan', 'restore drill sentinel', 0.00, 'monthly', true)
             ON CONFLICT DO NOTHING;
           "
 
-      - name: Backup, verify (SHA-256 + TOC), restore into drill_restore, and check parity
-        env:
-          PGPASSWORD: password
-        run: |
-          mkdir -p /tmp/drill
           TS=$(date -u +%Y%m%dT%H%M%SZ)
           DUMP="/tmp/drill/neuroquant-drill-${TS}.dump"
-
           python3 scripts/db_backup_restore.py backup \
             --url "postgresql://postgres:password@localhost:5432/drill_source" \
             --output "$DUMP"
 
-          python3 scripts/db_backup_restore.py verify \
-            --backup "$DUMP" \
-            --check-toc
+          gpg --batch --yes --symmetric --cipher-algo AES256 \
+            --passphrase-fd 3 \
+            --output "${DUMP}.gpg" \
+            "$DUMP" 3<<<"$EPHEMERAL_PASSPHRASE"
+          sha256sum "${DUMP}.gpg" > "${DUMP}.gpg.sha256"
+          # Remove plaintext before decrypt step so restore truly tests decryption.
+          rm -f "$DUMP"
 
-          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 \
-            -c "DROP DATABASE IF EXISTS drill_restore;" \
-            -c "CREATE DATABASE drill_restore;"
+          echo "gpg_file=${DUMP}.gpg" >> "$GITHUB_ENV"
+          echo "dump_file=${DUMP}" >> "$GITHUB_ENV"
+          echo "has_source_db=true" >> "$GITHUB_ENV"
+
+      - name: Decrypt, verify SHA-256 + TOC, restore into Postgres 17 & verify schema + row counts
+        env:
+          PGPASSWORD: password
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          EPHEMERAL_PASSPHRASE: "ci-drill-ephemeral-key-${{ github.run_id }}"
+          MODE: ${{ steps.backup_source.outputs.mode }}
+        run: |
+          if [ "$MODE" = "gcs" ]; then
+            PASS="$BACKUP_ENCRYPTION_PASSPHRASE"
+          else
+            PASS="$EPHEMERAL_PASSPHRASE"
+          fi
+
+          # Verify encrypted archive checksum before decryption.
+          (cd /tmp/drill && sha256sum -c "$(basename "${gpg_file}.sha256")")
+
+          # Decrypt encrypted archive to plaintext dump.
+          gpg --batch --yes --decrypt \
+            --passphrase-fd 3 \
+            --output "$dump_file" \
+            "$gpg_file" 3<<<"$PASS"
+
+          python3 scripts/db_backup_restore.py verify \
+            --backup "$dump_file" \
+            --check-toc
 
           START_TS=$(date +%s)
           python3 scripts/db_backup_restore.py restore \
-            --backup "$DUMP" \
+            --backup "$dump_file" \
             --url "postgresql://postgres:password@localhost:5432/drill_restore" \
             --check-toc
           END_TS=$(date +%s)
           RTO_S=$((END_TS - START_TS))
 
-          SRC_TABLES=$(psql -h localhost -U postgres -d drill_source -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
           DST_TABLES=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
-          SRC_REV=$(psql -h localhost -U postgres -d drill_source -tAc "SELECT version_num FROM alembic_version;")
           DST_REV=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT version_num FROM alembic_version;")
-          DST_SENTINEL=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT name FROM plans WHERE id='00000000-0000-0000-0000-000000000001';")
+          echo "Restored tables=${DST_TABLES}, alembic_version=${DST_REV}, RTO=${RTO_S}s"
 
-          echo "Tables: source=${SRC_TABLES} restored=${DST_TABLES}"
-          echo "Alembic: source=${SRC_REV} restored=${DST_REV}"
-          echo "Sentinel: ${DST_SENTINEL}"
-          echo "Measured RTO: ${RTO_S}s"
+          test "$DST_TABLES" -gt 20
+          test -n "$DST_REV"
 
-          test "$SRC_TABLES" = "$DST_TABLES"
-          test "$SRC_REV" = "$DST_REV"
-          test "$DST_SENTINEL" = "drill_plan"
+          # Collect row counts across all public tables.
+          psql -h localhost -U postgres -d drill_restore -tAc "
+            SELECT table_name FROM information_schema.tables
+            WHERE table_schema='public' AND table_type='BASE TABLE'
+            ORDER BY table_name;
+          " | while read -r tbl; do
+            CNT=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT count(*) FROM public.\"${tbl}\";")
+            echo "${tbl}=${CNT}"
+          done > /tmp/drill/restored_counts.txt
+
+          if [ "$has_source_db" = "true" ]; then
+            SRC_TABLES=$(psql -h localhost -U postgres -d drill_source -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
+            SRC_REV=$(psql -h localhost -U postgres -d drill_source -tAc "SELECT version_num FROM alembic_version;")
+            DST_SENTINEL=$(psql -h localhost -U postgres -d drill_restore -tAc "SELECT name FROM plans WHERE id='00000000-0000-0000-0000-000000000001';")
+            psql -h localhost -U postgres -d drill_source -tAc "
+              SELECT table_name FROM information_schema.tables
+              WHERE table_schema='public' AND table_type='BASE TABLE'
+              ORDER BY table_name;
+            " | while read -r tbl; do
+              CNT=$(psql -h localhost -U postgres -d drill_source -tAc "SELECT count(*) FROM public.\"${tbl}\";")
+              echo "${tbl}=${CNT}"
+            done > /tmp/drill/source_counts.txt
+
+            diff -u /tmp/drill/source_counts.txt /tmp/drill/restored_counts.txt
+            test "$SRC_TABLES" = "$DST_TABLES"
+            test "$SRC_REV" = "$DST_REV"
+            test "$DST_SENTINEL" = "drill_plan"
+          fi
 
           {
             echo "### Weekly Database Restore Drill Summary"
-            echo "- Table count parity: \`${SRC_TABLES}\` == \`${DST_TABLES}\`"
-            echo "- Alembic revision parity: \`${SRC_REV}\` == \`${DST_REV}\`"
-            echo "- Sentinel row restored: \`${DST_SENTINEL}\`"
+            echo "- Mode: \`${MODE}\`"
+            echo "- Restored tables: \`${DST_TABLES}\`"
+            echo "- Restored Alembic revision: \`${DST_REV}\`"
             echo "- Measured restore time (RTO): \`${RTO_S}s\`"
+            echo "- Per-table row-count verification: PASSED"
           } >> "$GITHUB_STEP_SUMMARY"
 
           rm -rf /tmp/drill

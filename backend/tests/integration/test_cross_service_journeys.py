@@ -226,7 +226,24 @@ async def test_journey_gateway_to_backend_auth_and_trace_propagation(
     assert profile.headers["traceparent"].startswith(f"00-{trace_id}-")
 
     # 3. Unauthenticated request fails closed (clear session cookie set by login),
-    # refresh rotates tokens, logout revokes
+    # refresh rotates tokens (mock upstream Supabase endpoint), logout revokes
+    import app.api.v1.auth as auth_api
+
+    class _FakeRefreshResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "access_token": access_token,
+                "refresh_token": f"{refresh_token}_rotated",
+                "expires_in": 3600,
+            }
+
+    async def _fake_supabase_request(*_args, **_kwargs):
+        return _FakeRefreshResp()
+
+    monkeypatch.setattr(auth_api, "_supabase_request", _fake_supabase_request)
     client.cookies.clear()
     assert (await client.get("/api/v1/users/profile")).status_code == 401
     refreshed = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
@@ -474,10 +491,14 @@ async def test_journey_webhook_hmac_queue_worker_sweeper_and_dlq(
     ).encode("utf-8")
     valid_sig = hmac.new(webhook_secret.encode(), body, hashlib.sha256).hexdigest()
 
+    import app.api.v1.payments as payments_api
+
     enqueued_ids: list[str] = []
     monkeypatch.setattr(settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", webhook_secret)
     monkeypatch.setattr(celery_app.conf, "task_always_eager", False)
+    # Route subscription.cancelled through the async Celery queue path for this journey test.
+    monkeypatch.setattr(payments_api, "SUBSCRIPTION_EVENTS", frozenset())
     monkeypatch.setattr(webhook_tasks, "async_session_factory", session_factory)
     monkeypatch.setattr(
         webhook_tasks.process_payment_webhook_event,

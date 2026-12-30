@@ -19,6 +19,13 @@ from app.core.background import (
     get_background_task_status,
     spawn_supervised,
 )
+from app.core.circuit_breaker import (
+    CircuitBreaker,
+    CircuitOpenError,
+    CircuitState,
+    circuit_breakers,
+    retry_async,
+)
 from app.core.errors import register_exception_handlers
 from app.core.metrics import (
     PrometheusMetricsMiddleware,
@@ -27,13 +34,6 @@ from app.core.metrics import (
 from app.core.request_id_middleware import (
     RequestIDMiddleware,
     sanitize_request_id,
-)
-from app.core.circuit_breaker import (
-    CircuitBreaker,
-    CircuitOpenError,
-    CircuitState,
-    circuit_breakers,
-    retry_async,
 )
 from app.core.safety import (
     engage_kill_switch,
@@ -572,6 +572,7 @@ async def test_create_app_exposes_metrics_and_diagnostic_health(monkeypatch):
         ENABLE_PROMETHEUS_METRICS=True,
         METRICS_TOKEN="",
         REDIS_URL="",
+        is_production=False,
     )
     monkeypatch.setattr(main_mod, "get_settings", lambda: fake_settings)
 

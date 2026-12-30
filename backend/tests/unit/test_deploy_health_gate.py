@@ -157,3 +157,28 @@ def test_evaluate_release_rolls_back_on_latency_budget_breach() -> None:
     assert report.decision == "rollback"
     assert report.p95_latency_ms == 3200.0
     assert any("p95_latency_ms" in r for r in report.reasons)
+
+
+def test_evaluate_release_rejects_degraded_and_fails_closed_when_metrics_required() -> None:
+    def _fake_get(url: str, *, timeout: float, headers=None):
+        if url.endswith("/liveness"):
+            return 200, '{"status":"running"}', 20.0, ""
+        if url.endswith("/readiness"):
+            return 200, '{"status":"ready"}', 20.0, ""
+        if url.endswith("/health"):
+            return 200, '{"status":"degraded","db":"ok"}', 20.0, ""
+        return 401, "", 10.0, "http_401"
+
+    with patch.object(gate, "_http_get", side_effect=_fake_get):
+        report = gate.evaluate_release(
+            base_url="https://example.run.app",
+            duration_seconds=0.0,
+            require_metrics=True,
+            max_consecutive_failures=1,
+        )
+
+    assert report.decision == "rollback"
+    assert report.failed_probes == 1
+    assert report.metrics_available is False
+    assert "metrics_unavailable_fail_closed" in report.reasons
+    assert any("health_status_degraded" in p["reason"] for p in report.probes)

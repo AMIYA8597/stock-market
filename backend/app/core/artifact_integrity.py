@@ -9,12 +9,13 @@ manifest is present or when ``REQUIRE_ARTIFACT_MANIFEST=1`` / production mode).
 from __future__ import annotations
 
 import hashlib
-import joblib
 import logging
 import os
 import pickle
 from pathlib import Path
 from typing import Any
+
+import joblib
 
 logger = logging.getLogger(__name__)
 

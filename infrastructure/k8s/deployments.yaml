@@ -24,7 +24,7 @@ spec:
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/path: "/metrics"
-        prometheus.io/port: "8000"
+        prometheus.io/port: "7860"
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 45
@@ -58,7 +58,7 @@ spec:
                     app: backend
       containers:
         - name: backend
-          image: quantedge-backend:latest
+          image: gcr.io/tradebit-396406/neuroquant-api:0.1.0
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -66,7 +66,7 @@ spec:
               drop: ["ALL"]
           ports:
             - name: http
-              containerPort: 8000
+              containerPort: 7860
           resources:
             requests:
               cpu: "250m"
@@ -78,7 +78,9 @@ spec:
             - name: ENVIRONMENT
               value: "production"
             - name: PORT
-              value: "8000"
+              value: "7860"
+            - name: PROMETHEUS_MULTIPROC_DIR
+              value: "/tmp/prometheus_multiproc"
             - name: DB_POOL_MODE
               value: "transaction"
             - name: ENABLE_BACKGROUND_WORKERS
@@ -95,6 +97,16 @@ spec:
                 secretKeyRef:
                   name: neuroquant-redis-secrets
                   key: redis-url
+            - name: METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-observability-secrets
+                  key: metrics-token
+            - name: WS_TICKET_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-auth-secrets
+                  key: ws-ticket-secret
           startupProbe:
             httpGet:
               path: /healthz
@@ -121,7 +133,6 @@ spec:
           lifecycle:
             preStop:
               exec:
-                # Allow load balancers/endpoints to drain before uvicorn exits
                 command: ["sh", "-c", "sleep 5"]
           volumeMounts:
             - name: tmp
@@ -169,9 +180,10 @@ spec:
               app: frontend
       containers:
         - name: frontend
-          image: quantedge-frontend:latest
+          image: gcr.io/tradebit-396406/neuroquant-web:0.1.0
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           ports:
@@ -205,15 +217,22 @@ spec:
             preStop:
               exec:
                 command: ["sh", "-c", "sleep 5"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: redis
   labels:
     app: redis
     role: cache
 spec:
+  serviceName: redis
   replicas: 1
   selector:
     matchLabels:
@@ -228,14 +247,40 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 999
+        fsGroup: 999
         seccompProfile:
           type: RuntimeDefault
-      containers:
-        - name: redis
-          image: redis:7.2-alpine
-          args: ["--requirepass", "$(REDIS_PASSWORD)", "--appendonly", "no"]
+      initContainers:
+        - name: init-redis-auth
+          image: redis:7.2.7-alpine
+          command:
+            - sh
+            - -c
+            - |
+              umask 077
+              printf 'requirepass %s\n' "$REDIS_PASSWORD" > /etc/redis-runtime/auth.conf
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: password
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: redis-runtime
+              mountPath: /etc/redis-runtime
+      containers:
+        - name: redis
+          image: redis:7.2.7-alpine
+          # Mount redis.conf + generated auth.conf so requirepass is NEVER exposed on CLI argv.
+          command: ["redis-server", "/etc/redis/redis.conf", "--include", "/etc/redis-runtime/auth.conf", "--appendonly", "yes"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           ports:
@@ -249,29 +294,55 @@ spec:
               cpu: "500m"
               memory: "512Mi"
           env:
-            - name: REDIS_PASSWORD
+            - name: REDISCLI_AUTH
               valueFrom:
                 secretKeyRef:
                   name: neuroquant-redis-secrets
                   key: password
+          volumeMounts:
+            - name: redis-config
+              mountPath: /etc/redis/redis.conf
+              subPath: redis.conf
+              readOnly: true
+            - name: redis-runtime
+              mountPath: /etc/redis-runtime
+              readOnly: true
+            - name: redis-data
+              mountPath: /data
           readinessProbe:
             exec:
-              command: ["sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
             periodSeconds: 5
             timeoutSeconds: 3
           livenessProbe:
             exec:
-              command: ["sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
             periodSeconds: 10
             timeoutSeconds: 3
+      volumes:
+        - name: redis-config
+          configMap:
+            name: neuroquant-redis-config
+        - name: redis-runtime
+          emptyDir:
+            medium: Memory
+  volumeClaimTemplates:
+    - metadata:
+        name: redis-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: postgres
   labels:
     app: postgres
 spec:
+  serviceName: postgres
   replicas: 1
   selector:
     matchLabels:
@@ -283,13 +354,18 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: postgres
-          image: timescale/timescaledb:2.17.2-pg16
+          image: postgres:17.4
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: postgres
               containerPort: 5432
@@ -313,6 +389,11 @@ spec:
                   key: password
             - name: POSTGRES_DB
               value: neuroquant
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
           readinessProbe:
             exec:
               command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
@@ -323,3 +404,11 @@ spec:
               command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             periodSeconds: 15
             timeoutSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 50Gi

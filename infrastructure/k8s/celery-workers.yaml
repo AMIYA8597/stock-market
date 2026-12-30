@@ -22,14 +22,22 @@ spec:
         app: celery-worker
         component: worker
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 120
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: worker
-          image: quantedge-backend:latest
+          image: gcr.io/tradebit-396406/neuroquant-api:0.1.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           command:
             - celery
             - -A
@@ -62,6 +70,20 @@ spec:
                 secretKeyRef:
                   name: neuroquant-redis-secrets
                   key: celery-result-backend
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 3
           resources:
             requests:
               cpu: "500m"
@@ -69,6 +91,12 @@ spec:
             limits:
               cpu: "2000m"
               memory: "2Gi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -89,14 +117,22 @@ spec:
         app: celery-ml-worker
         component: ml-worker
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 300
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: ml-worker
-          image: quantedge-backend:latest
+          image: gcr.io/tradebit-396406/neuroquant-api:0.1.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           command:
             - celery
             - -A
@@ -129,6 +165,20 @@ spec:
                 secretKeyRef:
                   name: neuroquant-redis-secrets
                   key: celery-result-backend
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+            initialDelaySeconds: 45
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$HOSTNAME --timeout 5"]
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 3
           resources:
             requests:
               cpu: "1000m"
@@ -136,6 +186,12 @@ spec:
             limits:
               cpu: "4000m"
               memory: "6Gi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -158,18 +214,29 @@ spec:
         app: celery-beat
         component: scheduler
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: beat
-          image: quantedge-backend:latest
+          image: gcr.io/tradebit-396406/neuroquant-api:0.1.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           command:
             - celery
             - -A
             - app.core.celery_app:celery_app
             - beat
             - --loglevel=info
+            - --schedule=/tmp/celerybeat-schedule
+            - --pidfile=/tmp/celerybeat.pid
           env:
             - name: ENVIRONMENT
               value: "production"
@@ -193,6 +260,18 @@ spec:
                 secretKeyRef:
                   name: neuroquant-redis-secrets
                   key: celery-result-backend
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "test -s /tmp/celerybeat.pid && kill -0 $(cat /tmp/celerybeat.pid)"]
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "test -s /tmp/celerybeat.pid && kill -0 $(cat /tmp/celerybeat.pid)"]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
           resources:
             requests:
               cpu: "100m"
@@ -200,3 +279,9 @@ spec:
             limits:
               cpu: "500m"
               memory: "512Mi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

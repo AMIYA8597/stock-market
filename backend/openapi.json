@@ -10019,33 +10019,75 @@
             "title": "Frequency Pct"
           },
           "avg_daily_return": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Avg Daily Return"
           },
           "avg_volatility": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Avg Volatility"
           },
           "min_volatility": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Min Volatility"
           },
           "max_volatility": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Max Volatility"
           },
           "best_daily_return": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Best Daily Return"
           },
           "worst_daily_return": {
-            "type": "string",
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Worst Daily Return"
           }
         },
@@ -10054,13 +10096,7 @@
           "state",
           "state_index",
           "avg_duration_days",
-          "frequency_pct",
-          "avg_daily_return",
-          "avg_volatility",
-          "min_volatility",
-          "max_volatility",
-          "best_daily_return",
-          "worst_daily_return"
+          "frequency_pct"
         ],
         "title": "RegimeStatistics",
         "description": "Per-state statistics."
@@ -11784,7 +11820,7 @@
           "state": {
             "type": "string",
             "title": "State",
-            "description": "bull|bear|sideways|crisis"
+            "description": "sideways|bull|bear|crisis"
           },
           "state_index": {
             "type": "integer",
@@ -11799,7 +11835,7 @@
             },
             "type": "array",
             "title": "Probs",
-            "description": "[P(bull), P(bear), P(sideways), P(crisis)]"
+            "description": "[P(sideways), P(bull), P(bear), P(crisis)]"
           },
           "transition_matrix": {
             "anyOf": [

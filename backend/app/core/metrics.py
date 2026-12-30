@@ -7,8 +7,10 @@ so metric cardinality stays constant under arbitrary path parameters.
 from __future__ import annotations
 
 import hmac
+import os
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from fastapi import Request, Response
@@ -20,6 +22,7 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
+from prometheus_client import multiprocess as _prom_multiprocess
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -238,30 +241,69 @@ def _sync_live_gauges() -> None:
         pass
 
 
+def _multiprocess_dir() -> str | None:
+    """Return configured PROMETHEUS_MULTIPROC_DIR when it exists as a directory."""
+    raw = os.getenv("PROMETHEUS_MULTIPROC_DIR", "").strip()
+    if raw and Path(raw).is_dir():
+        return raw
+    return None
+
+
 def render_metrics() -> bytes:
-    """Refresh gauges and serialize the Prometheus exposition format payload."""
+    """Refresh gauges and serialize the Prometheus exposition format payload.
+
+    When ``PROMETHEUS_MULTIPROC_DIR`` is configured (e.g. multi-worker Uvicorn
+    or Gunicorn), aggregates counters/histograms/gauges across all worker PIDs.
+    """
     _sync_live_gauges()
+    if _multiprocess_dir() is not None:
+        mp_registry = CollectorRegistry(auto_describe=True)
+        _prom_multiprocess.MultiProcessCollector(mp_registry)
+        return generate_latest(mp_registry)
     return generate_latest(METRICS_REGISTRY)
 
 
-def verify_metrics_token(request: Request, configured_token: str) -> bool:
-    """Constant-time check for optional Bearer/header token protecting /metrics."""
-    if not configured_token:
-        return True
+def verify_metrics_token(
+    request: Request,
+    configured_token: str,
+    *,
+    fail_closed: bool = False,
+) -> bool:
+    """Constant-time check for Bearer/header token protecting ``/metrics``.
+
+    When ``fail_closed=True`` (production), an unset or blank token is rejected
+    so ``/metrics`` can never be scraped unauthenticated by accident.
+    """
+    token = (configured_token or "").strip()
+    if not token:
+        return not fail_closed
     auth = request.headers.get("authorization", "")
     candidate = ""
     if auth.lower().startswith("bearer "):
         candidate = auth[7:].strip()
     if not candidate:
         candidate = request.headers.get("x-metrics-token", "").strip()
-    return hmac.compare_digest(candidate, configured_token)
+    if not candidate:
+        return False
+    return hmac.compare_digest(candidate, token)
 
 
-def metrics_response(request: Request, *, enabled: bool, token: str = "") -> Response:
-    """Return Prometheus scrape payload, or 404/401 when disabled/unauthorized."""
+def metrics_response(
+    request: Request,
+    *,
+    enabled: bool,
+    token: str = "",
+    fail_closed: bool = False,
+) -> Response:
+    """Return Prometheus scrape payload, or 404/503/401 when disabled/misconfigured/unauthorized."""
     if not enabled:
         return JSONResponse(status_code=404, content={"detail": "Metrics endpoint disabled."})
-    if not verify_metrics_token(request, token):
+    if fail_closed and not (token or "").strip():
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "METRICS_TOKEN is required in production (fail closed)."},
+        )
+    if not verify_metrics_token(request, token, fail_closed=fail_closed):
         return JSONResponse(status_code=401, content={"detail": "Unauthorized."})
     return Response(content=render_metrics(), media_type=CONTENT_TYPE_LATEST)
 

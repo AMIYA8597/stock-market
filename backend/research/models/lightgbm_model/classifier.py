@@ -1,6 +1,5 @@
 import logging
 
-import joblib
 import pandas as pd
 from lightgbm import LGBMClassifier
 from sklearn.calibration import CalibratedClassifierCV

@@ -63,6 +63,15 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,15 +98,22 @@ jobs:
       - name: Run Mypy
         run: cd backend && uv run mypy app/
 
-      - name: Run Pytest Unit & Safety Guards
+      - name: Run Pytest Unit, Leakage & Safety Guards
         env:
           DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
+          REDIS_URL: "redis://localhost:6379/0"
           ENVIRONMENT: test
-        run: cd backend && uv run pytest tests/unit/ tests/test_stage2_safety_guard.py tests/meta/test_no_gaming.py
+        run: |
+          cd backend
+          uv run pytest tests/unit/ tests/test_stage2_safety_guard.py tests/meta/test_no_gaming.py \
+            tests/test_anti_leakage.py tests/test_feature_leakage.py tests/leakage/test_leakage.py -v
 
-      - name: Migrations & DB tests
+      - name: Migrations, Schema & Real Postgres 17 RLS Tests
         env:
           MIGRATIONS_DATABASE_URL: "postgresql+psycopg2://postgres:password@localhost:5432/testdb"
+          DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
+          REDIS_URL: "redis://localhost:6379/0"
+          REQUIRE_POSTGRES_RLS_TESTS: "1"
           ENVIRONMENT: test
         run: |
           cd backend
@@ -105,14 +121,20 @@ jobs:
           uv run alembic check
           uv run alembic downgrade base
           uv run alembic upgrade head
-          uv run pytest tests/integration/test_repository.py tests/integration/test_schema.py
+          uv run pytest tests/integration/test_repository.py tests/integration/test_schema.py tests/integration/test_postgres_rls.py -v
 
       - name: Run Cross-Service Integration Tests
         env:
           DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
+          REDIS_URL: "redis://localhost:6379/0"
           ENVIRONMENT: test
           RATE_LIMIT_ENABLED: "false"
-        run: cd backend && uv run pytest tests/integration/ --ignore=tests/integration/test_repository.py --ignore=tests/integration/test_schema.py -v
+        run: |
+          cd backend
+          uv run pytest tests/integration/ \
+            --ignore=tests/integration/test_repository.py \
+            --ignore=tests/integration/test_schema.py \
+            --ignore=tests/integration/test_postgres_rls.py -v
 
   web:
     runs-on: ubuntu-latest

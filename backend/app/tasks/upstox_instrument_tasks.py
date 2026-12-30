@@ -25,10 +25,8 @@ import logging
 
 import httpx
 from celery import shared_task
-from sqlalchemy import select
 
 from app.database.connection import get_db
-from app.models.market import Exchange, Instrument, InstrumentAlias
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +34,11 @@ _INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/
 
 
 async def _fetch_upstox_nse_instruments() -> list[dict]:
+    from app.core.telemetry import httpx_inject_trace_headers
+
     async with httpx.AsyncClient(
-        timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, pool=5.0)
+        timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, pool=5.0),
+        event_hooks={"request": [httpx_inject_trace_headers]},
     ) as client:
         resp = await client.get(_INSTRUMENTS_URL)
         resp.raise_for_status()

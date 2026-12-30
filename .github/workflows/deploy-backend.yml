@@ -126,6 +126,7 @@ jobs:
           # Optional. Signs WebSocket tickets; without it tickets are refused in
           # production rather than signed with a public fallback key.
           CR_WS_TICKET_SECRET: ${{ secrets.CLOUDRUN_WS_TICKET_SECRET }}
+          CR_METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
           CR_SUPABASE_JWT_SECRET: ${{ secrets.CLOUDRUN_SUPABASE_JWT_SECRET }}
           CR_SENDGRID_API_KEY: ${{ secrets.CLOUDRUN_SENDGRID_API_KEY }}
           CR_SENDGRID_FROM_EMAIL: ${{ secrets.CLOUDRUN_SENDGRID_FROM_EMAIL }}
@@ -169,6 +170,7 @@ jobs:
               "RAZORPAY_KEY_SECRET":     os.environ.get("CR_RAZORPAY_KEY_SECRET", ""),
               "RAZORPAY_WEBHOOK_SECRET": os.environ.get("CR_RAZORPAY_WEBHOOK_SECRET", ""),
               "WS_TICKET_SECRET":        os.environ.get("CR_WS_TICKET_SECRET", ""),
+              "METRICS_TOKEN":           os.environ.get("CR_METRICS_TOKEN", ""),
               "SUPABASE_JWT_SECRET":     os.environ.get("CR_SUPABASE_JWT_SECRET", ""),
               "SENDGRID_API_KEY":        os.environ.get("CR_SENDGRID_API_KEY", ""),
               "SENDGRID_FROM_EMAIL":     os.environ.get("CR_SENDGRID_FROM_EMAIL", ""),
@@ -342,6 +344,7 @@ jobs:
             --max-5xx-rate 0.0 \
             --max-p95-ms 3000 \
             --max-consecutive-failures 1 \
+            --require-metrics \
             --report-path /tmp/deploy-candidate-report.json
 
       - name: Promote Candidate to 100% Traffic
@@ -371,6 +374,7 @@ jobs:
             --max-5xx-rate 0.01 \
             --max-p95-ms 2500 \
             --max-consecutive-failures 2 \
+            --require-metrics \
             --report-path /tmp/deploy-health-report.json
 
       - name: Tag Verified Release as Latest

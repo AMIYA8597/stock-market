@@ -13,10 +13,11 @@ import math
 
 logger = logging.getLogger(__name__)
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 import numpy as np
 
+from app.core.regime import REGIME_STATES_UPPER_ORDERED
 from app.schemas.intelligence import (
     CorrelationEdge,
     CorrelationGraphResponse,
@@ -53,8 +54,6 @@ from app.services.prediction_engine import (
     has_cached_prediction,
     prediction_task,
 )
-
-from app.core.regime import REGIME_STATES_UPPER_ORDERED
 
 REGIME_STATES = list(REGIME_STATES_UPPER_ORDERED)
 MODELS = ["tft", "hmm_garch", "gnn", "lstm_attn", "xgboost", "ensemble"]
@@ -545,11 +544,11 @@ class IntelligenceService:
             pred = {}
 
         # Real counterfactual loop against xgboost model
-        from app.core.artifact_store import MODEL_DIR as model_dir
+        from app.core.artifact_store import MODEL_DIR
         from app.core.security import safe_model_artifact_path
         from research.models.xgboost_model.classifier import XGBoostDirectionalClassifier
 
-        model_path = safe_model_artifact_path(model_dir, "xgboost_", symbol, ".pkl")
+        model_path = safe_model_artifact_path(MODEL_DIR, "xgboost_", symbol, ".pkl")
 
         rows: list[CounterfactualResponse] = []
         if not model_path.exists():

@@ -95,21 +95,31 @@ def test_only_allowlisted_next_public_vars_exist_in_frontend():
 
 
 def test_no_server_only_secret_names_referenced_in_frontend():
+    # Edge/Node middleware helper reads optional HS256 secret server-side only.
+    server_only_allowlist = {"apps/web/src/lib/auth-session.ts"}
     leaks: list[tuple[str, str]] = []
     for p in _iter_client_files():
+        rel = str(p.relative_to(REPO_ROOT)).replace("\\", "/")
+        if rel in server_only_allowlist:
+            continue
         txt = p.read_text(encoding="utf-8", errors="ignore")
         for match in SERVER_SECRET_RE.findall(txt):
-            leaks.append((str(p.relative_to(REPO_ROOT)), match))
+            leaks.append((rel, match))
     assert leaks == [], f"Server-only secret env names referenced in client code: {leaks}"
 
 
 def test_no_direct_third_party_api_calls_in_frontend():
+    # next.config.js only declares Razorpay Checkout origins in CSP connect-src/frame-src headers.
+    csp_allowlist = {"apps/web/next.config.js"}
     direct: list[tuple[str, str]] = []
     for p in _iter_client_files():
+        rel = str(p.relative_to(REPO_ROOT)).replace("\\", "/")
+        if rel in csp_allowlist:
+            continue
         txt = p.read_text(encoding="utf-8", errors="ignore")
         m = THIRD_PARTY_API_HOST_RE.search(txt)
         if m:
-            direct.append((str(p.relative_to(REPO_ROOT)), m.group(0)))
+            direct.append((rel, m.group(0)))
     assert direct == [], f"Direct third-party API hosts found in client code: {direct}"
 
 

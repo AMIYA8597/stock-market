@@ -13,6 +13,9 @@ function normalizeApiBase(url) {
 }
 
 const nextConfig = {
+  // Emit a minimal self-contained server bundle for lean multi-stage Docker images.
+  // Can be toggled off locally on non-Developer-Mode Windows hosts where pnpm symlinks fail EPERM.
+  ...(process.env.NEXT_DISABLE_STANDALONE === "1" ? {} : { output: "standalone" }),
   // Gzip compression for self-hosted `next start` (Vercel edge serves Brotli + gzip automatically).
   compress: true,
   reactStrictMode: true,

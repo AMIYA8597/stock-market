@@ -30,7 +30,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "postgres", "db", "host.docker.internal"}
 _TIMESTAMP_RE = re.compile(r"(\d{4})(\d{2})(\d{2})T?(\d{2})?(\d{2})?(\d{2})?Z?")
@@ -68,6 +68,30 @@ def _normalize_pg_url(url: str) -> str:
         if url.startswith(prefix):
             return "postgresql://" + url[len(prefix) :]
     return url
+
+
+def _split_url_credentials(url: str) -> tuple[str, dict[str, str]]:
+    """Strip password from a Postgres URL and return (safe_url, subprocess_env).
+
+    Prevents database passwords from ever appearing on CLI argv (``/proc/*/cmdline``).
+    """
+    env = dict(os.environ)
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return url, env
+    if parsed.password is None:
+        return url, env
+
+    env["PGPASSWORD"] = unquote(parsed.password)
+    userinfo = parsed.username or ""
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port else ""
+    netloc = f"{userinfo}@{host}{port}" if userinfo else f"{host}{port}"
+    safe_url = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    return safe_url, env
 
 
 def _safe_host_label(url: str) -> str:
@@ -189,6 +213,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
 
     out = Path(args.output).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
+    safe_db_url, pg_env = _split_url_credentials(db_url)
     cmd = [
         pg_dump,
         "--format=custom",
@@ -196,7 +221,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
         "--no-owner",
         "--no-privileges",
         f"--file={out}",
-        db_url,
+        safe_db_url,
     ]
     if args.dry_run:
         print(f"[DRY-RUN] Would run pg_dump on {_safe_host_label(db_url)} -> {out}")
@@ -204,7 +229,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
 
     started_at = datetime.now(UTC)
     t0 = time.perf_counter()
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    result = subprocess.run(cmd, env=pg_env, capture_output=True, text=True, check=False)
     duration_s = round(time.perf_counter() - t0, 3)
     if result.returncode != 0:
         print(
@@ -302,6 +327,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return 1
 
     backup = Path(args.backup).resolve()
+    safe_db_url, pg_env = _split_url_credentials(db_url)
     cmd = [
         pg_restore,
         "--clean",
@@ -311,14 +337,14 @@ def cmd_restore(args: argparse.Namespace) -> int:
     ]
     if getattr(args, "exit_on_error", True):
         cmd.append("--exit-on-error")
-    cmd.extend(["-d", db_url, str(backup)])
+    cmd.extend(["-d", safe_db_url, str(backup)])
 
     if args.dry_run:
         print(f"[DRY-RUN] Would run pg_restore from {backup} into {_safe_host_label(db_url)}.")
         return 0
 
     t0 = time.perf_counter()
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    result = subprocess.run(cmd, env=pg_env, capture_output=True, text=True, check=False)
     duration_s = round(time.perf_counter() - t0, 3)
     if result.returncode != 0:
         print(

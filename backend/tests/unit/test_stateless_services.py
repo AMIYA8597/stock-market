@@ -79,10 +79,14 @@ async def test_kill_switch_broadcast_and_reset_clears_stuck_on_state(monkeypatch
     assert engaged["active"] is True
     assert safety.is_kill_switch_active_cached() is True
 
-    # Simulate another replica resetting (deleting the Redis key)
+    # Fail-safe: a missing Redis key must NEVER auto-disengage an active kill switch.
     await redis.delete(safety.KILL_SWITCH_REDIS_KEY)
     status = await safety.get_kill_switch_status()
-    assert status["active"] is False
+    assert status["active"] is True
+    assert safety.is_kill_switch_active_cached() is True
+
+    # Explicit reset disengages the kill switch.
+    await safety.reset_kill_switch(reason="cleanup", triggered_by=None, db=None)
     assert safety.is_kill_switch_active_cached() is False
 
     # Direct pub/sub broadcast application

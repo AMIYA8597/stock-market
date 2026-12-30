@@ -134,9 +134,12 @@ class FinBERTSentimentAnalyzer:
         try:
             import httpx
 
+            from app.core.telemetry import format_traceparent
+
             with httpx.Client(
                 follow_redirects=True,
                 timeout=httpx.Timeout(3.0, connect=2.0, read=3.0, pool=2.0),
+                headers={"traceparent": format_traceparent()},
             ) as client:
                 response = client.get(url)
                 if is_trip_worthy_http_status(response.status_code):

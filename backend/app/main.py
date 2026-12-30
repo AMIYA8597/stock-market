@@ -22,7 +22,6 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from loguru import logger
 
 # Import (and thereby activate as Celery's "current app") our configured Celery
 # instance before any task modules load. Task files use the generic @shared_task
@@ -54,7 +53,7 @@ from app.core.compression import CompressionMiddleware
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.events import shutdown_events, startup_events
-from app.core.logging import setup_logging
+from app.core.logging import get_logger, redact_sensitive_text, setup_logging
 from app.core.metrics import PrometheusMetricsMiddleware, metrics_response
 from app.core.middleware import (
     RateLimitMiddleware,
@@ -63,11 +62,11 @@ from app.core.middleware import (
 )
 from app.core.request_id_middleware import RequestIDMiddleware
 from app.core.safety import is_kill_switch_active_cached
-from app.core.structured_logging import configure_logging, redact_sensitive_text
 from app.database.connection import async_session_factory
 from app.database.redis_client import InMemoryCache, get_redis_client
 from app.websocket.router import router as websocket_router
 
+logger = get_logger(__name__)
 settings = get_settings()
 
 
@@ -149,8 +148,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    setup_logging()
-    configure_logging(settings.ENVIRONMENT)
+    setup_logging(settings.ENVIRONMENT)
 
     from app.core.telemetry import init_telemetry
 
@@ -183,8 +181,7 @@ def create_app() -> FastAPI:
     #   6. TrustedHostMiddleware
     #   7. SecurityHeadersMiddleware
     #   8. RateLimitMiddleware (innermost; CORS handled by _CORSWrapper)
-    if settings.RATE_LIMIT_ENABLED:
-        _app.add_middleware(RateLimitMiddleware)
+    _app.add_middleware(RateLimitMiddleware)
     _app.add_middleware(SecurityHeadersMiddleware)
     if settings.ALLOWED_HOSTS:
         _app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
@@ -270,6 +267,7 @@ def create_app() -> FastAPI:
             request,
             enabled=bool(getattr(s, "ENABLE_PROMETHEUS_METRICS", True)),
             token=getattr(s, "METRICS_TOKEN", ""),
+            fail_closed=bool(s.is_production),
         )
 
     # Health check endpoint. Provider diagnostics are intentionally excluded:

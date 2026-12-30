@@ -15,10 +15,12 @@ from app.core.circuit_breaker import (
     all_breaker_snapshots,
     async_call_with_breaker,
     call_with_breaker,
-    circuit_breakers as resilience_registry,
     clear_breakers,
     get_circuit_breaker,
     is_trip_worthy_http_status,
+)
+from app.core.circuit_breaker import (
+    circuit_breakers as resilience_registry,
 )
 from app.core.metrics import render_metrics
 from app.services.ingestion.base import DataUnavailableError
@@ -279,7 +281,8 @@ async def test_upstox_profile_degrades_gracefully_when_open() -> None:
         mock_client.assert_not_called()
 
 
-def test_fetch_jwks_serves_stale_keys_when_open() -> None:
+@pytest.mark.asyncio
+async def test_fetch_jwks_serves_stale_keys_when_open() -> None:
     from app.core import security
 
     stale_jwks = {"keys": [{"kid": "k1", "kty": "EC"}]}
@@ -294,9 +297,9 @@ def test_fetch_jwks_serves_stale_keys_when_open() -> None:
         security._jwks_last_failure = 0.0
         security.settings.SUPABASE_URL = "https://example.supabase.co"
         get_circuit_breaker("auth:supabase_jwks", failure_threshold=1).record_failure("503")
-        with patch("httpx.get") as mock_get:
-            assert security._fetch_jwks() == stale_jwks
-            mock_get.assert_not_called()
+        with patch("httpx.AsyncClient") as mock_client:
+            assert await security._fetch_jwks_async() == stale_jwks
+            mock_client.assert_not_called()
     finally:
         security._jwks_cache.clear()
         security._jwks_cache.update(old_cache)

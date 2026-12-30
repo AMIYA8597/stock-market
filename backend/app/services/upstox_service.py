@@ -165,8 +165,11 @@ class UpstoxService:
         except CircuitOpenError as exc:
             raise ValueError(f"Upstox authentication temporarily unavailable: {exc}") from exc
 
+        from app.core.telemetry import httpx_inject_trace_headers
+
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0, connect=5.0, read=10.0, pool=5.0)
+            timeout=httpx.Timeout(15.0, connect=5.0, read=10.0, pool=5.0),
+            event_hooks={"request": [httpx_inject_trace_headers]},
         ) as client:
             try:
                 r = await client.post(url, headers=headers, data=data)
@@ -225,9 +228,12 @@ class UpstoxService:
 
         url = "https://api.upstox.com/v2/user/profile"
         headers = {"Accept": "application/json", "Authorization": f"Bearer {cls.ACCESS_TOKEN}"}
+        from app.core.telemetry import httpx_inject_trace_headers
+
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0)
+                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0),
+                event_hooks={"request": [httpx_inject_trace_headers]},
             ) as client:
                 r = await client.get(url, headers=headers)
                 if r.status_code == 200:
@@ -290,9 +296,12 @@ class UpstoxService:
         # Search using instruments API (URL-encoded via params)
         url = "https://api.upstox.com/v2/instruments/search"
         headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+        from app.core.telemetry import httpx_inject_trace_headers
+
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0)
+                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0),
+                event_hooks={"request": [httpx_inject_trace_headers]},
             ) as client:
                 r = await client.get(url, headers=headers, params={"query": sym})
                 if r.status_code == 200:

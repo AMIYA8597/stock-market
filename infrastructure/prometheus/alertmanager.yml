@@ -1,0 +1,53 @@
+# Free OSS Alertmanager configuration for NeuroQuant
+# Inject ALERTMANAGER_WEBHOOK_URL and/or SMTP credentials via env/secret files
+# (start Alertmanager with `--config.file=/etc/alertmanager/alertmanager.yml`
+# after rendering env vars or mounting secret files under /etc/alertmanager/secrets).
+
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ['alertname', 'service', 'severity']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: 'default-webhook'
+  routes:
+    - match:
+        severity: critical
+      receiver: 'critical-webhook'
+      repeat_interval: 1h
+    - match:
+        severity: warning
+      receiver: 'default-webhook'
+      repeat_interval: 4h
+
+inhibit_rules:
+  - source_match:
+      severity: 'critical'
+    target_match:
+      severity: 'warning'
+    equal: ['alertname', 'service']
+
+receivers:
+  - name: 'default-webhook'
+    webhook_configs:
+      - url_file: '/etc/alertmanager/secrets/webhook_url'
+        send_resolved: true
+        http_config:
+          follow_redirects: false
+
+  - name: 'critical-webhook'
+    webhook_configs:
+      - url_file: '/etc/alertmanager/secrets/critical_webhook_url'
+        send_resolved: true
+        http_config:
+          follow_redirects: false
+    # Optional SMTP email receiver (enable when SMTP secret files are mounted):
+    # email_configs:
+    #   - to: 'oncall@example.com'
+    #     from: 'alerts@example.com'
+    #     smarthost: 'smtp.gmail.com:587'
+    #     auth_username: '<smtp-user>'
+    #     auth_password_file: '/etc/alertmanager/secrets/smtp_password'
+    #     require_tls: true

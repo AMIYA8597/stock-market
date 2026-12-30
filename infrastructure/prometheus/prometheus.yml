@@ -1,17 +1,17 @@
-# Global Prometheus configuration
+# Global Prometheus OSS configuration (100% free tier)
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
     monitor: 'neuroquant-platform'
 
-# Alerting configuration
+# Alerting configuration — wired to free OSS Alertmanager
 alerting:
   alertmanagers:
     - static_configs:
-        - targets: []
+        - targets: ['alertmanager:9093']
 
-# Load rules from files
+# Load SLI recording rules and 27 SLO/latency/error-budget alerts
 rule_files:
   - /etc/prometheus/recording_rules.yml
   - /etc/prometheus/alerts.yml
@@ -41,24 +41,27 @@ scrape_configs:
       - targets: ['redis-queue-exporter:9121']
     scrape_interval: 30s
 
-  # NeuroQuant Backend API (Kubernetes service discovery or compose DNS)
-  - job_name: 'neuroquant-backend'
-    metrics_path: '/metrics'
-    scrape_interval: 15s
-    scrape_timeout: 5s
-    static_configs:
-      - targets: ['backend:8000']
-
-  # NeuroQuant API Gateway
+  # NeuroQuant API Gateway (authenticated /metrics scrape)
   - job_name: 'neuroquant-gateway'
     metrics_path: '/metrics'
     scrape_interval: 15s
     scrape_timeout: 5s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics_token
     static_configs:
       - targets: ['gateway:8000']
 
-  # Kubernetes pod discovery for horizontally scaled backend replicas
+  # Single authoritative backend scrape via Kubernetes pod discovery.
+  # Do NOT add a duplicate static neuroquant-backend job alongside this one
+  # (it would double-count counters and skew P95/P99 histograms).
+  # For local docker-compose without K8s, mount an override targeting backend:7860.
   - job_name: 'kubernetes-pods'
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics_token
     kubernetes_sd_configs:
       - role: pod
     relabel_configs:

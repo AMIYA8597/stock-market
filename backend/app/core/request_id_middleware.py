@@ -2,7 +2,7 @@
 
 Injects a unique request ID into every request, resets context variables in
 ``finally`` so values never bleed across concurrent requests, and emits a
-structured completion log.
+structured completion log via the unified structlog logger.
 """
 
 from __future__ import annotations
@@ -16,8 +16,7 @@ from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from app.core.logging import _correlation_id, _request_id, _user_id
-from app.core.structured_logging import (
+from app.core.logging import (
     correlation_id_var,
     get_logger,
     request_id_var,
@@ -52,10 +51,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         request.state.correlation_id = correlation_id
         req_token = request_id_var.set(request_id)
         corr_token = correlation_id_var.set(correlation_id)
-        sreq_token = _request_id.set(request_id)
-        scorr_token = _correlation_id.set(correlation_id)
         uid_token = None
-        suid_token = None
         start_time = time.monotonic()
 
         try:
@@ -74,16 +70,13 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
                 if response.status_code >= 500:
                     span.set_status_error(f"HTTP {response.status_code}")
 
-                # Extract pseudonymous user ID (never email PII) after dependencies run
-                try:
-                    user = getattr(request.state, "user", None)
-                    if isinstance(user, dict):
-                        uid = user.get("sub") or user.get("user_id")
-                        if uid:
-                            uid_token = user_id_var.set(str(uid))
-                            suid_token = _user_id.set(str(uid))
-                except Exception:
-                    pass
+                # Extract pseudonymous user ID (never email PII) only when explicitly set.
+                state_dict = getattr(request.state, "_state", None)
+                user = state_dict.get("user") if isinstance(state_dict, dict) else None
+                if isinstance(user, dict):
+                    uid = user.get("sub") or user.get("user_id")
+                    if uid:
+                        uid_token = user_id_var.set(str(uid))
 
                 duration_ms = int((time.monotonic() - start_time) * 1000)
                 response.headers["X-Request-ID"] = request_id
@@ -93,22 +86,16 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
                 logger.info(
                     "http_request_completed",
-                    extra={
-                        "request_id": request_id,
-                        "correlation_id": correlation_id,
-                        "method": request.method,
-                        "path": request.url.path,
-                        "status_code": response.status_code,
-                        "duration_ms": duration_ms,
-                    },
+                    request_id=request_id,
+                    correlation_id=correlation_id,
+                    method=request.method,
+                    path=request.url.path,
+                    status_code=response.status_code,
+                    duration_ms=duration_ms,
                 )
                 return response
         finally:
-            if suid_token is not None:
-                _user_id.reset(suid_token)
             if uid_token is not None:
                 user_id_var.reset(uid_token)
-            _correlation_id.reset(scorr_token)
-            _request_id.reset(sreq_token)
             correlation_id_var.reset(corr_token)
             request_id_var.reset(req_token)

@@ -107,4 +107,6 @@ def test_k8s_load_balancing_and_probes_valid():
     assert anns["nginx.ingress.kubernetes.io/load-balance"] == "ewma"
     paths = [p["path"] for p in api_ing["spec"]["rules"][0]["http"]["paths"]]
     assert "/healthz" in paths and "/readyz" in paths and "/api" in paths
-    assert "return 403" in anns["nginx.ingress.kubernetes.io/configuration-snippet"]
+    # Deprecated configuration-snippet was removed; /metrics must never be exposed via Ingress.
+    assert "nginx.ingress.kubernetes.io/configuration-snippet" not in anns
+    assert "/metrics" not in paths

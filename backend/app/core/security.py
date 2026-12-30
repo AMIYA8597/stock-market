@@ -201,9 +201,14 @@ async def _fetch_jwks_async() -> dict[str, Any] | None:
 
     import httpx
 
+    from app.core.telemetry import httpx_inject_trace_headers
+
     jwks_url = settings.SUPABASE_URL.rstrip("/") + "/auth/v1/.well-known/jwks.json"
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0, read=5.0)) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(5.0, connect=3.0, read=5.0),
+            event_hooks={"request": [httpx_inject_trace_headers]},
+        ) as client:
             resp = await client.get(jwks_url)
         status_code = getattr(resp, "status_code", 200)
         if isinstance(status_code, int) and is_trip_worthy_http_status(status_code):
