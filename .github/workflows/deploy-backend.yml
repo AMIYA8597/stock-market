@@ -93,13 +93,32 @@ jobs:
 
       - name: Run Migrations Against Production DB
         # Run alembic upgrade head against Supabase before deploying new image
-        # Uses session-mode pooler (port 5432) which supports DDL/migrations
+        # Uses session-mode pooler (port 5432) which supports DDL/migrations.
+        # Pass the required production env vars cleanly so Settings.validate_production_keys()
+        # passes without weakening production startup checks.
         env:
-          DATABASE_URL: ${{ secrets.CLOUDRUN_DATABASE_URL || secrets.CLOUDRUN_MIGRATIONS_DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.CLOUDRUN_DATABASE_URL }}
           MIGRATIONS_DATABASE_URL: ${{ secrets.CLOUDRUN_MIGRATIONS_DATABASE_URL }}
-          REDIS_URL: ""
+          REDIS_URL: ${{ secrets.CLOUDRUN_REDIS_URL }}
+          WS_TICKET_SECRET: ${{ secrets.CLOUDRUN_WS_TICKET_SECRET }}
+          METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
+          ALLOWED_HOSTS: ${{ secrets.CLOUDRUN_ALLOWED_HOSTS || 'neuroquant-api-6g57r5groa-el.a.run.app,candidate---neuroquant-api-6g57r5groa-el.a.run.app' }}
           ENVIRONMENT: production
         run: |
+          python3 - << 'PYEOF'
+          import os, sys
+
+          required = ("DATABASE_URL", "MIGRATIONS_DATABASE_URL", "REDIS_URL", "WS_TICKET_SECRET", "METRICS_TOKEN", "ALLOWED_HOSTS")
+          missing = [k for k in required if not os.environ.get(k, "").strip()]
+          if missing:
+              print(f"❌ Missing required production env vars for migrations (failing closed): {missing}")
+              sys.exit(1)
+
+          redis_lower = os.environ["REDIS_URL"].strip().lower()
+          if not redis_lower.startswith("rediss://"):
+              print("❌ REDIS_URL must use TLS (rediss://) in production (failing closed).")
+              sys.exit(1)
+          PYEOF
           cd backend && uv sync --frozen --python 3.12 --quiet
           echo "Running alembic upgrade head against production DB..."
           uv run alembic upgrade head
@@ -124,8 +143,7 @@ jobs:
           # Optional. Without it the webhook refuses every event in production
           # (fail-closed), so subscription state changes never arrive.
           CR_RAZORPAY_WEBHOOK_SECRET: ${{ secrets.CLOUDRUN_RAZORPAY_WEBHOOK_SECRET }}
-          # Optional. Signs WebSocket tickets; without it tickets are refused in
-          # production rather than signed with a public fallback key.
+          # Required in production. Signs WebSocket tickets; deploy fails closed if missing.
           CR_WS_TICKET_SECRET: ${{ secrets.CLOUDRUN_WS_TICKET_SECRET }}
           CR_METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
           CR_SUPABASE_JWT_SECRET: ${{ secrets.CLOUDRUN_SUPABASE_JWT_SECRET }}
@@ -148,17 +166,32 @@ jobs:
           import os, sys
 
           redis_url = os.environ.get("CR_REDIS_URL", "").strip()
-          if redis_url:
-              r_lower = redis_url.lower()
-              if (
-                  "changeme" in r_lower
-                  or "your_" in r_lower
-                  or "replace_me" in r_lower
-                  or r_lower.startswith("redis://localhost")
-                  or r_lower.startswith("redis://127.0.0.1")
-              ):
-                  print("⚠️  Ignoring insecure/local CR_REDIS_URL in Cloud Run (value redacted).")
-                  redis_url = ""
+          r_lower = redis_url.lower()
+          if (
+              not redis_url
+              or "changeme" in r_lower
+              or "your_" in r_lower
+              or "replace_me" in r_lower
+              or not r_lower.startswith("rediss://")
+              or r_lower.startswith("rediss://localhost")
+              or r_lower.startswith("rediss://127.0.0.1")
+          ):
+              print(
+                  "❌ CR_REDIS_URL must be a real TLS Redis URL (rediss://...) in production "
+                  "so Cloud Run never silently falls back to single-node InMemoryCache (value redacted)."
+              )
+              sys.exit(1)
+
+          raw_allowed_hosts = os.environ.get("CR_ALLOWED_HOSTS", "").strip()
+          allowed_hosts = (
+              raw_allowed_hosts
+              or "neuroquant-api-6g57r5groa-el.a.run.app,candidate---neuroquant-api-6g57r5groa-el.a.run.app"
+          )
+          parsed_hosts = [h.strip() for h in allowed_hosts.split(",") if h.strip()]
+          if not parsed_hosts or any(h == "*" for h in parsed_hosts):
+              print("❌ ALLOWED_HOSTS must be explicitly configured without wildcards ('*') in production.")
+              sys.exit(1)
+          allowed_hosts = ",".join(parsed_hosts)
 
           env_vars = {
               "DATABASE_URL":            os.environ.get("CR_DATABASE_URL", ""),
@@ -181,7 +214,7 @@ jobs:
               "SMTP_PASSWORD":           os.environ.get("CR_SMTP_PASSWORD", ""),
               "ALERT_EMAIL_ENABLED":     "true" if (os.environ.get("CR_SMTP_PASSWORD") or os.environ.get("CR_RESEND_API_KEY") or os.environ.get("CR_SENDGRID_API_KEY")) else "false",
               "ENVIRONMENT":             "production",
-              "ALLOWED_HOSTS":           os.environ.get("CR_ALLOWED_HOSTS") or "neuroquant-api-6g57r5groa-el.a.run.app",
+              "ALLOWED_HOSTS":           allowed_hosts,
               "BACKEND_CORS_ORIGINS":    "https://neuroquant-sm.vercel.app",
               "UPSTOX_ENABLED":          os.environ.get("CR_UPSTOX_ENABLED") or "false",
               "LIVE_DATA_PROVIDER":      os.environ.get("CR_LIVE_DATA_PROVIDER") or "yfinance",
@@ -210,7 +243,6 @@ jobs:
               "BACKEND_CORS_ORIGINS",
               "RAZORPAY_WEBHOOK_SECRET",
               "SUPABASE_JWT_SECRET",
-              "REDIS_URL",
               "SENDGRID_API_KEY",
               "SENDGRID_FROM_EMAIL",
               "RESEND_API_KEY",
@@ -250,7 +282,7 @@ jobs:
           filtered_env = {
               k: v
               for k, v in env_vars.items()
-              if not (v == "" and k in optional_vars and k != "REDIS_URL")
+              if not (v == "" and k in optional_vars)
           }
           with open("/tmp/cloudrun-env.yaml", "w", encoding="utf-8") as f:
               for k, v in filtered_env.items():

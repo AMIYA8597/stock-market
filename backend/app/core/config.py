@@ -293,7 +293,7 @@ class Settings(BaseSettings):
         """Convert comma-separated string or JSON array to list."""
         if isinstance(v, str):
             if v.startswith("["):
-                return json.loads(v)
+                return [str(x) for x in json.loads(v)]
             return [origin.strip() for origin in v.split(",")]
         return v
 
@@ -310,7 +310,7 @@ class Settings(BaseSettings):
         """Convert comma-separated string or JSON array to list."""
         if isinstance(v, str):
             if v.startswith("["):
-                return json.loads(v)
+                return [str(x) for x in json.loads(v)]
             return [item.strip() for item in v.split(",") if item.strip()]
         return v
 

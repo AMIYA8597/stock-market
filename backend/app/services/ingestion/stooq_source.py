@@ -88,14 +88,19 @@ class StooqProvider(MarketDataProvider):
             raise DataUnavailableError(f"{self.name} request failed: {exc}") from exc
 
     def _map_symbol(self, symbol: str) -> str:
+        from app.data_platform.symbols import normalize_symbol
         from app.services.stock_universe import ALL_STOCKS
 
         raw = symbol.upper().strip()
-        if raw.endswith(".NS"):  # honesty: allow (maps Yahoo .NS suffix to Stooq .IN)
-            return f"{raw[:-3]}.IN"
-        if raw.endswith(".BO"):
-            return f"{raw[:-3]}.IN"
-        if "." not in raw and raw not in ("^NSEI", "^BSESN"):
+        if raw in ("^NSEI", "^BSESN"):
+            return raw
+
+        canonical, exchange = normalize_symbol(raw)
+        if exchange in ("XNSE", "XBOM"):
+            stem = raw.rsplit(".", 1)[0] if canonical.isdigit() and "." in raw else canonical
+            return f"{stem}.IN"
+
+        if "." not in raw:
             if raw in ALL_STOCKS:
                 return f"{raw}.IN"
             return f"{raw}.US"

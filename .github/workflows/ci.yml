@@ -45,7 +45,7 @@ jobs:
           scanners: vuln,misconfig,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          exit-code: "0"
+          exit-code: "1"
 
   backend:
     runs-on: ubuntu-latest
@@ -90,7 +90,23 @@ jobs:
         run: cd backend && uv sync --frozen --all-extras
 
       - name: Run pip-audit (OSS dependency vulnerability scan)
-        run: cd backend && pip install --quiet pip-audit && pip-audit -r requirements-core.txt --progress-spinner=off || true
+        run: |
+          cd backend
+          uv export --frozen --no-hashes --no-emit-project --all-extras -o /tmp/uv-requirements.txt
+          pip install --quiet pip-audit
+          # Only ignore advisories with NO upstream fix (fix_versions == []) verified on 2026-12-30:
+          #   GHSA-g75f-g53v-794x (bleach==6.4.0)
+          #   PYSEC-2026-1325     (ecdsa==0.19.2)
+          #   CVE-2026-92786      (lightgbm==4.7.0)
+          #   CVE-2026-137940     (pillow==13.0.0)
+          #   PYSEC-2026-4298     (python-jose==3.5.0)
+          pip-audit --disable-pip --no-deps -r /tmp/uv-requirements.txt \
+            --ignore-vuln GHSA-g75f-g53v-794x \
+            --ignore-vuln PYSEC-2026-1325 \
+            --ignore-vuln CVE-2026-92786 \
+            --ignore-vuln CVE-2026-137940 \
+            --ignore-vuln PYSEC-2026-4298 \
+            --progress-spinner=off
 
       - name: Run Ruff
         run: cd backend && uv run ruff check .
