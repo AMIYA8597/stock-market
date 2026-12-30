@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { paperTradingApi, portfolioApi } from "@/lib/api-client";
 import { usePriceFeed } from "@/hooks/usePriceFeed";
 import { AuthGuard } from "@/components/auth/AuthGuard";
-import { LazyInView } from "@neuroquant/ui";
+import { LazyInView, ListEmptyState, SkeletonTable } from "@neuroquant/ui";
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, Line, PieChart, Pie, Cell } from "recharts";
 
 const CURRENCY_FORMATTER = new Intl.NumberFormat("en-IN", {
@@ -140,7 +140,9 @@ export default function PortfolioPage(): JSX.Element {
 
       <div className="mt-6">
         {isLoading ? (
-          <div className="py-12 text-center text-sm text-[var(--nq-text-secondary)]">Loading...</div>
+          <div className="py-4">
+            <SkeletonTable rows={5} columns={5} label="Loading portfolio" />
+          </div>
         ) : activeTab === "holdings" ? (
           <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
             {/* Holdings Table */}
@@ -158,7 +160,13 @@ export default function PortfolioPage(): JSX.Element {
                 <tbody className="divide-y divide-[var(--nq-border)]">
                   {positionsData.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-[var(--nq-text-muted)]">No active holdings.</td>
+                      <td colSpan={5} className="py-4">
+                        <ListEmptyState
+                          compact
+                          title="No active holdings"
+                          description="Open the Terminal to place a paper trade and build your portfolio."
+                        />
+                      </td>
                     </tr>
                   ) : (
                     positionsData.map((pos) => {

@@ -6,8 +6,11 @@ import {
   type IChartApi,
   type HistogramData,
   type UTCTimestamp,
+  type ITextWatermarkPluginApi,
+  type Time,
   CandlestickSeries, LineSeries, AreaSeries, HistogramSeries, BaselineSeries, BarSeries,
   createSeriesMarkers,
+  createTextWatermark,
 } from 'lightweight-charts';
 import { MousePointer, MoveRight, Minus, Layers, Trash2 } from "lucide-react";
 // Patterns now fetched from backend via /api/v1/market/patterns/{symbol}
@@ -407,11 +410,17 @@ export function LightweightCandlestickChart({
 
   useEffect(() => {
     if (!mainChart) return;
+    let rafId: number | null = null;
     const handleRangeChange = () => {
-      setRenderTrigger((prev) => prev + 1);
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setRenderTrigger((prev) => prev + 1);
+      });
     };
     mainChart.timeScale().subscribeVisibleLogicalRangeChange(handleRangeChange);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       mainChart
         .timeScale()
         .unsubscribeVisibleLogicalRangeChange(handleRangeChange);
@@ -454,6 +463,30 @@ export function LightweightCandlestickChart({
     const subCharts: IChartApi[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const addedSeries: any[] = [];
+    let activeWatermark: ITextWatermarkPluginApi<Time> | null = null;
+    const showUnavailableWatermark = (title: string, reason: string) => {
+      const firstPane = mainChart.panes()[0];
+      if (!firstPane) return;
+      activeWatermark = createTextWatermark(firstPane, {
+        horzAlign: "center",
+        vertAlign: "center",
+        lines: [
+          {
+            text: `${title} — UNAVAILABLE`,
+            color: "rgba(255, 59, 92, 0.45)",
+            fontSize: 16,
+            fontFamily: "monospace",
+            fontStyle: "bold",
+          },
+          {
+            text: reason,
+            color: "rgba(255, 255, 255, 0.35)",
+            fontSize: 12,
+            fontFamily: "monospace",
+          },
+        ],
+      });
+    };
 
     // Closes and times arrays
     const closes = bars.map((bar) => bar.close);
@@ -783,16 +816,21 @@ export function LightweightCandlestickChart({
         title: "TPO VAL",
       });
     } else if (chartStyle === "spread") {
-      mainSeries = mainChart.addSeries(AreaSeries, {
-        topColor: "rgba(236, 72, 153, 0.3)",
-        bottomColor: "rgba(236, 72, 153, 0.0)",
-        lineColor: "#EC4899",
-        lineWidth: 2,
+      mainSeries = mainChart.addSeries(CandlestickSeries, {
+        upColor: "#00E676", downColor: "#FF3B5C", wickUpColor: "#00E676", wickDownColor: "#FF3B5C", borderVisible: false,
       });
-      mainSeries.setData(sanitizeSeriesData(buildSpread(bars)));
+      mainSeries.setData(sanitizeSeriesData(bars.map((bar) => ({
+        time: toUtcTimestamp(bar.timestamp), open: bar.open, high: bar.high, low: bar.low, close: bar.close,
+      }))));
+      showUnavailableWatermark("BENCHMARK SPREAD", "Requires real benchmark OHLCV series — cannot be fabricated from price");
     } else if (chartStyle === "relative-strength") {
-      mainSeries = mainChart.addSeries(LineSeries, { color: "#8B5CF6", lineWidth: 2 });
-      mainSeries.setData(sanitizeSeriesData(buildRelativeStrength(bars)));
+      mainSeries = mainChart.addSeries(CandlestickSeries, {
+        upColor: "#00E676", downColor: "#FF3B5C", wickUpColor: "#00E676", wickDownColor: "#FF3B5C", borderVisible: false,
+      });
+      mainSeries.setData(sanitizeSeriesData(bars.map((bar) => ({
+        time: toUtcTimestamp(bar.timestamp), open: bar.open, high: bar.high, low: bar.low, close: bar.close,
+      }))));
+      showUnavailableWatermark("RELATIVE STRENGTH", "Requires real benchmark OHLCV series — cannot be fabricated from price");
     } else if (chartStyle === "mountain") {
       mainSeries = mainChart.addSeries(AreaSeries, {
         topColor: "rgba(0, 212, 245, 0.4)",
@@ -819,11 +857,13 @@ export function LightweightCandlestickChart({
       vwapSeries.setData(sanitizeSeriesData(buildVWAP(bars)));
       addedSeries.push(vwapSeries);
     } else if (chartStyle === "cvd") {
-      mainSeries = mainChart.addSeries(AreaSeries, {
-        topColor: "rgba(0, 230, 118, 0.3)", bottomColor: "rgba(255, 59, 92, 0.1)",
-        lineColor: "#00E676", lineWidth: 2,
+      mainSeries = mainChart.addSeries(CandlestickSeries, {
+        upColor: "#00E676", downColor: "#FF3B5C", wickUpColor: "#00E676", wickDownColor: "#FF3B5C", borderVisible: false,
       });
-      mainSeries.setData(sanitizeSeriesData(buildCVD(bars)));
+      mainSeries.setData(sanitizeSeriesData(bars.map((bar) => ({
+        time: toUtcTimestamp(bar.timestamp), open: bar.open, high: bar.high, low: bar.low, close: bar.close,
+      }))));
+      showUnavailableWatermark("CUMULATIVE VOLUME DELTA", "Requires tick-level aggressor side (buy/sell volume)");
     } else if (chartStyle === "open-interest" || chartStyle === "oi-price" || chartStyle === "put-call-ratio") {
       mainSeries = mainChart.addSeries(CandlestickSeries, {
         upColor: "#00E676", downColor: "#FF3B5C", wickUpColor: "#00E676", wickDownColor: "#FF3B5C", borderVisible: false,
@@ -836,15 +876,10 @@ export function LightweightCandlestickChart({
         "oi-price": "Requires real exchange OI data feed — cannot be manufactured from OHLCV",
         "put-call-ratio": "Requires real options chain data — cannot be estimated from price alone",
       };
-      (mainChart as any).applyOptions({
-        watermark: {
-          visible: true,
-          text: `${chartStyle.replace(/-/g, " ").toUpperCase()} — UNAVAILABLE\n${oiReasons[chartStyle] ?? "Data source not connected"}`,
-          color: "rgba(255, 59, 92, 0.4)",
-          fontSize: 14,
-          fontFamily: "monospace",
-        },
-      });
+      showUnavailableWatermark(
+        chartStyle.replace(/-/g, " ").toUpperCase(),
+        oiReasons[chartStyle] ?? "Data source not connected",
+      );
     } else if (chartStyle === "drawdown") {
       mainSeries = mainChart.addSeries(AreaSeries, {
         topColor: "rgba(255, 59, 92, 0.0)", bottomColor: "rgba(255, 59, 92, 0.3)",
@@ -858,8 +893,13 @@ export function LightweightCandlestickChart({
       mainSeries = mainChart.addSeries(LineSeries, { color: "#06B6D4", lineWidth: 2 });
       mainSeries.setData(sanitizeSeriesData(buildRollingSharpe(bars)));
     } else if (chartStyle === "rolling-beta") {
-      mainSeries = mainChart.addSeries(LineSeries, { color: "#A855F7", lineWidth: 2 });
-      mainSeries.setData(sanitizeSeriesData(buildRollingBeta(bars)));
+      mainSeries = mainChart.addSeries(CandlestickSeries, {
+        upColor: "#00E676", downColor: "#FF3B5C", wickUpColor: "#00E676", wickDownColor: "#FF3B5C", borderVisible: false,
+      });
+      mainSeries.setData(sanitizeSeriesData(bars.map((bar) => ({
+        time: toUtcTimestamp(bar.timestamp), open: bar.open, high: bar.high, low: bar.low, close: bar.close,
+      }))));
+      showUnavailableWatermark("ROLLING BETA", "Requires real benchmark OHLCV series — cannot be fabricated from price");
     } else if (chartStyle === "returns-distribution" || chartStyle === "histogram-returns") {
       const dist = buildReturnsDistribution(bars);
       mainSeries = mainChart.addSeries(HistogramSeries, { color: "#06B6D4" });
@@ -936,15 +976,10 @@ export function LightweightCandlestickChart({
       mainSeries.setData(sanitizeSeriesData(bars.map((bar) => ({
         time: toUtcTimestamp(bar.timestamp), open: bar.open, high: bar.high, low: bar.low, close: bar.close,
       }))));
-      (mainChart as any).applyOptions({
-        watermark: {
-          visible: true,
-          text: `${chartStyle.replace(/-/g, " ").toUpperCase()} — UNAVAILABLE\n${unavailableReasons[chartStyle] ?? "Data source not connected"}`,
-          color: "rgba(255, 59, 92, 0.4)",
-          fontSize: 14,
-          fontFamily: "monospace",
-        },
-      });
+      showUnavailableWatermark(
+        chartStyle.replace(/-/g, " ").toUpperCase(),
+        unavailableReasons[chartStyle] ?? "Data source not connected",
+      );
     } else {
       mainSeries = mainChart.addSeries(CandlestickSeries, {
         upColor: "#00E676",
@@ -1278,6 +1313,13 @@ export function LightweightCandlestickChart({
     return () => {
       mainChart.unsubscribeCrosshairMove(handleCrosshairMove);
       observer.disconnect();
+      if (activeWatermark) {
+        try {
+          activeWatermark.detach();
+        } catch {
+          // ignore
+        }
+      }
       subCharts.forEach((ch) => ch.remove());
       addedSeries.forEach((ser) => {
         try {
@@ -1301,6 +1343,8 @@ export function LightweightCandlestickChart({
     sma100,
     bollingerBands,
     patterns,
+    patternMarkers,
+    zones,
     predictions,
     superTrend,
     ichimoku,
@@ -1469,9 +1513,9 @@ export function LightweightCandlestickChart({
           )}
         </div>
 
-        {/* Drawing SVG Overlay */}
+        {/* Drawing SVG Overlay — no key remount on pan/zoom */}
         <svg
-          key={renderTrigger}
+          data-render-trigger={renderTrigger}
           className={`absolute inset-0 z-20 ${activeTool !== "cursor" ? "pointer-events-auto cursor-crosshair" : "pointer-events-none"}`}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}

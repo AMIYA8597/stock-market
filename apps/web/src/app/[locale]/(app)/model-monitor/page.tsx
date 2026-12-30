@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Badge, Button, LazyInView } from "@neuroquant/ui";
+import { Badge, Button, LazyInView, SkeletonTable } from "@neuroquant/ui";
 import { contractsApi, type DriftItem, type EnsembleWeightPoint, type ModelAccuracyItem } from "@/lib/contracts-api";
 import { ChartCard, SimpleBarChart, type SimpleBarPoint, SimpleLineAreaChart, type LineAreaPoint } from "@/components/charts";
 import { AuthGuard } from "@/components/auth/AuthGuard";
@@ -313,8 +313,8 @@ function ModelMonitorPage(): JSX.Element {
               ) : null}
               {loading && drift.length === 0 ? (
                 <tr>
-                  <td className="py-4 text-center" colSpan={3}>
-                    <div className="flex justify-center"><div className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-cyan)]" /></div>
+                  <td className="py-2" colSpan={3}>
+                    <SkeletonTable rows={3} columns={3} label="Loading drift data" />
                   </td>
                 </tr>
               ) : null}

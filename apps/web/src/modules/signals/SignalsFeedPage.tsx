@@ -97,7 +97,9 @@ export function SignalsFeedPage() {
               <div className="px-4 pb-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-nq-text-secondary">AI Confidence</span>
-                  <span className="font-mono text-sm text-nq-text-primary">{sig.confidence}%</span>
+                  <span className="font-mono text-sm text-nq-text-primary">
+                    {(Math.max(0, Math.min(1, sig.confidence)) * 100).toFixed(1)}%
+                  </span>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-nq-bg-elevated mt-2 overflow-hidden">
                   <div 
@@ -105,7 +107,7 @@ export function SignalsFeedPage() {
                       "h-full rounded-full transition-all",
                       sig.direction.includes("BUY") ? "bg-nq-bull" : sig.direction.includes("SELL") ? "bg-nq-bear" : "bg-nq-text-secondary"
                     )}
-                    style={{ width: `${sig.confidence}%` }}
+                    style={{ width: `${Math.max(0, Math.min(100, sig.confidence * 100))}%` }}
                   />
                 </div>
               </div>

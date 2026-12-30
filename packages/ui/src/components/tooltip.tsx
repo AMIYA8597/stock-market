@@ -17,18 +17,26 @@ const Tooltip = React.forwardRef<HTMLElement, TooltipProps>(
       return <>{children}</>;
     }
 
+    const isInteractiveChild =
+      React.isValidElement(children) &&
+      typeof children.type === 'string' &&
+      (children.type === 'button' || children.type === 'a' || children.type === 'input' || children.type === 'select' || children.type === 'textarea');
+
     return (
       <RadixTooltip.Provider delayDuration={delayDuration} skipDelayDuration={100}>
         <RadixTooltip.Root>
           <RadixTooltip.Trigger asChild>
-            <span
-              ref={ref as React.Ref<HTMLSpanElement>}
-              className="inline-flex"
-              tabIndex={0}
-              {...(props as React.HTMLAttributes<HTMLSpanElement>)}
-            >
-              {children}
-            </span>
+            {isInteractiveChild ? (
+              children
+            ) : (
+              <span
+                ref={ref as React.Ref<HTMLSpanElement>}
+                className="inline-flex"
+                {...(props as React.HTMLAttributes<HTMLSpanElement>)}
+              >
+                {children}
+              </span>
+            )}
           </RadixTooltip.Trigger>
           <RadixTooltip.Portal>
             <RadixTooltip.Content

@@ -231,7 +231,7 @@ export default function ChartSection({ signal, onSelectSymbol, defaultSymbol }: 
     });
   }, [bars]);
 
-  const currentPrice = bars.length > 0 ? (bars[bars.length - 1]?.close ?? 100) : 100;
+  const currentPrice = bars.length > 0 ? bars[bars.length - 1]?.close : undefined;
   const displaySymbol = activeSymbol ?? "Select symbol";
 
   return (
@@ -335,8 +335,6 @@ export default function ChartSection({ signal, onSelectSymbol, defaultSymbol }: 
                     "tick",
                     "volume-profile",
                     "market-profile",
-                    "spread",
-                    "relative-strength",
                     "mountain",
                   ] as const
                 ).map((style) => (

@@ -234,7 +234,7 @@ export default function Watchlist({ signals, wlLists = [], selectedSymbol, onSel
         model_weights: {},
         regime: { state: "SIDEWAYS" as const, probs: { bull: 0, bear: 0, sideways: 1, crisis: 0 }, transition_probs: { bull: 0, bear: 0, sideways: 0, crisis: 0 } },
         target_price_5d: 0, stop_loss: 0, take_profit: 0, prob_buy: 0, prob_sell: 0, max_loss_pct: 0,
-        is_computed: false, message: "Signal unavailable", model_status: "fallback" as const,
+        is_computed: false, is_fallback: true, fallback_reason: "unavailable", message: "Signal unavailable", model_status: "fallback" as const,
       } satisfies SignalResponse;
     });
   }, [activeSymbols, signals]);

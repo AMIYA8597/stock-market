@@ -23,15 +23,9 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
   
   const [activeTab, setActiveTab] = useState<"positions" | "orders" | "history">("positions");
 
-  // Paper state variables
+  // Paper state variables (null until backend responds — no fabricated cash defaults)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [paperPnl, setPaperPnl] = useState<any>({
-    cash_balance: 100000.0,
-    total_holdings_value: 0.0,
-    total_equity: 100000.0,
-    realized_pnl: 0.0,
-    unrealized_pnl: 0.0,
-  });
+  const [paperPnl, setPaperPnl] = useState<any | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [paperPositions, setPaperPositions] = useState<any[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -40,7 +34,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
   // Live state variables
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [liveHoldings, setLiveHoldings] = useState<any[]>([]);
-  const [liveCash, setLiveCash] = useState<number>(1000000);
+  const [liveCash, setLiveCash] = useState<number | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -60,7 +54,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
         const holdingsRes = await contractsApi.getPortfolioHoldings();
         setLiveHoldings(holdingsRes.holdings || []);
         const wallet = await contractsApi.getWalletBalance();
-        setLiveCash(Number(wallet.wallet_balance ?? 1000000));
+        setLiveCash(typeof wallet.wallet_balance === "number" && Number.isFinite(wallet.wallet_balance) ? wallet.wallet_balance : null);
       }
     } catch (e) {
       log.error("Failed to load portfolio data", e);
@@ -196,11 +190,22 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
     setConfirmResetOpen(true);
   };
 
-  // UI calculations
-  const cash = tradingMode === "PAPER" ? paperPnl.cash_balance : liveCash;
+  // UI calculations — total_holdings_value / live market value already includes unrealized P&L
+  const cash = tradingMode === "PAPER" ? (paperPnl?.cash_balance ?? null) : liveCash;
   const unrealizedPnl = tradingMode === "PAPER" ? totalPaperUnrealizedPnl : totalLiveUnrealizedPnl;
-  const realizedPnl = tradingMode === "PAPER" ? paperPnl.realized_pnl : 0;
-  const totalAssets = cash + unrealizedPnl + (tradingMode === "PAPER" ? paperPnl.total_holdings_value : 0);
+  const realizedPnl = tradingMode === "PAPER" ? (paperPnl?.realized_pnl ?? 0) : 0;
+  const livePaperHoldingsValue = useMemo(
+    () => computedPaperPositions.reduce((sum, pos) => sum + Number(pos.quantity ?? 0) * Number(pos.current_price ?? 0), 0),
+    [computedPaperPositions],
+  );
+  const liveBrokerHoldingsValue = useMemo(
+    () => computedLiveHoldings.reduce((sum, h) => sum + Number(h.quantity ?? 0) * Number(h.ltp ?? 0), 0),
+    [computedLiveHoldings],
+  );
+  const totalAssets =
+    cash === null
+      ? null
+      : cash + (tradingMode === "PAPER" ? livePaperHoldingsValue : liveBrokerHoldingsValue);
 
   return (
     <div className="flex flex-col gap-3 w-full text-xs">
@@ -208,7 +213,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
         <div className="rounded border border-[var(--nq-border)] glass-panel glow-hover fade-in p-2" style={{ animationDelay: '50ms' }}>
           <p className="text-[8px] uppercase tracking-wider text-[var(--nq-text-muted)] font-semibold">Available Cash</p>
-          <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">₹{safeFormat(cash, 2)}</p>
+          <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">{cash !== null ? `₹${safeFormat(cash, 2)}` : "--"}</p>
         </div>
         <div className="rounded border border-[var(--nq-border)] glass-panel glow-hover fade-in p-2" style={{ animationDelay: '100ms' }}>
           <p className="text-[8px] uppercase tracking-wider text-[var(--nq-text-muted)] font-semibold">Unrealized MTM P&L</p>
@@ -225,7 +230,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
         <div className="relative rounded border border-[var(--nq-border)] glass-panel glow-hover fade-in p-2 flex justify-between items-center pr-3" style={{ animationDelay: '200ms' }}>
           <div>
             <p className="text-[8px] uppercase tracking-wider text-[var(--nq-text-muted)] font-semibold">Total Account Value</p>
-            <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">₹{safeFormat(totalAssets, 2)}</p>
+            <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">{totalAssets !== null ? `₹${safeFormat(totalAssets, 2)}` : "--"}</p>
           </div>
           {tradingMode === "PAPER" && (
             <button

@@ -1,5 +1,5 @@
 import { createLogger } from "@neuroquant/ui";
-import { createRequestId, createTraceparent } from "@/lib/observability";
+import { fetchAuthenticated } from "@/lib/api-client";
 import type { SignalResponse, ForecastResponse, ForecastPoint } from "@/types/intelligence";
 
 const log = createLogger("intelligence-api");
@@ -7,37 +7,30 @@ const log = createLogger("intelligence-api");
 export const ALL_FORECAST_HORIZONS = [
   "1m", "2m", "3m", "5m", "10m", "15m", "30m", "1h", "1d", "1w", "15d", "1mo", "1y",
 ] as const;
-import { getApiV1Url } from "@/lib/runtime-config";
 
-const API_URL = getApiV1Url();
+const HORIZON_OFFSETS_MS: Record<string, number> = {
+  "1m": 60_000,
+  "2m": 2 * 60_000,
+  "3m": 3 * 60_000,
+  "5m": 5 * 60_000,
+  "10m": 10 * 60_000,
+  "15m": 15 * 60_000,
+  "30m": 30 * 60_000,
+  "1h": 3_600_000,
+  "1d": 86_400_000,
+  "1w": 7 * 86_400_000,
+  "15d": 15 * 86_400_000,
+  "1mo": 30 * 86_400_000,
+  "1y": 365 * 86_400_000,
+};
+
 const FORECAST_REQUEST_TIMEOUT_MS = 25_000;
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-): Promise<Response> {
-  const controller = new AbortController();
-  const headers = new Headers(init.headers);
-  if (!headers.has("X-Request-ID")) {
-    const reqId = createRequestId();
-    headers.set("X-Request-ID", reqId);
-    if (!headers.has("X-Correlation-ID")) {
-      headers.set("X-Correlation-ID", reqId);
-    }
-  }
-  if (!headers.has("traceparent")) {
-    headers.set("traceparent", createTraceparent().header);
-  }
-  const timeoutId = setTimeout(
-    () => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)),
-    timeoutMs,
-  );
-  try {
-    return await fetch(url, { ...init, headers, signal: controller.signal });
-  } finally {
-    clearTimeout(timeoutId);
-  }
+function computeHorizonTargetDate(generatedAtIso: string, horizon: string): string {
+  const baseMs = Date.parse(generatedAtIso);
+  const safeBase = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const offsetMs = HORIZON_OFFSETS_MS[horizon] ?? 0;
+  return new Date(safeBase + offsetMs).toISOString();
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -251,49 +244,46 @@ function adaptTechnicalSignalToRaw(raw: UnknownRecord): UnknownRecord {
   };
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  if (typeof window === "undefined") return {};
-  const { createClient } = await import("@/lib/supabase/client");
-  const supabase = createClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  if (session?.access_token) {
-    return { Authorization: `Bearer ${session.access_token}` };
+async function hasAuthSession(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  try {
+    const { createClient } = await import("@/lib/supabase/client");
+    const supabase = createClient();
+    const { data: { session } } = await supabase.auth.getSession();
+    return Boolean(session?.access_token);
+  } catch {
+    return false;
   }
-  return {};
 }
 
 async function fetchSignalWithFallback(symbol: string): Promise<UnknownRecord> {
-  const authHeaders = await getAuthHeaders();
-  if (!authHeaders.Authorization) {
+  const authenticated = await hasAuthSession();
+  if (!authenticated) {
     return {
       symbol,
       timestamp: new Date().toISOString(),
-      ensemble: { direction: "NEUTRAL", confidence: 0.5, kelly_fraction: 0 },
+      ensemble: { direction: "NEUTRAL", confidence: 0, kelly_fraction: 0 },
       model_status: "unauthenticated",
+      is_fallback: true,
+      fallback_reason: "unavailable",
       message: "Sign in to view AI trading signals.",
     };
   }
   try {
-    const controller = new AbortController();
     // Backend deadline for /predictions/{sym} is 8 s (then a labelled 503).
-    const timeoutId = setTimeout(() => controller.abort(), 9000);
-    const response = await fetch(`${API_URL}/predictions/${encodeURIComponent(symbol)}`, {
+    const response = await fetchAuthenticated(`/predictions/${encodeURIComponent(symbol)}`, {
       method: "GET",
       cache: "no-store",
-      signal: controller.signal,
-      headers: { ...authHeaders },
-    }).finally(() => clearTimeout(timeoutId));
+      timeoutMs: 9000,
+    });
     return await parseJson<UnknownRecord>(response);
   } catch {
-    const controller = new AbortController();
     // Backend deadline for /signals/{sym} is 10 s (then a labelled "computing" fallback).
-    const timeoutId = setTimeout(() => controller.abort(), 11000);
-    const response = await fetch(`${API_URL}/signals/${encodeURIComponent(symbol)}`, {
+    const response = await fetchAuthenticated(`/signals/${encodeURIComponent(symbol)}`, {
       method: "GET",
       cache: "no-store",
-      signal: controller.signal,
-      headers: { ...authHeaders },
-    }).finally(() => clearTimeout(timeoutId));
+      timeoutMs: 11000,
+    });
     const raw = await parseJson<UnknownRecord>(response);
     return adaptTechnicalSignalToRaw(raw);
   }
@@ -307,21 +297,18 @@ export const intelligenceApi = {
 
   async getBulkSignals(symbols: string[]): Promise<SignalResponse[]> {
     if (symbols.length === 0) return [];
-    const authHeaders = await getAuthHeaders();
+    const authenticated = await hasAuthSession();
     // Use the bulk endpoint instead of firing 50 individual requests
     try {
-      const controller = new AbortController();
       // Backend caps /signals/bulk at ~11 s; unfinished symbols come back labelled 'computing'.
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-      const response = await fetch(
-        `${API_URL}/signals/bulk?symbols=${encodeURIComponent(symbols.join(","))}`,
+      const response = await fetchAuthenticated(
+        `/signals/bulk?symbols=${encodeURIComponent(symbols.join(","))}`,
         {
           method: "GET",
           cache: "no-store",
-          signal: controller.signal,
-          headers: { ...authHeaders },
+          timeoutMs: 15000,
         },
-      ).finally(() => clearTimeout(timeoutId));
+      );
       const raw = await parseJson<UnknownRecord>(response);
       // The bulk endpoint returns { signals: [...] } or an array directly
       const rawObj = raw as { signals?: unknown };
@@ -335,7 +322,7 @@ export const intelligenceApi = {
       log.warn("Bulk signals endpoint failed, falling back to individual calls", { error: err instanceof Error ? err.message : String(err) });
       // Never spray dozens of requests if unauthenticated or request was aborted
       if (
-        !authHeaders.Authorization ||
+        !authenticated ||
         (err instanceof Error && (err.message.includes("401") || err.message.includes("403") || err.name === "AbortError"))
       ) {
         return [];
@@ -354,20 +341,15 @@ export const intelligenceApi = {
   },
 
   async getForecast(symbol: string, horizons: number[] = [1, 5, 10, 15, 20, 25, 30]): Promise<ForecastResponse> {
-    const authHeaders = await getAuthHeaders();
-    const response = await fetchWithTimeout(
-      `${API_URL}/predictions/forecast`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...authHeaders,
-        },
-        body: JSON.stringify({ symbol, horizons }),
-        cache: "no-store",
+    const response = await fetchAuthenticated("/predictions/forecast", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
       },
-      FORECAST_REQUEST_TIMEOUT_MS,
-    );
+      body: JSON.stringify({ symbol, horizons }),
+      cache: "no-store",
+      timeoutMs: FORECAST_REQUEST_TIMEOUT_MS,
+    });
     return parseJson<ForecastResponse>(response);
   },
 
@@ -379,17 +361,13 @@ export const intelligenceApi = {
     symbol: string,
     horizons: readonly string[] = ALL_FORECAST_HORIZONS
   ): Promise<ForecastPoint[]> {
-    const authHeaders = await getAuthHeaders();
-    const response = await fetchWithTimeout(
-      `${API_URL}/predictions/forecast`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ symbol, horizons }),
-        cache: "no-store",
-      },
-      FORECAST_REQUEST_TIMEOUT_MS,
-    );
+    const response = await fetchAuthenticated("/predictions/forecast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol, horizons }),
+      cache: "no-store",
+      timeoutMs: FORECAST_REQUEST_TIMEOUT_MS,
+    });
     const data = await parseJson<{
       symbol: string;
       generated_at: string;
@@ -412,7 +390,7 @@ export const intelligenceApi = {
     for (const [horizon, v] of Object.entries(data.horizons)) {
       if (v.status !== "ok" || v.predicted_price === undefined) continue;
       points.push({
-        target_date: data.generated_at,
+        target_date: computeHorizonTargetDate(data.generated_at, horizon),
         horizon,
         predicted_price: v.predicted_price,
         predicted_direction: (v.change_pct ?? 0) >= 0 ? "BUY" : "SELL",
@@ -423,6 +401,7 @@ export const intelligenceApi = {
         change_pct: v.change_pct ?? 0,
       });
     }
+    points.sort((a, b) => Date.parse(a.target_date) - Date.parse(b.target_date));
     return points;
   },
 };

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { BellRing, BrainCircuit, ShieldCheck, TrendingUp, Wallet } from "lucide-react";
 import { createChart, ColorType, AreaSeries, LineSeries } from "lightweight-charts";
@@ -107,6 +107,7 @@ function PerformanceChart({ series }: { series: PerformancePointView[] }) {
 }
 
 export function DashboardOverview(): JSX.Element {
+  const queryClient = useQueryClient();
   const [createAlertOpen, setCreateAlertOpen] = useState(false);
   const [alertSymbol, setAlertSymbol] = useState("NIFTY50");
   const [alertThreshold, setAlertThreshold] = useState("1.0");
@@ -277,9 +278,10 @@ export function DashboardOverview(): JSX.Element {
 
   const regimeProbabilities = signal?.regime?.probs ?? {};
   const regimeCards = [
-    { label: "Bull", value: Number(regimeProbabilities.BULL ?? 0), color: "#00E676" },
-    { label: "Bear", value: Number(regimeProbabilities.BEAR ?? 0), color: "#FF5B5C" },
-    { label: "Sideways", value: Number(regimeProbabilities.SIDEWAYS ?? 0), color: "#F7C948" },
+    { label: "Bull", value: Number(regimeProbabilities.bull ?? 0), color: "#00E676" },
+    { label: "Bear", value: Number(regimeProbabilities.bear ?? 0), color: "#FF5B5C" },
+    { label: "Sideways", value: Number(regimeProbabilities.sideways ?? 0), color: "#F7C948" },
+    { label: "Crisis", value: Number(regimeProbabilities.crisis ?? 0), color: "#DC2626" },
   ];
 
   return (
@@ -304,7 +306,19 @@ export function DashboardOverview(): JSX.Element {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => setCreateAlertOpen(true)}>Create alert</Button>
-            <Button variant="secondary">Refresh desk</Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                void queryClient.invalidateQueries({ queryKey: ["paper-trade"] });
+                void queryClient.invalidateQueries({ queryKey: ["portfolios"] });
+                void queryClient.invalidateQueries({ queryKey: ["risk"] });
+                void queryClient.invalidateQueries({ queryKey: ["performance"] });
+                void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+                void queryClient.invalidateQueries({ queryKey: ["signal"] });
+              }}
+            >
+              Refresh desk
+            </Button>
           </div>
         </div>
       </div>
@@ -393,10 +407,10 @@ export function DashboardOverview(): JSX.Element {
                     <div key={item.label} className="space-y-2">
                       <div className="flex items-center justify-between text-sm">
                         <span className="text-[var(--nq-text-secondary)]">{item.label}</span>
-                        <span className="font-medium text-[var(--nq-text-primary)]">{item.confidence}%</span>
+                        <span className="font-medium text-[var(--nq-text-primary)]">{formatPercent(item.confidence)}</span>
                       </div>
                       <div className="h-2 rounded-full bg-white/[0.08]">
-                        <div className="h-2 rounded-full bg-[linear-gradient(90deg,var(--nq-accent),#69f5ff)]" style={{ width: `${item.confidence}%` }} />
+                        <div className="h-2 rounded-full bg-[linear-gradient(90deg,var(--nq-accent),#69f5ff)]" style={{ width: `${Math.max(0, Math.min(100, item.confidence))}%` }} />
                       </div>
                     </div>
                   ))

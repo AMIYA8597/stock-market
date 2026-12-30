@@ -19,12 +19,15 @@ const sliderClass =
 const RangeSlider = React.forwardRef<HTMLDivElement, RangeSliderProps>(
   ({ min, max, step = 1, value, onChange, className, label, minLabel = 'Minimum value', maxLabel = 'Maximum value', ...props }, ref) => {
     const isRange = Array.isArray(value);
+    const { id, name, ...inputProps } = props as React.InputHTMLAttributes<HTMLInputElement>;
 
     return (
       <div ref={ref} className={cn('w-full', className)}>
         {isRange ? (
           <div className="flex gap-4">
             <input
+              id={id ? `${id}-min` : undefined}
+              name={name ? `${name}-min` : undefined}
               type="range"
               aria-label={minLabel}
               min={min}
@@ -36,9 +39,11 @@ const RangeSlider = React.forwardRef<HTMLDivElement, RangeSliderProps>(
                 onChange([nextMin, value[1]]);
               }}
               className={sliderClass}
-              {...(props as React.InputHTMLAttributes<HTMLInputElement>)}
+              {...inputProps}
             />
             <input
+              id={id ? `${id}-max` : undefined}
+              name={name ? `${name}-max` : undefined}
               type="range"
               aria-label={maxLabel}
               min={min}
@@ -50,11 +55,13 @@ const RangeSlider = React.forwardRef<HTMLDivElement, RangeSliderProps>(
                 onChange([value[0], nextMax]);
               }}
               className={sliderClass}
-              {...(props as React.InputHTMLAttributes<HTMLInputElement>)}
+              {...inputProps}
             />
           </div>
         ) : (
           <input
+            id={id}
+            name={name}
             type="range"
             aria-label={label}
             min={min}
@@ -63,7 +70,7 @@ const RangeSlider = React.forwardRef<HTMLDivElement, RangeSliderProps>(
             value={value}
             onChange={(e) => onChange(Number(e.currentTarget.value))}
             className={sliderClass}
-            {...(props as React.InputHTMLAttributes<HTMLInputElement>)}
+            {...inputProps}
           />
         )}
       </div>

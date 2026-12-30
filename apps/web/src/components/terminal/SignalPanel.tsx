@@ -109,7 +109,7 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
     
     let text = `The ensemble model suggests a ${dir.replace("_", " ")} signal with a confidence of ${conf}%. `;
     if (regimeState === "BULL") {
-      text += `This signal is supported by a BULL market regime, which historical backtests show yields a higher Sharpe ratio. `;
+      text += `This signal aligns with the current BULL regime detected by the model. `;
     } else if (regimeState === "BEAR") {
       text += `Caution is advised as the market is currently in a BEAR regime. Short-term hedging or defensive options strategies are recommended. `;
     } else {
@@ -404,7 +404,7 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
 
   return (
     <aside className="h-full overflow-y-auto border-t border-[var(--nq-border)] bg-[var(--nq-bg-surface)] p-3 terminal:border-l terminal:border-t-0 ds-scrollable">
-      {/* QuantEdge Academic Disclaimer Banner */}
+      {/* NeuroQuant Academic Disclaimer Banner */}
       <div className="mb-3 rounded-lg border border-[rgba(239,68,68,0.25)] bg-[rgba(239,68,68,0.08)] p-2.5 text-center text-[10px] text-[#FF5A60] leading-normal font-mono">
         <span className="font-bold uppercase block mb-1">Academic Research Output</span>
         Research output only, not investment advice. Data may be delayed.

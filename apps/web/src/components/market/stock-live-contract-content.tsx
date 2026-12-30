@@ -125,7 +125,7 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
     atr: true,
     smc: true,
   });
-  const [predictions, setPredictions] = useState<{ target_date: string; predicted_price: number; prediction_low?: number; prediction_high?: number }[]>([]);
+  const [predictions, setPredictions] = useState<{ target_date: string; horizon?: string; predicted_price: number; prediction_low?: number; prediction_high?: number }[]>([]);
   const [forecastError, setForecastError] = useState<string | null>(null);
 
   const chartControlsRef = useRef<HTMLDivElement>(null);
@@ -362,14 +362,14 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
 
   const derivedFundamentals = useMemo(() => {
     return {
-      marketCap: quote ? quote.price * quote.volume : null,
+      marketCap: null as number | null,
       pe: null as number | null,
       pb: null as number | null,
       eps: null as number | null,
       evEbitda: null as number | null,
       netMargin: null as number | null,
     };
-  }, [quote]);
+  }, []);
 
   const shapBars = useMemo<SimpleBarPoint[]>(() => {
     return (shap?.feature_contributions ?? []).slice(0, 8).map((item) => ({
@@ -636,7 +636,7 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
             {predictions.length > 0 ? (
               <div className="space-y-1.5">
                 {predictions.slice(0, 6).map((p, i) => {
-                  const horizonLabel = p.target_date;
+                  const horizonLabel = p.horizon ?? p.target_date;
                   const price = p.predicted_price;
                   const low = p.prediction_low;
                   const high = p.prediction_high;

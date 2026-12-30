@@ -94,6 +94,7 @@ export function LazyImage({
     rootMargin,
     once: true,
   });
+  const imgNodeRef = React.useRef<HTMLImageElement | null>(null);
 
   const effectiveLoading = loading ?? (priority ? "eager" : "lazy");
   const effectiveDecoding = decoding ?? (priority ? "sync" : "async");
@@ -101,9 +102,28 @@ export function LazyImage({
   const shouldLoad = !observe || priority || inView;
   const effectiveSrc = shouldLoad ? src : undefined;
   const effectiveWebpSrc = shouldLoad ? webpSrc : undefined;
-  const fetchPriorityAttr = effectiveFetchPriority
-    ? ({ fetchpriority: effectiveFetchPriority } as Record<string, string>)
-    : undefined;
+
+  // React 18 warns on both `fetchpriority` and `fetchPriority` JSX props.
+  // Apply the attribute directly on the DOM node to avoid console warnings.
+  React.useEffect(() => {
+    const node = imgNodeRef.current;
+    if (!node) return;
+    if (effectiveFetchPriority) {
+      node.setAttribute("fetchpriority", effectiveFetchPriority);
+    } else {
+      node.removeAttribute("fetchpriority");
+    }
+  }, [effectiveFetchPriority]);
+
+  const setCombinedRef = React.useCallback(
+    (node: HTMLImageElement | null) => {
+      imgNodeRef.current = node;
+      if (observe && !priority) {
+        (ref as React.MutableRefObject<HTMLImageElement | null>).current = node;
+      }
+    },
+    [observe, priority, ref],
+  );
 
   const computedStyle: React.CSSProperties | undefined =
     aspectRatio !== undefined || style !== undefined
@@ -115,7 +135,7 @@ export function LazyImage({
 
   const img = (
     <img
-      ref={observe && !priority ? ref : undefined}
+      ref={setCombinedRef}
       src={effectiveSrc}
       alt={alt}
       width={width}
@@ -124,7 +144,6 @@ export function LazyImage({
       decoding={effectiveDecoding}
       style={computedStyle}
       className={cn(aspectRatio !== undefined && "w-full h-auto object-cover", className)}
-      {...fetchPriorityAttr}
       {...rest}
     />
   );

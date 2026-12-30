@@ -6,9 +6,17 @@ export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
 
-/** Format a number as price with trailing zeros: ₹1,234.50 */
+const INR_NUMBER_FORMATTER = new Intl.NumberFormat("en-IN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** Format a number as price with trailing zeros using Indian lakh/crore grouping for INR: ₹1,23,456.50 */
 export function formatPrice(value: number, currency: string = "₹"): string {
   if (!Number.isFinite(value)) return "—";
+  if (currency === "₹" || currency.toUpperCase() === "INR") {
+    return `${currency}${INR_NUMBER_FORMATTER.format(value)}`;
+  }
   return `${currency}${numeral(value).format("0,0.00")}`;
 }
 

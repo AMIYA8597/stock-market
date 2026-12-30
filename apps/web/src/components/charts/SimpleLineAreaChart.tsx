@@ -16,6 +16,19 @@ interface SimpleLineAreaChartProps {
   minHeight?: number;
 }
 
+function resolveCanvasColor(el: HTMLElement, value: string, fallback: string): string {
+  const trimmed = value.trim();
+  const match = /^var\(\s*(--[^,\s)]+)(?:\s*,\s*([^)]+))?\s*\)$/.exec(trimmed);
+  if (!match || !match[1]) {
+    return trimmed || fallback;
+  }
+  if (typeof window !== 'undefined' && typeof getComputedStyle === 'function') {
+    const resolved = getComputedStyle(el).getPropertyValue(match[1]).trim();
+    if (resolved) return resolved;
+  }
+  return match[2]?.trim() || fallback;
+}
+
 export function SimpleLineAreaChart({
   data,
   mode = 'area',
@@ -28,12 +41,17 @@ export function SimpleLineAreaChart({
   const chartInstanceRef = useRef<IChartApi | null>(null);
 
   useEffect(() => {
-    if (!chartContainerRef.current) return;
+    const container = chartContainerRef.current;
+    if (!container) return;
 
-    const chart = createChart(chartContainerRef.current, {
+    const textColor = resolveCanvasColor(container, 'var(--nq-text-tertiary)', '#8B97A8');
+    const resolvedStroke = resolveCanvasColor(container, stroke, '#00D4F5');
+    const resolvedFill = resolveCanvasColor(container, fill, 'rgba(0, 212, 245, 0.25)');
+
+    const chart = createChart(container, {
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: 'var(--nq-text-tertiary)',
+        textColor,
       },
       grid: {
         vertLines: { color: 'rgba(255,255,255,0.06)' },
@@ -61,13 +79,13 @@ export function SimpleLineAreaChart({
     let series: ISeriesApi<'Line'> | ISeriesApi<'Area'>;
     if (mode === 'line') {
       series = chart.addSeries(LineSeries, {
-        color: stroke.replace('var(--nq-accent-cyan)', '#00D4F5').replace('var(--nq-accent-purple)', '#8F66FF'),
+        color: resolvedStroke,
         lineWidth: 2,
       });
     } else {
       series = chart.addSeries(AreaSeries, {
-        lineColor: stroke.replace('var(--nq-accent-cyan)', '#00D4F5'),
-        topColor: fill.replace('var(--nq-accent-cyan)', '#00D4F5'),
+        lineColor: resolvedStroke,
+        topColor: resolvedFill,
         bottomColor: 'transparent',
         lineWidth: 2,
       });

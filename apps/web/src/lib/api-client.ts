@@ -65,12 +65,18 @@ export function clearSessionTokenCache(): void {
   _cachedSessionToken = { token: undefined, expiresAt: 0 };
 }
 
-export async function fetchApi<T>(
+/**
+ * Shared authenticated fetch wrapper returning the raw Response.
+ * Attaches Supabase bearer token (cached 10s), request/correlation/trace headers,
+ * credentials: "include", and AbortController timeout protection.
+ */
+export async function fetchAuthenticated(
   path: string,
-  options: RequestInit = {}
-): Promise<T> {
+  options: RequestInit & { timeoutMs?: number } = {}
+): Promise<Response> {
+  const { timeoutMs = 15000, ...init } = options;
   const url = `${API_BASE}${API_PREFIX}${path}`;
-  
+
   let token: string | undefined;
   const now = Date.now();
   const canUseCache = typeof window !== "undefined";
@@ -90,8 +96,10 @@ export async function fetchApi<T>(
   }
 
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options.headers as Record<string, string>),
+    ...(init.body && !(init.headers as Record<string, string> | undefined)?.["Content-Type"]
+      ? { "Content-Type": "application/json" }
+      : {}),
+    ...(init.headers as Record<string, string>),
   };
   const requestId = headers["X-Request-ID"] || createRequestId();
   headers["X-Request-ID"] = requestId;
@@ -104,7 +112,7 @@ export async function fetchApi<T>(
     : createTraceparent();
   headers["traceparent"] = trace.header;
 
-  if (token) {
+  if (token && !headers["Authorization"]) {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
@@ -112,22 +120,21 @@ export async function fetchApi<T>(
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
-    controller.abort();
-  }, 15000);
-  const abortFromCaller = () => controller.abort();
-  if (options.signal?.aborted) {
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  const abortFromCaller = () => controller.abort(init.signal?.reason);
+  if (init.signal?.aborted) {
     clearTimeout(timeout);
     const abortErr = new Error("The request was aborted.");
     abortErr.name = "AbortError";
     throw abortErr;
   }
-  options.signal?.addEventListener("abort", abortFromCaller, { once: true });
+  init.signal?.addEventListener("abort", abortFromCaller, { once: true });
 
-  let response: Response;
   try {
-    response = await fetch(url, {
-      ...options,
-      credentials: options.credentials ?? "include",
+    return await fetch(url, {
+      ...init,
+      credentials: init.credentials ?? "include",
       headers,
       signal: controller.signal,
     });
@@ -137,7 +144,7 @@ export async function fetchApi<T>(
         408,
         "Request Timeout",
         {
-          detail: `The request to ${path} timed out after 15 seconds`,
+          detail: `The request to ${path} timed out after ${Math.round(timeoutMs / 1000)} seconds`,
         },
         requestId,
         trace.traceId || undefined
@@ -146,16 +153,26 @@ export async function fetchApi<T>(
     throw error;
   } finally {
     clearTimeout(timeout);
-    options.signal?.removeEventListener("abort", abortFromCaller);
+    init.signal?.removeEventListener("abort", abortFromCaller);
   }
+}
+
+export async function fetchApi<T>(
+  path: string,
+  options: RequestInit & { timeoutMs?: number } = {}
+): Promise<T> {
+  const response = await fetchAuthenticated(path, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers as Record<string, string>),
+    },
+  });
 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    const respRequestId = response.headers.get("x-request-id") || requestId;
-    const respTraceId =
-      parseTraceIdFromHeader(response.headers.get("traceparent")) ||
-      trace.traceId ||
-      undefined;
+    const respRequestId = response.headers.get("x-request-id") || undefined;
+    const respTraceId = parseTraceIdFromHeader(response.headers.get("traceparent")) || undefined;
     throw new ApiError(response.status, response.statusText, body, respRequestId, respTraceId);
   }
 
@@ -402,11 +419,11 @@ const mapQuote = (raw: UnknownRecord): Quote => {
     change: change as any,
     change_percent: changePct as any,
     volume: numberOrNull.parse(raw.volume) as any,
-    high: numberOrNull.parse(raw.high !== undefined ? raw.high : raw.high_52w) ?? (price as any),
-    low: numberOrNull.parse(raw.low !== undefined ? raw.low : raw.low_52w) ?? (price as any),
-    open: numberOrNull.parse(raw.open) ?? ((price && change) ? price - change : null) as any,
-    previous_close: numberOrNull.parse(raw.previous_close) ?? ((price && change) ? price - change : null) as any,
-    timestamp: typeof raw.timestamp === "string" ? raw.timestamp : new Date().toISOString(),
+    high: numberOrNull.parse(raw.high !== undefined ? raw.high : raw.high_52w) ?? (null as any),
+    low: numberOrNull.parse(raw.low !== undefined ? raw.low : raw.low_52w) ?? (null as any),
+    open: numberOrNull.parse(raw.open) ?? (null as any),
+    previous_close: numberOrNull.parse(raw.previous_close) ?? (null as any),
+    timestamp: typeof raw.timestamp === "string" ? raw.timestamp : "",
     source: typeof raw.source === "string" ? raw.source : undefined,
   };
 };
@@ -875,7 +892,7 @@ export const alertsApi = {
           alert_name:
             typeof raw.alert_name === "string" ? raw.alert_name : "Market Alert",
           symbol:
-            typeof raw.symbol === "string" ? raw.symbol : "NIFTY50",
+            typeof raw.symbol === "string" ? raw.symbol : "",
           alert_type: normalizedType,
           severity,
           message:
@@ -889,7 +906,7 @@ export const alertsApi = {
           triggered_at:
             typeof raw.triggered_at === "string"
               ? raw.triggered_at
-              : new Date().toISOString(),
+              : "",
         };
       })
     );

@@ -200,30 +200,11 @@ export function CryptoCoinLiveContent({ coin }: CryptoCoinLiveContentProps): JSX
           {/* Trading Pair Depth */}
           <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] p-4">
             <h2 className="mb-3 text-sm font-medium text-[var(--nq-text-secondary)]">Order Book Depth</h2>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <div className="mb-2 text-xs text-[var(--nq-accent-green)]">Bids (Buy Side)</div>
-                <div className="space-y-1">
-                  {[0.02, 0.015, 0.012, 0.008, 0.005].map((depth, idx) => (
-                    <div key={`bid-${idx}`} className="flex items-center gap-2">
-                      <div className="h-2 rounded bg-[var(--nq-accent-green)]/40" style={{ width: `${depth * 100}%` }} />
-                      <span className="text-xs">${(livePrice ?? 0 * (1 - (idx + 1) * 0.002)).toFixed(2)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <div className="mb-2 text-xs text-[var(--nq-accent-red)]">Asks (Sell Side)</div>
-                <div className="space-y-1">
-                  {[0.02, 0.015, 0.012, 0.008, 0.005].map((depth, idx) => (
-                    <div key={`ask-${idx}`} className="flex items-center gap-2">
-                      <div className="h-2 rounded bg-[var(--nq-accent-red)]/40" style={{ width: `${depth * 100}%` }} />
-                      <span className="text-xs">${(livePrice ?? 0 * (1 + (idx + 1) * 0.002)).toFixed(2)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <ListEmptyState
+              compact
+              title="Order book unavailable"
+              description="Level 2 order book depth requires a live exchange WebSocket feed and is not fabricated from spot price."
+            />
           </div>
 
           {/* Related Assets */}

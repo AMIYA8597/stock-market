@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, LazyInView } from "@neuroquant/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, LazyInView, Skeleton } from "@neuroquant/ui";
 import { contractsApi, type RegimeCurrentResponse, type RegimeHistoryPoint, type RegimeStatisticsItem } from "@/lib/contracts-api";
 import { ChartCard, SimpleLineAreaChart, type LineAreaPoint, SimpleHeatGrid, type HeatCell } from "@/components/charts";
 
@@ -22,6 +22,8 @@ export default function RegimeAnalysisPage(): JSX.Element {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let mounted = true;
@@ -69,7 +71,7 @@ export default function RegimeAnalysisPage(): JSX.Element {
       mounted = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [refreshTick]);
 
   const currentStateProb = useMemo(() => {
     if (!current) {
@@ -132,7 +134,7 @@ export default function RegimeAnalysisPage(): JSX.Element {
             <h1 className="text-3xl font-semibold tracking-tight text-[var(--nq-text-primary)] sm:text-4xl">Market regime distribution, transitions, and conditional volatility in one view.</h1>
             <p className="text-sm text-[var(--nq-text-secondary)]">Window: 180d | Updated: {lastUpdated ? new Date(lastUpdated).toLocaleTimeString() : "--"}</p>
           </div>
-          <Button variant="secondary" size="sm">Refresh</Button>
+          <Button variant="secondary" size="sm" onClick={() => setRefreshTick((n) => n + 1)}>Refresh</Button>
         </div>
       </section>
 
@@ -160,9 +162,7 @@ export default function RegimeAnalysisPage(): JSX.Element {
           <ChartCard title="Conditional Volatility Forecast" subtitle="Rolling conditional volatility from regime model">
             <LazyInView className="h-[220px] rounded bg-[rgba(255,255,255,0.02)] p-2">
               {loading ? (
-                <div className="flex h-full w-full items-center justify-center">
-                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-red)]" />
-                </div>
+                <Skeleton className="h-full w-full rounded" />
               ) : (
                 <SimpleLineAreaChart
                   data={volSeries}
@@ -192,9 +192,7 @@ export default function RegimeAnalysisPage(): JSX.Element {
 
           <ChartCard title="Transition Matrix" subtitle="4x4 probability heatmap">
             {loading ? (
-              <div className="flex h-[200px] w-full items-center justify-center">
-                <div className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-cyan)]" />
-              </div>
+              <Skeleton className="h-[200px] w-full rounded" />
             ) : (
               <LazyInView minHeight={200}>
                 <SimpleHeatGrid

@@ -3,11 +3,10 @@ import { redirect } from "@/i18n/navigation";
 
 export const metadata: Metadata = { title: "Backtesting" };
 
-export default async function BacktestingPage({
+export default function BacktestingPage({
   params,
 }: {
-  params: Promise<{ locale: string }>;
-}): Promise<never> {
-  const { locale } = await params;
-  return redirect({ href: "/backtest-lab", locale });
+  params: { locale: string };
+}): never {
+  return redirect({ href: "/backtest-lab", locale: params.locale });
 }

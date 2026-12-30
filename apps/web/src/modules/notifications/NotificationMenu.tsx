@@ -97,7 +97,7 @@ export function NotificationMenu(): JSX.Element {
                       {item.symbol}
                     </p>
                     <span className="text-[10px] text-[var(--ds-text-muted)] shrink-0">
-                      {timeAgo} ago
+                      {timeAgo === "Just now" || !timeAgo ? timeAgo : `${timeAgo} ago`}
                     </span>
                   </div>
                   <p className="text-[11px] text-[var(--ds-text-secondary)] mt-0.5 line-clamp-2">

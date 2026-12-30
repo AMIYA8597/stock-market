@@ -140,7 +140,7 @@ function BacktestResultPage(): JSX.Element {
                 variant="outline"
                 className="px-3 py-1.5 text-[10px] uppercase tracking-[0.16em] text-[var(--nq-text-secondary)]"
               >
-                Walk-forward + Monte Carlo
+                {foldSharpes.length > 0 ? "Walk-forward validated" : "Single-run replay"}
               </Badge>
             </div>
             <h1 className="text-3xl font-semibold tracking-tight text-[var(--nq-text-primary)] sm:text-4xl">
@@ -191,27 +191,29 @@ function BacktestResultPage(): JSX.Element {
       </section>
 
       <section className="mt-6 grid gap-4 xl:grid-cols-2">
-        <ChartCard title="Equity Curve" subtitle="Portfolio value vs benchmark">
+        <ChartCard title="Equity Curve" subtitle="Normalized portfolio value over time">
           <div className="h-44 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
             <div className="flex h-full items-end gap-[2px]">
-              {(result?.equity_curve ?? []).slice(-96).map((point) => {
-                const h = Math.max(
-                  8,
-                  Math.min(
-                    100,
-                    (point.portfolio_value /
-                      Math.max(point.benchmark_value, 1)) *
-                      45,
-                  ),
-                );
-                return (
-                  <div
-                    key={`eq-${point.date}`}
-                    className="w-full rounded-sm bg-[var(--nq-accent-green)]/56"
-                    style={{ height: `${h}%` }}
-                  />
-                );
-              })}
+              {(() => {
+                const eqPoints = (result?.equity_curve ?? []).slice(-96);
+                if (eqPoints.length === 0) return null;
+                const values = eqPoints.map((p) => Number(p.portfolio_value ?? 0));
+                const minVal = Math.min(...values);
+                const maxVal = Math.max(...values);
+                const span = Math.max(maxVal - minVal, 1e-9);
+                return eqPoints.map((point) => {
+                  const val = Number(point.portfolio_value ?? 0);
+                  const h = maxVal === minVal ? 50 : Math.max(8, Math.min(100, ((val - minVal) / span) * 88 + 8));
+                  return (
+                    <div
+                      key={`eq-${point.date}`}
+                      className="w-full rounded-sm bg-[var(--nq-accent-green)]/56"
+                      style={{ height: `${h}%` }}
+                      title={`${point.date}: ₹${safeFormat(val, 2)}`}
+                    />
+                  );
+                });
+              })()}
               {!loading && (!result || result.equity_curve.length === 0) ? (
                 <p className="m-auto text-xs text-[var(--nq-text-secondary)]">
                   No equity data available.
@@ -227,20 +229,41 @@ function BacktestResultPage(): JSX.Element {
         >
           <div className="h-44 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
             <div className="flex h-full items-end gap-[2px]">
-              {(result?.drawdown_series ?? []).slice(-96).map((point) => {
-                const h = Math.max(
-                  8,
-                  Math.min(100, Math.abs(point.drawdown_pct) * 100),
-                );
-                return (
-                  <div
-                    key={`dd-${point.date}`}
-                    className="w-full rounded-sm bg-[var(--nq-accent-red)]/52"
-                    style={{ height: `${h}%` }}
-                  />
-                );
-              })}
-              {!loading && (!result || result.drawdown_series.length === 0) ? (
+              {(() => {
+                const backendDd = result?.drawdown_series ?? [];
+                const ddPoints =
+                  backendDd.length > 0
+                    ? backendDd.slice(-96).map((p) => ({
+                        date: p.date,
+                        drawdown: Number(p.drawdown_pct ?? 0),
+                      }))
+                    : (() => {
+                        let runningPeak = 0;
+                        return (result?.equity_curve ?? []).slice(-96).map((p) => {
+                          const equity = Number(p.portfolio_value ?? 0);
+                          if (equity > runningPeak) runningPeak = equity;
+                          const dd = runningPeak > 0 ? (equity - runningPeak) / runningPeak : 0;
+                          return { date: p.date, drawdown: dd };
+                        });
+                      })();
+                if (ddPoints.length === 0) return null;
+                const maxAbsDd = Math.max(...ddPoints.map((p) => Math.abs(p.drawdown)), 1e-6);
+                return ddPoints.map((point) => {
+                  const h = Math.max(4, Math.min(100, (Math.abs(point.drawdown) / maxAbsDd) * 92));
+                  return (
+                    <div
+                      key={`dd-${point.date}`}
+                      className="w-full rounded-sm bg-[var(--nq-accent-red)]/52"
+                      style={{ height: `${h}%` }}
+                      title={`${point.date}: ${(point.drawdown * 100).toFixed(2)}%`}
+                    />
+                  );
+                });
+              })()}
+              {!loading &&
+              (!result ||
+                (result.drawdown_series.length === 0 &&
+                  result.equity_curve.length === 0)) ? (
                 <p className="m-auto text-xs text-[var(--nq-text-secondary)]">
                   No drawdown data available.
                 </p>

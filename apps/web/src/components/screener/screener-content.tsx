@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Search, Download, Star, BookmarkPlus } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import {
-  Card, CardHeader, CardTitle, Button, Badge, Input, Sparkline, SearchEmptyState, Skeleton, SkeletonTable,
+  Card, CardHeader, CardTitle, Button, Badge, Input, SearchEmptyState, Skeleton, SkeletonTable,
   cn, formatPrice, formatPercent, formatCompact, getPriceColor, getDirectionArrow,
 } from "@neuroquant/ui";
 import { screenerApi } from "@/lib/api-client";
@@ -14,20 +14,6 @@ interface ScreenerPreset {
   name: string;
   description: string;
   filters_json: Record<string, unknown>;
-}
-
-function sparkDataFromPrice(price: number, drift: number): number[] {
-  const base = Number.isFinite(price) ? price : 0;
-  const delta = (Number.isFinite(drift) ? drift : 0) / 100;
-  return [
-    base * (1 - delta * 0.7),
-    base * (1 - delta * 0.45),
-    base * (1 - delta * 0.2),
-    base * (1 + delta * 0.05),
-    base * (1 + delta * 0.2),
-    base * (1 + delta * 0.35),
-    base,
-  ];
 }
 
 export function ScreenerContent() {
@@ -112,17 +98,45 @@ export function ScreenerContent() {
     setFilters((prev) => ({ ...prev, [key]: value }));
   };
 
+  const handleExportCsv = () => {
+    if (results.length === 0) return;
+    const headers = ["symbol", "sector", "price", "change_percent", "volume", "market_cap", "rsi", "ml_signal", "ml_confidence"];
+    const escapeCell = (val: unknown) => {
+      const s = String(val ?? "");
+      return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = results.map((r) =>
+      [r.symbol, r.sector ?? "", r.price, r.change_percent, r.volume, r.market_cap ?? "", r.rsi ?? "", r.ml_signal ?? "", r.ml_confidence ?? ""]
+        .map(escapeCell)
+        .join(",")
+    );
+    const csv = [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", "neuroquant-screener.csv");
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="font-display text-xl font-bold text-nq-text-primary">AI Stock Screener</h1>
         <div className="flex gap-2">
-          <Button variant="secondary" size="sm"><BookmarkPlus className="h-3.5 w-3.5" /> Save Screen</Button>
-          <Button variant="secondary" size="sm"><Download className="h-3.5 w-3.5" /> Export CSV</Button>
+          <Button variant="secondary" size="sm" disabled title="Saved screens require backend persistence (coming soon)">
+            <BookmarkPlus className="h-3.5 w-3.5" /> Save Screen
+          </Button>
+          <Button variant="secondary" size="sm" onClick={handleExportCsv} disabled={results.length === 0}>
+            <Download className="h-3.5 w-3.5" /> Export CSV
+          </Button>
         </div>
       </div>
 
-      {/* QuantEdge Academic Disclaimer Banner */}
+      {/* NeuroQuant Academic Disclaimer Banner */}
       <div className="rounded-lg border border-[rgba(239,68,68,0.25)] bg-[rgba(239,68,68,0.08)] p-3 text-center text-xs text-[#FF5A60] font-mono">
         <span className="font-bold uppercase mr-2">Academic Research Output:</span>
         Research output only, not investment advice. Data may be delayed. All signals are paper-trading suggestions.
@@ -280,19 +294,14 @@ export function ScreenerContent() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-nq-border">
-                  {results.map((r) => {
-                    const spark = sparkDataFromPrice(r.price, r.change_percent);
-                    return (
+                  {results.map((r) => (
                     <tr key={r.symbol} className="hover:bg-nq-bg-card/50 transition-colors cursor-pointer">
                       <td className="px-3 py-2.5">
-                        <div className="flex items-center gap-2">
-                          <div>
-                            <Link href={`/markets/stocks/${encodeURIComponent(r.symbol)}`} className="font-mono font-semibold text-nq-text-primary hover:text-nq-accent">
-                              {r.symbol}
-                            </Link>
-                            <div className="text-[10px] text-nq-text-tertiary">{r.sector ?? "-"}</div>
-                          </div>
-                          <Sparkline data={spark} width={40} height={14} />
+                        <div>
+                          <Link href={`/markets/stocks/${encodeURIComponent(r.symbol)}`} className="font-mono font-semibold text-nq-text-primary hover:text-nq-accent">
+                            {r.symbol}
+                          </Link>
+                          <div className="text-[10px] text-nq-text-tertiary">{r.sector ?? "-"}</div>
                         </div>
                       </td>
                       <td className="px-3 py-2.5 font-mono font-semibold text-nq-text-primary">{formatPrice(r.price)}</td>
@@ -314,20 +323,17 @@ export function ScreenerContent() {
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <Button variant="ghost" size="sm" className="h-6 text-[10px]"><Star className="h-3 w-3" /></Button>
+                        <Button variant="ghost" size="sm" className="h-6 text-[10px]" disabled title="Add to watchlist from the Terminal"><Star className="h-3 w-3" /></Button>
                       </td>
                     </tr>
-                    );
-                  })}
+                  ))}
                 </tbody>
               </table>
             </div>
 
             {/* Mobile Card View */}
             <div className="md:hidden divide-y divide-nq-border">
-              {results.map((r) => {
-                const spark = sparkDataFromPrice(r.price, r.change_percent);
-                return (
+              {results.map((r) => (
                   <div key={r.symbol} className="p-4 hover:bg-nq-bg-card/50 transition-colors">
                     <div className="flex justify-between items-start mb-3">
                       <div>
@@ -362,11 +368,9 @@ export function ScreenerContent() {
                           <span className="font-mono text-xs text-nq-text-secondary">{r.volume > 0 ? formatCompact(r.volume) : "-"}</span>
                         </div>
                       </div>
-                      <Sparkline data={spark} width={60} height={20} />
                     </div>
                   </div>
-                );
-              })}
+              ))}
             </div>
             </>
             )}

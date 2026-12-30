@@ -283,7 +283,7 @@ export default function SignalsTab({ signal, forecast }: SignalsTabProps): JSX.E
                   if (name === "pattern") return (d.pattern_score as number) ?? 0;
                   if (name === "momentum") return (d.momentum_score as number) ?? 0;
                   if (name === "regime") return (d.bull_prob as number) ?? 0;
-                  if (name === "xgboost") return (d.xgb_score as number) ?? 0;
+                  if (name === "xgboost") return (d.raw_signal as number) ?? 0;
                   return 0;
                 };
 

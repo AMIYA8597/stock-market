@@ -90,13 +90,12 @@ const SectorHeatmap = (): JSX.Element => {
       const live = ticks.get(symbol);
       const price = live?.price ?? item.price;
       const changePct = live?.change_pct ?? item.change_pct;
-      const inferredMarketCap = Math.max(price * Math.max(item.volume, 1) * 4.5, 1000000000);
 
       return {
         symbol,
         name: item.name,
         sector: inferSector(item.name, symbol),
-        marketCap: inferredMarketCap,
+        marketCap: 0,
         price,
         change: changePct,
         changePct,
@@ -229,8 +228,8 @@ const SectorHeatmap = (): JSX.Element => {
                     {/* Tooltip */}
                     {isHovered && (
                       <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 bg-[#161B24] border border-[#1E2532] rounded p-2 text-xs text-[#E8EAED] z-10 whitespace-nowrap shadow-lg">
-                        <p>Volume: {(item.volume / 1000000).toFixed(1)}M</p>
-                        <p>52W: ₹{(item.price * 0.85).toFixed(0)} - ₹{(item.price * 1.15).toFixed(0)}</p>
+                        <p>Volume: {item.volume > 0 ? `${(item.volume / 1000000).toFixed(2)}M` : '--'}</p>
+                        <p>Day Change: {item.changePct >= 0 ? '+' : ''}{item.changePct.toFixed(2)}%</p>
                       </div>
                     )}
                   </div>

@@ -1,5 +1,4 @@
-import { createClient } from '@/lib/supabase/client';
-import { createRequestId, createTraceparent } from '@/lib/observability';
+import { fetchAuthenticated } from '@/lib/api-client';
 export interface MarketIndex {
   name: string;
   ticker: string;
@@ -360,9 +359,6 @@ export interface JournalEntry {
   created_at: string;
 }
 
-import { getApiV1Url } from "@/lib/runtime-config";
-
-const API_URL = getApiV1Url();
 type UnknownRecord = Record<string, unknown>;
 
 function toNumber(value: unknown, fallback = 0): number {
@@ -408,63 +404,11 @@ function normalizeRegimeProbabilities(value: unknown): Record<string, number> {
   };
 }
 
-async function getAccessToken(): Promise<string | null> {
-  if (typeof window === "undefined") return null;
-  const supabase = createClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  return session?.access_token || null;
-}
-
-const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
-
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit = {},
-  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
-): Promise<Response> {
-  const controller = new AbortController();
-  const callerSignal = init.signal;
-  const onCallerAbort = () => controller.abort(callerSignal?.reason);
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      controller.abort(callerSignal.reason);
-    } else {
-      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
-    }
-  }
-  const headers = new Headers(init.headers);
-  if (!headers.has("X-Request-ID")) {
-    const reqId = createRequestId();
-    headers.set("X-Request-ID", reqId);
-    if (!headers.has("X-Correlation-ID")) {
-      headers.set("X-Correlation-ID", reqId);
-    }
-  }
-  if (!headers.has("traceparent")) {
-    headers.set("traceparent", createTraceparent().header);
-  }
-  const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs);
-  try {
-    return await fetch(url, { ...init, headers, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-    if (callerSignal) {
-      callerSignal.removeEventListener("abort", onCallerAbort);
-    }
-  }
-}
-
 async function getJson<T>(path: string): Promise<T> {
-  const token = await getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  const response = await fetchWithTimeout(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "GET",
     cache: "no-store",
-    credentials: "include",
-    headers,
+    headers: { "Content-Type": "application/json" },
   });
   if (!response.ok) {
     throw new Error(`Request failed (${response.status}) for ${path}`);
@@ -473,16 +417,10 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 async function postJson<TResponse, TBody>(path: string, body: TBody): Promise<TResponse> {
-  const token = await getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  const response = await fetchWithTimeout(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "POST",
     cache: "no-store",
-    credentials: "include",
-    headers,
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) {
@@ -496,14 +434,11 @@ async function postJsonWithHeaders<TResponse, TBody>(
   body: TBody,
   headers: Record<string, string>,
 ): Promise<TResponse> {
-  const token = await getAccessToken();
-  const response = await fetchWithTimeout(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "POST",
     cache: "no-store",
-    credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
     body: JSON.stringify(body),
@@ -633,9 +568,9 @@ export const contractsApi = {
           precision: benchmarkAccuracy,
           recall: benchmarkAccuracy,
           directional_accuracy: benchmarkAccuracy,
-          // Not measured for the ensemble itself: NaN renders as "--", never 0.000.
-          p50_rmse: items[0]?.p50_rmse ?? NaN,
-          winkler_coverage_score: items[0]?.winkler_coverage_score ?? NaN,
+          // Not measured for the ensemble itself: NaN renders as "--", never fabricated.
+          p50_rmse: NaN,
+          winkler_coverage_score: NaN,
         });
       }
 
@@ -789,12 +724,8 @@ export const contractsApi = {
   },
 
   async deleteJournal(id: string): Promise<boolean> {
-    const token = await getAccessToken();
-    const res = await fetchWithTimeout(`${API_URL}/journal/${encodeURIComponent(id)}`, {
+    const res = await fetchAuthenticated(`/journal/${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
     });
     if (!res.ok) throw new Error("Failed to delete journal entry");
     return true;

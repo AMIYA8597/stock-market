@@ -113,11 +113,15 @@ export function BlogIndexPage(): JSX.Element {
 }
 
 export function BlogArticlePage({ slug }: { slug: string }): JSX.Element {
-  const [title, setTitle] = useState('Market Intelligence Notes');
-  const [content, setContent] = useState('This article explores practical patterns for institutional teams building resilient quant systems.');
+  const [title, setTitle] = useState<string | null>(null);
+  const [content, setContent] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
     let mounted = true;
+    setLoading(true);
+    setNotFound(false);
 
     blogApi
       .getPost(slug)
@@ -125,13 +129,18 @@ export function BlogArticlePage({ slug }: { slug: string }): JSX.Element {
         if (!mounted) {
           return;
         }
-
         setTitle(post.title);
         setContent(post.content);
       })
       .catch(() => {
         if (!mounted) {
           return;
+        }
+        setNotFound(true);
+      })
+      .finally(() => {
+        if (mounted) {
+          setLoading(false);
         }
       });
 
@@ -140,11 +149,32 @@ export function BlogArticlePage({ slug }: { slug: string }): JSX.Element {
     };
   }, [slug]);
 
+  if (loading) {
+    return (
+      <article className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
+        <p className="text-sm text-[var(--ds-text-muted)]">Loading article...</p>
+      </article>
+    );
+  }
+
+  if (notFound || !title) {
+    return (
+      <article className="mx-auto max-w-3xl px-4 py-12 sm:px-6 space-y-3">
+        <h1 className="text-[var(--ds-heading-2)] font-semibold">Article not found</h1>
+        <p className="text-base leading-7 text-[var(--ds-text-secondary)]">
+          No published post exists for slug &ldquo;{slug}&rdquo;.
+        </p>
+        <Link href="/blog" className="inline-block text-sm text-[var(--ds-color-primary-300)] hover:underline">
+          Back to Research Journal
+        </Link>
+      </article>
+    );
+  }
+
   return (
     <article className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
       <h1 className="text-[var(--ds-heading-2)] font-semibold">{title}</h1>
       <p className="mt-4 text-base leading-7 text-[var(--ds-text-secondary)]">{content}</p>
-
     </article>
   );
 }

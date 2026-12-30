@@ -3,7 +3,7 @@
 import * as React from "react";
 import { cn } from "../lib/utils";
 
-type Regime = "bull" | "bear" | "sideways";
+type Regime = "bull" | "bear" | "sideways" | "crisis";
 
 export interface RegimeBadgeProps {
   regime: Regime;
@@ -30,6 +30,12 @@ const regimeConfig: Record<Regime, { label: string; dotClass: string; bgClass: s
     dotClass: "bg-nq-warning",
     bgClass: "bg-nq-warning-muted border-nq-warning/20",
     textClass: "text-nq-warning",
+  },
+  crisis: {
+    label: "CRISIS",
+    dotClass: "bg-red-500",
+    bgClass: "bg-red-500/15 border-red-500/30",
+    textClass: "text-red-400",
   },
 };
 

@@ -92,10 +92,10 @@
     --nq-regime-side: var(--regime-side);
     --nq-regime-crisis: var(--regime-crisis);
 
-    /* Font vars (set by next/font) */
+    /* Font vars (backed by local free @fontsource packages) */
     --font-instrument: 'Instrument Sans', system-ui, sans-serif;
-    --font-cabinet: 'Cabinet Grotesk', 'Manrope', system-ui, sans-serif;
-    --font-berkeley: 'Berkeley Mono', 'Space Mono', 'JetBrains Mono', monospace;
+    --font-cabinet: 'Manrope', 'Instrument Sans', system-ui, sans-serif;
+    --font-berkeley: 'Space Mono', ui-monospace, Menlo, monospace;
     --font-clash-display: var(--font-cabinet);
     --font-jetbrains: var(--font-berkeley);
   }

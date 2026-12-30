@@ -297,7 +297,16 @@ export function AlertsContent() {
                       </div>
                     </div>
                     <div className="flex gap-1">
-                      <Button variant="ghost" size="icon" className="h-7 w-7"><Edit className="h-3 w-3" /></Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        disabled
+                        title="Inline alert editing coming soon — pause or delete and recreate"
+                        aria-label="Edit alert (unavailable)"
+                      >
+                        <Edit className="h-3 w-3" />
+                      </Button>
                       <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => void toggleAlert(alert)}>
                         <Pause className="h-3 w-3" />
                       </Button>
