@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { Skeleton } from '@neuroquant/ui';
 import { useRouter } from '@/i18n/navigation';
 import { contractsApi, type MarketMover } from '@/lib/contracts-api';
 import { usePriceFeed } from '@/hooks/usePriceFeed';
@@ -174,9 +175,13 @@ const SectorHeatmap = (): JSX.Element => {
       {/* Heatmap Grid */}
       <div className="space-y-4">
         {loading ? (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div
+            role="status"
+            aria-label="Loading market heatmap"
+            className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+          >
             {Array.from({ length: 10 }, (_, i) => (
-              <div key={`heatmap-skeleton-${i}`} className="h-24 animate-pulse rounded-lg bg-[#161B24]" />
+              <Skeleton key={`heatmap-skeleton-${i}`} className="h-24 w-full" />
             ))}
           </div>
         ) : null}

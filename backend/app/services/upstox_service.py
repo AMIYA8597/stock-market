@@ -41,6 +41,7 @@ class UpstoxService:
     )
     USER_PROFILE: dict | None = None
     LOOP: asyncio.AbstractEventLoop | None = None
+    _STREAMER_LOCK: Any | None = None
 
     @classmethod
     def log_audit(cls, message: str):
@@ -59,6 +60,51 @@ class UpstoxService:
         return UPSTOX_TICK_CACHE.get(base_sym) or UPSTOX_TICK_CACHE.get(sym)
 
     @classmethod
+    async def persist_shared_session(
+        cls,
+        *,
+        authenticated: bool,
+        profile: dict | None = None,
+        connection_status: str = "disconnected",
+        access_token: str | None = None,
+    ) -> None:
+        """Mirror broker session state into shared Redis so all replicas agree."""
+        try:
+            from app.database.redis_client import get_redis_client
+
+            redis = await get_redis_client()
+            status_payload = {
+                "authenticated": bool(authenticated),
+                "profile": profile,
+                "connection_status": connection_status,
+            }
+            await redis.setex("nq:v1:upstox:session_status", 86400, json.dumps(status_payload, default=str))
+            if access_token:
+                await redis.setex("nq:v1:upstox:access_token", 86400, access_token)
+        except Exception as exc:
+            logger.debug("upstox_shared_session_persist_failed: %s", exc)
+
+    @classmethod
+    async def get_shared_status(cls) -> dict[str, Any]:
+        """Return broker session status from shared Redis (with local fallback)."""
+        try:
+            from app.database.redis_client import get_redis_client
+
+            redis = await get_redis_client()
+            raw = await redis.get("nq:v1:upstox:session_status")
+            if raw:
+                parsed = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+                if isinstance(parsed, dict):
+                    return parsed
+        except Exception:
+            pass
+        return {
+            "authenticated": cls.ACCESS_TOKEN is not None,
+            "profile": cls.USER_PROFILE,
+            "connection_status": cls.CONNECTION_STATUS,
+        }
+
+    @classmethod
     def get_login_url(cls, state: str | None = None) -> str:
         """Generates Upstox login dialog URL (with an OAuth ``state`` when given)."""
         from urllib.parse import quote
@@ -73,8 +119,8 @@ class UpstoxService:
         url = (
             f"https://api.upstox.com/v2/login/authorization/dialog"
             f"?response_type=code"
-            f"&client_id={settings.UPSTOX_API_KEY}"
-            f"&redirect_uri={settings.UPSTOX_REDIRECT_URI}"
+            f"&client_id={quote(settings.UPSTOX_API_KEY, safe='')}"
+            f"&redirect_uri={quote(settings.UPSTOX_REDIRECT_URI, safe='')}"
         )
         if state:
             # sign_upstox_state output is [0-9a-f.-] plus the user id: URL-safe.
@@ -101,12 +147,34 @@ class UpstoxService:
             "grant_type": "authorization_code",
         }
 
-        async with httpx.AsyncClient() as client:
-            r = await client.post(url, headers=headers, data=data, timeout=15.0)
+        from app.core.circuit_breaker import (
+            CircuitOpenError,
+            get_circuit_breaker,
+            is_trip_worthy_http_status,
+        )
+
+        breaker = get_circuit_breaker("upstox:oauth")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise ValueError(f"Upstox authentication temporarily unavailable: {exc}") from exc
+
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=5.0, read=10.0, pool=5.0)
+        ) as client:
+            try:
+                r = await client.post(url, headers=headers, data=data)
+            except Exception as exc:
+                breaker.record_failure(exc)
+                raise
             if r.status_code != 200:
-                err_msg = f"Token exchange failed: status={r.status_code} body={r.text}"
-                logger.error(err_msg)
-                raise ValueError(err_msg)
+                if is_trip_worthy_http_status(r.status_code):
+                    breaker.record_failure(f"HTTP {r.status_code} from Upstox OAuth")
+                else:
+                    breaker.release_probe()
+                logger.error("Upstox token exchange failed: status=%s", r.status_code)
+                raise ValueError(f"Upstox token exchange failed (status={r.status_code}).")
+            breaker.record_success()
 
             res = r.json()
             token = res.get("access_token")
@@ -114,11 +182,15 @@ class UpstoxService:
                 raise ValueError("Access token missing in Upstox authorization response.")
 
             cls.ACCESS_TOKEN = token
-            # Store in token cache file is removed
-
             # Fetch profile details
             profile = await cls.fetch_profile()
             cls.USER_PROFILE = profile
+            await cls.persist_shared_session(
+                authenticated=True,
+                profile=profile,
+                connection_status=cls.CONNECTION_STATUS,
+                access_token=token,
+            )
             cls.log_audit(
                 f"Successfully authenticated Upstox user: {profile.get('user_name', 'Unknown')}"
             )
@@ -132,13 +204,38 @@ class UpstoxService:
     @classmethod
     async def fetch_profile(cls) -> dict:
         """Fetches profile details of the authenticated user."""
+        from app.core.circuit_breaker import (
+            CircuitOpenError,
+            get_circuit_breaker,
+            is_trip_worthy_http_status,
+        )
+
+        breaker = get_circuit_breaker("upstox:profile")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            logger.warning("Upstox profile fetch skipped (circuit open): %s", exc)
+            return {}
+
         url = "https://api.upstox.com/v2/user/profile"
         headers = {"Accept": "application/json", "Authorization": f"Bearer {cls.ACCESS_TOKEN}"}
-        async with httpx.AsyncClient() as client:
-            r = await client.get(url, headers=headers, timeout=10.0)
-            if r.status_code == 200:
-                res = r.json()
-                return res.get("data", {})
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0)
+            ) as client:
+                r = await client.get(url, headers=headers)
+                if r.status_code == 200:
+                    breaker.record_success()
+                    res = r.json()
+                    return res.get("data", {})
+                if is_trip_worthy_http_status(r.status_code):
+                    breaker.record_failure(f"HTTP {r.status_code} from Upstox profile")
+                else:
+                    breaker.release_probe()
+                return {}
+        except Exception as exc:
+            breaker.record_failure(exc)
+            logger.warning("Upstox profile fetch failed: %s", exc)
             return {}
 
 
@@ -184,12 +281,14 @@ class UpstoxService:
         if not token:
             return None
 
-        # Search using instruments API
-        url = f"https://api.upstox.com/v2/instruments/search?query={sym}"
+        # Search using instruments API (URL-encoded via params)
+        url = "https://api.upstox.com/v2/instruments/search"
         headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
         try:
-            async with httpx.AsyncClient() as client:
-                r = await client.get(url, headers=headers, timeout=10.0)
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=5.0, read=8.0, pool=5.0)
+            ) as client:
+                r = await client.get(url, headers=headers, params={"query": sym})
                 if r.status_code == 200:
                     res = r.json()
                     data = res.get("data", [])
@@ -239,11 +338,32 @@ class UpstoxService:
         settings = get_settings()
         token = cls.ACCESS_TOKEN or getattr(settings, "UPSTOX_ANALYTICS_TOKEN", None)
         if not token:
+            try:
+                from app.database.redis_client import get_redis_client
+
+                redis = await get_redis_client()
+                cached_tok = await redis.get("nq:v1:upstox:access_token")
+                if cached_tok:
+                    token = cached_tok.decode("utf-8") if isinstance(cached_tok, bytes) else str(cached_tok)
+                    cls.ACCESS_TOKEN = token
+            except Exception:
+                pass
+        if not token:
             logger.warning("Attempted to start Upstox WebSocket feed without access or analytics token.")
             return
 
-        # Close active streamer if any
-        await cls.stop_websocket_feed()
+        # Distributed lease prevents N replicas from opening duplicate competing
+        # Upstox WebSocket streams when multiple admins or restarts occur.
+        from app.core.distributed_lock import RedisDistributedLock
+
+        streamer_lock = RedisDistributedLock("nq:lock:upstox_streamer", ttl_seconds=60)
+        if not await streamer_lock.acquire():
+            logger.info("Upstox streamer already owned by another replica; skipping duplicate feed.")
+            return
+        cls._STREAMER_LOCK = streamer_lock
+
+        # Close any previous local streamer without releasing the lock we just acquired.
+        await cls.stop_websocket_feed(release_lock=False)
 
         default_symbols = [
             "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK",
@@ -267,6 +387,7 @@ class UpstoxService:
 
         if not keys_to_subscribe:
             logger.warning("No instruments resolved for Upstox subscription.")
+            await cls._release_streamer_lock()
             return
 
         cls.CONNECTION_STATUS = "connecting"
@@ -294,11 +415,22 @@ class UpstoxService:
 
         except Exception as e:
             cls.CONNECTION_STATUS = "error"
+            await cls._release_streamer_lock()
             cls.log_audit(f"Failed to start Upstox WebSocket feed: {e}")
             logger.error(f"Failed to start Upstox WebSocket feed: {e}", exc_info=True)
 
     @classmethod
-    async def stop_websocket_feed(cls):
+    async def _release_streamer_lock(cls) -> None:
+        lock = cls._STREAMER_LOCK
+        cls._STREAMER_LOCK = None
+        if lock is not None:
+            try:
+                await lock.release()
+            except Exception as e:
+                logger.debug(f"Streamer lock release error: {e}")
+
+    @classmethod
+    async def stop_websocket_feed(cls, *, release_lock: bool = True):
         """Disconnects the active Upstox WebSocket streamer."""
         if cls.STREAMER:
             try:
@@ -307,6 +439,8 @@ class UpstoxService:
                 logger.debug(f"Disconnect error: {e}")
             cls.STREAMER = None
         cls.CONNECTION_STATUS = "disconnected"
+        if release_lock:
+            await cls._release_streamer_lock()
 
     # ─── Streamer callbacks (Executed on SDK background daemon thread) ────
 
@@ -415,15 +549,27 @@ class UpstoxService:
             # Publish to Redis channel
             await redis_client.publish("prices.ticks", json.dumps(enriched_tick))
 
-            # Trigger limit order check in simulated paper wallet
+            # Trigger limit order check only when pending orders exist (fast EXISTS check)
             try:
+                from sqlalchemy import select as _select
+
                 from app.database.connection import async_session_factory
+                from app.models.paper_trading import PaperOrder
                 from app.services.paper_trading import PaperTradingService
 
+                sym_norm = str(tick["symbol"]).upper().strip()
                 async with async_session_factory() as session:
-                    await PaperTradingService.check_and_execute_limit_orders(
-                        session, tick["symbol"], Decimal(str(tick["price"]))
-                    )
+                    has_pending = (
+                        await session.execute(
+                            _select(PaperOrder.id)
+                            .where(PaperOrder.symbol == sym_norm, PaperOrder.status == "PENDING")
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if has_pending is not None:
+                        await PaperTradingService.check_and_execute_limit_orders(
+                            session, sym_norm, Decimal(str(tick["price"]))
+                        )
             except Exception as err:
                 logger.error(f"Limit order validation error for {tick['symbol']}: {err}")
 
@@ -473,26 +619,30 @@ class UpstoxService:
                     {"open": opens, "high": highs, "low": lows, "close": closes, "volume": volumes}
                 )
 
-                # Import pipeline dynamically to avoid circular dependencies
+                # Ensure backend root is on sys.path once (never insert duplicates per tick)
                 import sys
                 from pathlib import Path
 
-                sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-                from research.feature_engineering.pipeline import FeaturePipeline
+                backend_root = str(Path(__file__).resolve().parent.parent.parent)
+                if backend_root not in sys.path:
+                    sys.path.insert(0, backend_root)
 
-                # Route live ticks through FeaturePipeline to enforce causality-safety and typed-error discipline
-                df = FeaturePipeline().run(df)
+                def _compute_features_sync(frame: pd.DataFrame) -> pd.DataFrame:
+                    from research.feature_engineering.pipeline import FeaturePipeline
 
-                # Append UI overlay indicators
-                df.ta.ema(length=9, append=True)
-                df.ta.ema(length=21, append=True)
-                df.ta.ema(length=50, append=True)
-                df.ta.ema(length=200, append=True)
-                df.ta.rsi(length=14, append=True)
-                df.ta.macd(fast=12, slow=26, signal=9, append=True)
-                df.ta.bbands(length=20, std=2, append=True)
-                df.ta.vwap(append=True)
-                df.ta.supertrend(length=10, multiplier=3.0, append=True)
+                    enriched = FeaturePipeline().run(frame)
+                    enriched.ta.ema(length=9, append=True)
+                    enriched.ta.ema(length=21, append=True)
+                    enriched.ta.ema(length=50, append=True)
+                    enriched.ta.ema(length=200, append=True)
+                    enriched.ta.rsi(length=14, append=True)
+                    enriched.ta.macd(fast=12, slow=26, signal=9, append=True)
+                    enriched.ta.bbands(length=20, std=2, append=True)
+                    enriched.ta.vwap(append=True)
+                    enriched.ta.supertrend(length=10, multiplier=3.0, append=True)
+                    return enriched
+
+                df = await asyncio.to_thread(_compute_features_sync, df)
 
                 last_row = df.iloc[-1]
 

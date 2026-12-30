@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { adminApi } from "@/lib/api-client";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 import { useAuth } from "@/hooks/useAuth";
+import { isOrgAdmin } from "@/lib/rbac";
 
 type User = {
   id: string;
@@ -24,7 +25,7 @@ export default function AdminRoutePage() {
 function AdminRoleGate() {
   const { user } = useAuth();
 
-  if (user?.role !== "admin") {
+  if (!isOrgAdmin(user?.role)) {
     return (
       <div className="flex h-screen w-full items-center justify-center">
         <div className="text-center">

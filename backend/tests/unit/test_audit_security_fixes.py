@@ -208,13 +208,44 @@ def test_webhook_tolerates_null_nested_payload(monkeypatch):
     monkeypatch.setattr(
         pay, "settings", _settings(ENVIRONMENT="development", RAZORPAY_WEBHOOK_SECRET="replace_me_webhook")
     )
-    db = FakeDB([FakeResult(rows=[])])
+    from app.core.celery_app import celery_app
+    from app.tasks import webhook_tasks
+
+    class _FakeSessionCM:
+        def __init__(self, db_obj):
+            self._db = db_obj
+
+        async def __aenter__(self):
+            return self._db
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    audit_holder: list[object] = []
+
+    class _TrackingDB(FakeDB):
+        def add(self, obj):
+            if getattr(obj, "id", None) is None:
+                obj.id = uuid.uuid4()
+            audit_holder.append(obj)
+            super().add(obj)
+
+    db = _TrackingDB([FakeResult(rows=[])])
     raw = b'{"id": "evt_2", "event": "subscription.charged", "payload": null}'
+
+    monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
+    monkeypatch.setattr(
+        webhook_tasks,
+        "async_session_factory",
+        lambda: _FakeSessionCM(FakeDB([FakeResult(value=audit_holder[0])])),
+    )
 
     import asyncio
 
     out = asyncio.run(pay.razorpay_webhook(FakeRequest(raw), db))
     assert out == {"status": "ok"}
+    assert len(audit_holder) == 1
+    assert audit_holder[0].processing_status == "ignored"
 
 
 def test_webhook_refuses_unsigned_event_in_production(monkeypatch):

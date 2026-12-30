@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client';
+import { createRequestId, createTraceparent } from '@/lib/observability';
 export interface MarketIndex {
   name: string;
   ticker: string;
@@ -414,13 +415,52 @@ async function getAccessToken(): Promise<string | null> {
   return session?.access_token || null;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const callerSignal = init.signal;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+  const headers = new Headers(init.headers);
+  if (!headers.has("X-Request-ID")) {
+    const reqId = createRequestId();
+    headers.set("X-Request-ID", reqId);
+    if (!headers.has("X-Correlation-ID")) {
+      headers.set("X-Correlation-ID", reqId);
+    }
+  }
+  if (!headers.has("traceparent")) {
+    headers.set("traceparent", createTraceparent().header);
+  }
+  const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs);
+  try {
+    return await fetch(url, { ...init, headers, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const token = await getAccessToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchWithTimeout(`${API_URL}${path}`, {
     method: "GET",
     cache: "no-store",
     headers,
@@ -437,7 +477,7 @@ async function postJson<TResponse, TBody>(path: string, body: TBody): Promise<TR
     "Content-Type": "application/json",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchWithTimeout(`${API_URL}${path}`, {
     method: "POST",
     cache: "no-store",
     headers,
@@ -454,7 +494,7 @@ async function postJsonWithHeaders<TResponse, TBody>(
   body: TBody,
   headers: Record<string, string>,
 ): Promise<TResponse> {
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchWithTimeout(`${API_URL}${path}`, {
     method: "POST",
     cache: "no-store",
     headers: {
@@ -745,7 +785,7 @@ export const contractsApi = {
 
   async deleteJournal(id: string): Promise<boolean> {
     const token = await getAccessToken();
-    const res = await fetch(`${API_URL}/journal/${encodeURIComponent(id)}`, {
+    const res = await fetchWithTimeout(`${API_URL}/journal/${encodeURIComponent(id)}`, {
       method: "DELETE",
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),

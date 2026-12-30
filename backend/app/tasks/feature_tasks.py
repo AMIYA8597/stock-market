@@ -14,6 +14,7 @@ from app.models.feature_vectors import FeatureVector
 from app.models.instrument import Instrument
 from app.models.ohlcv import OHLCV
 from app.models.sentiment import NewsSentiment
+from app.tasks.base import RetryingDLQTask
 from research.feature_engineering.pipeline import FeaturePipeline
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 FEATURE_VERSION = "v1"
 
 
-@shared_task(name="build_feature_vectors", bind=True, max_retries=3)
+@shared_task(name="build_feature_vectors", base=RetryingDLQTask, bind=True, max_retries=3)
 def build_feature_vectors(self: Any, symbol: str) -> dict[str, Any]:
     """Build feature vectors for a given symbol and store them idempotently."""
     return asyncio.run(_build_feature_vectors_async(symbol))
@@ -227,18 +228,24 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
         if not records:
             return {"status": "success", "count": 0}
 
-        for rec in records:
-            existing = await session.execute(
-                select(FeatureVector).where(
-                    FeatureVector.time == rec["time"],
-                    FeatureVector.symbol_id == rec["symbol_id"],
-                )
+        # Batch-load existing feature vectors for these timestamps in one query.
+        rec_times = [rec["time"] for rec in records]
+        existing_res = await session.execute(
+            select(FeatureVector).where(
+                FeatureVector.symbol_id == instrument.id,
+                FeatureVector.time.in_(rec_times),
             )
-            row_obj = existing.scalars().first()
+        )
+        existing_by_time = {row.time: row for row in existing_res.scalars().all()}
+
+        for rec in records:
+            row_obj = existing_by_time.get(rec["time"])
             if row_obj:
                 row_obj.features = rec["features"]
             else:
-                session.add(FeatureVector(**rec))
+                new_obj = FeatureVector(**rec)
+                session.add(new_obj)
+                existing_by_time[rec["time"]] = new_obj
         await session.commit()
 
         return {"status": "success", "count": len(records), "symbol": symbol}

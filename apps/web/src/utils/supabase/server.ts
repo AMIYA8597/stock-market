@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { buildSupabaseCookieOptions } from "@/lib/cookies";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey =
@@ -22,7 +23,7 @@ export const createClient = (
         setAll(cookiesToSet) {
           try {
             cookiesToSet.forEach(({ name, value, options }) =>
-              cookieStore.set(name, value, options)
+              cookieStore.set(name, value, buildSupabaseCookieOptions(options))
             );
           } catch {
             // The `setAll` method was called from a Server Component.

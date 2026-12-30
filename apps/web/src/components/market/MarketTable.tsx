@@ -6,7 +6,7 @@ import { Link } from "@/i18n/navigation";
 import { InstrumentInfo } from "@neuroquant/types";
 import { usePriceFeed } from "@/hooks/usePriceFeed";
 import { safeFormat } from "@/lib/formatters";
-import { cn } from "@neuroquant/ui";
+import { cn, SearchEmptyState, Skeleton, useDebounce } from "@neuroquant/ui";
 import { ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 
 interface MarketTableProps {
@@ -21,14 +21,17 @@ export function MarketTable({ instruments, isLoading = false }: MarketTableProps
   const [sortField, setSortField] = useState<SortField>("volume");
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc");
   const [filter, setFilter] = useState("");
+  const debouncedFilter = useDebounce(filter, 200);
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 50;
 
   const processedData = useMemo(() => {
+    const normalizedFilter = debouncedFilter.trim().toLowerCase();
     const data = instruments.filter(
       (inst) =>
-        inst.symbol.toLowerCase().includes(filter.toLowerCase()) ||
-        inst.displayName.toLowerCase().includes(filter.toLowerCase())
+        !normalizedFilter ||
+        inst.symbol.toLowerCase().includes(normalizedFilter) ||
+        inst.displayName.toLowerCase().includes(normalizedFilter)
     );
 
     data.sort((a, b) => {
@@ -42,7 +45,7 @@ export function MarketTable({ instruments, isLoading = false }: MarketTableProps
       return 0;
     });
     return data;
-  }, [instruments, sortField, sortOrder, filter]);
+  }, [instruments, sortField, sortOrder, debouncedFilter]);
 
   const paginatedData = useMemo(() => {
     const startIndex = (currentPage - 1) * itemsPerPage;
@@ -134,19 +137,34 @@ export function MarketTable({ instruments, isLoading = false }: MarketTableProps
                 className="border-b border-nq-border last:border-b-0 px-4 py-3 md:py-4"
               >
                 <div className="grid gap-2 md:grid-cols-[1.5fr_1fr_1fr_1fr] md:items-center">
-                  <span className="h-4 w-24 rounded bg-nq-bg-elevated animate-pulse" />
-                  <span className="h-4 w-16 rounded bg-nq-bg-elevated animate-pulse md:ml-auto" />
-                  <span className="h-4 w-20 rounded bg-nq-bg-elevated animate-pulse md:ml-auto" />
-                  <span className="h-4 w-14 rounded bg-nq-bg-elevated animate-pulse md:ml-auto" />
+                  <Skeleton className="h-4 w-24" />
+                  <Skeleton className="h-4 w-16 md:ml-auto" />
+                  <Skeleton className="h-4 w-20 md:ml-auto" />
+                  <Skeleton className="h-4 w-14 md:ml-auto" />
                 </div>
               </div>
             ))
           ) : paginatedData.length === 0 ? (
-            <div className="px-4 py-8 text-center text-sm text-nq-text-tertiary">
-              No symbols found.
-            </div>
+            <SearchEmptyState
+              query={filter}
+              title={filter.trim() ? undefined : "No symbols available"}
+              description={
+                filter.trim()
+                  ? "No instruments matched your filter. Try another ticker or clear your search."
+                  : "Market instruments will appear here once the feed returns data."
+              }
+              onClear={
+                filter.trim()
+                  ? () => {
+                      setFilter("");
+                      setCurrentPage(1);
+                    }
+                  : undefined
+              }
+              clearLabel="Clear filter"
+            />
           ) : (
-            processedData.map((inst) => {
+            paginatedData.map((inst) => {
               const live = ticks.get(inst.symbol.toUpperCase());
               const price = live?.price ?? 0;
               const change = live?.change_pct ?? 0;

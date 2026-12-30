@@ -88,17 +88,44 @@ def _run_single_prediction(symbol: str) -> dict:
     }
 
 
+_SYNC_ENGINE = None
+
+
+def _get_sync_engine():
+    """Reuse a single pooled sync SQLAlchemy engine across prediction task runs."""
+    global _SYNC_ENGINE
+    if _SYNC_ENGINE is None:
+        from sqlalchemy import create_engine
+
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        sync_url = str(settings.DATABASE_URL).replace("+asyncpg", "+psycopg2")
+        engine_kwargs: dict = {
+            "pool_size": 2,
+            "max_overflow": 2,
+            "pool_timeout": int(getattr(settings, "DB_POOL_TIMEOUT", 10)),
+            "pool_pre_ping": True,
+            "pool_recycle": 1800,
+        }
+        if sync_url.startswith("postgresql"):
+            timeout_ms = int(getattr(settings, "DB_STATEMENT_TIMEOUT_MS", 15000))
+            connect_s = int(getattr(settings, "DB_POOL_TIMEOUT", 10))
+            engine_kwargs["connect_args"] = {
+                "connect_timeout": connect_s,
+                "options": f"-c statement_timeout={timeout_ms}",
+            }
+        _SYNC_ENGINE = create_engine(sync_url, **engine_kwargs)
+    return _SYNC_ENGINE
+
+
 def _store_prediction(symbol: str, prediction: dict) -> None:
-    """Store prediction in the database."""
-    from sqlalchemy import create_engine
+    """Store prediction in the database using a reused pooled engine."""
     from sqlalchemy.orm import Session
 
-    from app.core.config import get_settings
     from app.models.prediction import MLPrediction
 
-    settings = get_settings()
-    sync_url = str(settings.DATABASE_URL).replace("+asyncpg", "+psycopg2")
-    engine = create_engine(sync_url)
+    engine = _get_sync_engine()
 
     with Session(engine) as session:
         record = MLPrediction(
@@ -113,13 +140,13 @@ def _store_prediction(symbol: str, prediction: dict) -> None:
 
 
 def _broadcast_prediction(symbol: str, prediction: dict) -> None:
-    """Push prediction to connected WebSocket clients."""
+    """Push prediction to connected WebSocket clients via Redis pub/sub."""
     try:
-        import json
+        import asyncio
 
-        from app.services.websocket_manager import manager
+        from app.core.websocket_manager import ws_manager
 
-        message = json.dumps({
+        payload = {
             "type": "prediction",
             "symbol": symbol,
             "data": {
@@ -129,11 +156,7 @@ def _broadcast_prediction(symbol: str, prediction: dict) -> None:
                 "timestamp": datetime.now(UTC).isoformat(),
                 "data_source": prediction.get("data_source", "yfinance"),
             },
-        })
-        import asyncio
-
-        loop = asyncio.new_event_loop()
-        loop.run_until_complete(manager.broadcast(message))
-        loop.close()
+        }
+        asyncio.run(ws_manager.broadcast(f"market:{symbol}", payload))
     except ImportError:
         logger.debug("WebSocket manager not available")

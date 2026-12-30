@@ -1,0 +1,319 @@
+groups:
+  - name: neuroquant-api
+    rules:
+      - alert: ElevatedHttp5xxErrorRate
+        expr: |
+          (
+            sum(rate(nq_http_requests_total{status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(nq_http_requests_total[5m])), 0.001)
+          ) > 0.01
+        for: 3m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "NeuroQuant API 5xx error rate above 1%"
+          description: "More than 1% of API requests returned HTTP 5xx over the last 5 minutes (approaching critical 2% budget)."
+
+      - alert: HighHttp5xxErrorRate
+        expr: |
+          (
+            sum(rate(nq_http_requests_total{status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(nq_http_requests_total[5m])), 0.001)
+          ) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+          service: neuroquant-api
+        annotations:
+          summary: "NeuroQuant API 5xx error rate above 2%"
+          description: "More than 2% of API requests returned HTTP 5xx over the last 5 minutes."
+
+      - alert: HighApiLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          ) > 1.5
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "API p95 latency above 1.5s on {{ $labels.route }}"
+          description: "Measured p95 latency exceeded the 1.5s SLO target for 5 minutes."
+
+      - alert: CriticalApiLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          ) > 2.5
+        for: 5m
+        labels:
+          severity: critical
+          service: neuroquant-api
+        annotations:
+          summary: "API p95 latency CRITICAL above 2.5s on {{ $labels.route }}"
+          description: "Tail latency breached the 2.5s critical SLO threshold for 5 minutes."
+
+      - alert: HighApiLatencyP99
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, route) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          ) > 2.5
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "API p99 latency above 2.5s on {{ $labels.route }}"
+          description: "Slowest 1% of API requests exceeded 2.5s on {{ $labels.route }}."
+
+      - alert: CriticalApiLatencyP99
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, route) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          ) > 5.0
+        for: 5m
+        labels:
+          severity: critical
+          service: neuroquant-api
+        annotations:
+          summary: "API p99 latency CRITICAL above 5.0s on {{ $labels.route }}"
+          description: "Slowest 1% of API requests exceeded 5.0s for 5 minutes."
+
+      - alert: ApiSaturationInFlight
+        expr: nq_http_requests_in_flight > 64
+        for: 2m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "API in-flight request saturation above 80% concurrency"
+          description: "Over 64 concurrent in-flight requests (Cloud Run limit is 80 per instance)."
+
+      - alert: BackgroundTaskSaturation
+        expr: nq_background_tasks_active > 50
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "Elevated active background task count"
+          description: "More than 50 supervised background tasks are active simultaneously."
+
+      - alert: WebSocketSaturation
+        expr: nq_ws_active_connections > 500
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "High WebSocket connection saturation"
+          description: "More than 500 active WebSocket connections on a single instance."
+
+      - alert: CacheHitRatioDegraded
+        expr: nq_cache_hit_ratio < 0.5 and sum(nq_cache_operations_total{operation=~"hits|misses"}) > 100
+        for: 15m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "Cache hit ratio below 50%"
+          description: "In-process cache hit ratio dropped below 50% for 15 minutes, increasing DB/upstream load."
+
+      - alert: HighProviderLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, provider) (rate(nq_provider_duration_seconds_bucket[5m]))
+          ) > 5.0
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-providers
+        annotations:
+          summary: "Upstream provider {{ $labels.provider }} p95 latency above 5s"
+          description: "Market data provider {{ $labels.provider }} tail latency exceeded 5s."
+
+      - alert: ElevatedProviderErrorRate
+        expr: |
+          (
+            sum by (provider) (rate(nq_provider_requests_total{outcome!="ok"}[5m]))
+            /
+            clamp_min(sum by (provider) (rate(nq_provider_requests_total[5m])), 0.001)
+          ) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-providers
+        annotations:
+          summary: "Upstream provider {{ $labels.provider }} error rate above 10%"
+          description: "More than 10% of calls to {{ $labels.provider }} failed over 5 minutes."
+
+      - alert: DlqBacklogSaturation
+        expr: nq_dlq_depth > 25
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-worker
+        annotations:
+          summary: "DLQ backlog saturation ({{ $value }} entries)"
+          description: "Dead-letter queue depth exceeded 25 messages for 5 minutes."
+
+      - alert: CircuitBreakerOpen
+        expr: nq_circuit_breaker_state == 1
+        for: 2m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "Circuit breaker open for {{ $labels.name }}"
+          description: "Upstream dependency {{ $labels.name }} has failed repeatedly and is fast-failing to fallbacks."
+
+      - alert: CircuitBreakerShortCircuitStorm
+        expr: sum by (name) (rate(nq_circuit_breaker_rejections_total[5m])) > 1
+        for: 3m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "Sustained short-circuits on {{ $labels.name }}"
+          description: "Circuit breaker {{ $labels.name }} is rejecting more than 1 req/s over 5 minutes."
+
+      - alert: DlqJobsDetected
+        expr: sum by (queue, task) (increase(nq_dlq_pushes_total[15m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: neuroquant-worker
+        annotations:
+          summary: "Dead-lettered job on queue {{ $labels.queue }} ({{ $labels.task }})"
+          description: "One or more background jobs exhausted retries and entered the DLQ."
+
+      - alert: IdempotencyConflictSpike
+        expr: sum(rate(nq_idempotency_events_total{outcome=~"conflict_409|mismatch_422"}[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "Elevated idempotency conflicts or payload mismatches"
+          description: "More than 1 idempotency 409/422 response/sec detected over 5 minutes."
+
+      - alert: RedisReconnectFailures
+        expr: sum(increase(nq_redis_reconnects_total{outcome="failed"}[10m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+          service: neuroquant-api
+        annotations:
+          summary: "Redis reconnection attempts failing"
+          description: "One or more backend replicas failed to reconnect to Redis and may be degraded."
+
+      - alert: HighGatewayLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (rate(nq_gateway_request_duration_seconds_bucket[5m]))
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-gateway
+        annotations:
+          summary: "Gateway p95 latency above 500ms on {{ $labels.route }}"
+          description: "Gateway edge p95 latency exceeded 500ms for 5 minutes."
+
+      - alert: HighGatewayLatencyP99
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, route) (rate(nq_gateway_request_duration_seconds_bucket[5m]))
+          ) > 1.5
+        for: 5m
+        labels:
+          severity: critical
+          service: neuroquant-gateway
+        annotations:
+          summary: "Gateway p99 latency above 1.5s on {{ $labels.route }}"
+          description: "Slowest 1% of gateway edge requests exceeded 1.5s for 5 minutes."
+
+      - alert: GatewaySaturationInFlight
+        expr: nq_gateway_requests_in_flight > 64
+        for: 2m
+        labels:
+          severity: warning
+          service: neuroquant-gateway
+        annotations:
+          summary: "Gateway in-flight request saturation"
+          description: "Over 64 concurrent in-flight requests at the gateway edge."
+
+      - alert: GatewayHighErrorRate
+        expr: |
+          (
+            sum(rate(nq_gateway_requests_total{status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(nq_gateway_requests_total[5m])), 0.001)
+          ) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+          service: neuroquant-gateway
+        annotations:
+          summary: "Gateway 5xx error rate above 2%"
+          description: "More than 2% of gateway requests returned HTTP 5xx over the last 5 minutes."
+
+      - alert: GatewayRateLimitSpike
+        expr: sum(rate(nq_gateway_rate_limit_exceeded_total[5m])) > 10
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-gateway
+        annotations:
+          summary: "Gateway rate-limit rejection spike"
+          description: "Over 10 requests/sec are being rate-limited at the gateway."
+
+      - alert: BackgroundTaskFailures
+        expr: increase(nq_background_task_failures_total[15m]) > 3
+        for: 2m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "Background task failures on {{ $labels.task }}"
+          description: "Managed background task {{ $labels.task }} failed more than 3 times in 15 minutes."
+
+      - alert: RateLimitSpike
+        expr: sum(rate(nq_rate_limit_exceeded_total[5m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: neuroquant-api
+        annotations:
+          summary: "High rate-limit rejection rate"
+          description: "Over 5 requests/sec are being rejected with HTTP 429."
+
+      - alert: KillSwitchEngaged
+        expr: nq_kill_switch_active == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: neuroquant-api
+        annotations:
+          summary: "Emergency trading kill switch is ACTIVE"
+          description: "Automated and broker-routed paper orders are halted until reset."
+
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus target {{ $labels.job }} is down"
+          description: "Scrape target {{ $labels.instance }} has been unreachable for 2 minutes."

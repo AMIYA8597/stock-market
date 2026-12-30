@@ -4,14 +4,26 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
+<<<<<<< HEAD
 from typing import Any
+=======
+from typing import Annotated, Literal
+>>>>>>> origin/fix/test-db-guard-invitations-ui
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import CacheKey, CacheTTL, get_or_set, invalidate_subscription
 from app.core.config import get_settings
+from app.core.dependencies import get_rate_limiter, require_billing_role
+from app.core.idempotency import (
+    run_idempotent,
+    validate_idempotency_key,
+)
+from app.core.rbac import Permission, require_permission
 from app.core.security import RequestContext, get_current_context
 from app.database.connection import get_db
 from app.models.billing import OrganizationSubscription, PaymentEvent, Plan
@@ -55,19 +67,20 @@ async def get_payment_methods():
 
 @router.get("/balance")
 async def get_wallet_balance(
-    ctx: RequestContext = Depends(get_current_context),
+    ctx: RequestContext = Depends(require_permission(Permission.BILLING_READ, require_org=True)),
 ):
     return {"currency": "INR", "wallet_balance": 0, "updated_at": datetime.now(UTC).isoformat()}
 
 
 @router.get("/history")
 async def get_payment_history(
-    limit: int = 20,
-    ctx: RequestContext = Depends(get_current_context),
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    ctx: RequestContext = Depends(require_permission(Permission.BILLING_READ, require_org=True)),
     db: AsyncSession = Depends(get_db),
 ):
     if not ctx.organization_id:
-        return {"items": [], "total": 0, "limit": limit}
+        return {"items": [], "total": 0, "limit": limit, "offset": offset}
 
     # Scoped to the caller's organization. Only intent rows carry an
     # organization_id; webhook rows are provider-wide and must never be listed
@@ -80,6 +93,7 @@ async def get_payment_history(
             PaymentEvent.processing_status.in_(["processed", "test_mode"]),
         )
         .order_by(PaymentEvent.received_at.desc())
+        .offset(offset)
         .limit(limit)
     )
     events = result.scalars().all()
@@ -98,25 +112,33 @@ async def get_payment_history(
             "created_at": e.received_at.isoformat() if e.received_at else None,
             "completed_at": e.processed_at.isoformat() if e.processed_at else None,
         })
-    return {"items": items, "total": len(items), "limit": limit}
+    return {"items": items, "total": len(items), "limit": limit, "offset": offset}
 
 
 @router.get("/plans")
 async def get_plans(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Plan).where(Plan.is_active))
-    plans = result.scalars().all()
-    return {
-        "items": [
-            {
-                "id": str(p.id),
-                "name": p.name,
-                "description": p.description,
-                "price_inr": str(p.price_inr),
-                "billing_period": p.billing_period,
-            }
-            for p in plans
-        ]
-    }
+    async def _load() -> dict:
+        result = await db.execute(select(Plan).where(Plan.is_active))
+        plans = result.scalars().all()
+        return {
+            "items": [
+                {
+                    "id": str(p.id),
+                    "name": p.name,
+                    "description": p.description,
+                    "price_inr": str(p.price_inr),
+                    "billing_period": p.billing_period,
+                }
+                for p in plans
+            ]
+        }
+
+    return await get_or_set(
+        CacheKey.payments_plans(),
+        _load,
+        CacheTTL.PAYMENTS_PLANS,
+        should_cache=lambda payload: bool(payload.get("items")),
+    )
 
 @router.get("/subscription", response_model=SubscriptionResponse | None)
 async def get_subscription(
@@ -127,31 +149,44 @@ async def get_subscription(
         raise HTTPException(status_code=403, detail="Organization context required")
 
     org_id = uuid.UUID(ctx.organization_id)
-    result = await db.execute(
-        select(OrganizationSubscription, Plan)
-        .join(Plan, OrganizationSubscription.plan_id == Plan.id)
-        .where(OrganizationSubscription.organization_id == org_id, OrganizationSubscription.status == "active")
-        .order_by(OrganizationSubscription.created_at.desc())
-        .limit(1)
-    )
-    row = result.first()
-    if not row:
-        return None
 
-    sub, plan = row
-    return SubscriptionResponse(
-        id=str(sub.id),
-        status=sub.status,
-        plan_name=plan.name,
-        current_period_end=sub.current_period_end.isoformat() if sub.current_period_end else None,
-        cancel_at_period_end=sub.cancel_at_period_end,
+    async def _load() -> dict | None:
+        result = await db.execute(
+            select(OrganizationSubscription, Plan)
+            .join(Plan, OrganizationSubscription.plan_id == Plan.id)
+            .where(OrganizationSubscription.organization_id == org_id, OrganizationSubscription.status == "active")
+            .order_by(OrganizationSubscription.created_at.desc())
+            .limit(1)
+        )
+        row = result.first()
+        if not row:
+            return None
+        sub, plan = row
+        return SubscriptionResponse(
+            id=str(sub.id),
+            status=sub.status,
+            plan_name=plan.name,
+            current_period_end=sub.current_period_end.isoformat() if sub.current_period_end else None,
+            cancel_at_period_end=sub.cancel_at_period_end,
+        ).model_dump(mode="json")
+
+    cached = await get_or_set(
+        CacheKey.payments_subscription(ctx.organization_id),
+        _load,
+        CacheTTL.PAYMENTS_SUBSCRIPTION,
+        cache_none=True,
     )
+    if cached is None:
+        return None
+    return SubscriptionResponse.model_validate(cached)
 
 
 @router.post("/cancel-subscription")
 async def cancel_subscription(
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    _rate_limit: None = Depends(get_rate_limiter(requests=10, window=60)),
 ):
     """Mark the organization's active subscription to not renew.
 
@@ -162,22 +197,39 @@ async def cancel_subscription(
     """
     if not ctx.organization_id:
         raise HTTPException(status_code=403, detail="Organization context required")
+    require_billing_role(ctx)
 
-    org_id = uuid.UUID(ctx.organization_id)
-    result = await db.execute(
-        select(OrganizationSubscription).where(
-            OrganizationSubscription.organization_id == org_id,
-            OrganizationSubscription.status == "active",
+    async def _op() -> dict:
+        org_id = uuid.UUID(ctx.organization_id)
+        result = await db.execute(
+            select(OrganizationSubscription).where(
+                OrganizationSubscription.organization_id == org_id,
+                OrganizationSubscription.status == "active",
+            )
         )
+        sub = result.scalar_one_or_none()
+        if sub is None:
+            raise HTTPException(status_code=404, detail="No active subscription to cancel")
+
+        sub.cancel_at_period_end = True
+        await db.commit()
+        await invalidate_subscription(ctx.organization_id)
+
+        return {
+            "status": "pending_cancellation",
+            "current_period_end": sub.current_period_end.isoformat()
+            if sub.current_period_end
+            else None,
+        }
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/payments/cancel-subscription",
+        actor_key=f"org:{ctx.organization_id}",
+        raw_key=idempotency_key,
+        payload={},
+        operation=_op,
     )
-    sub = result.scalar_one_or_none()
-    if sub is None:
-        raise HTTPException(status_code=404, detail="No active subscription to cancel")
-
-    sub.cancel_at_period_end = True
-    await db.commit()
-
-    return {"status": "pending_cancellation", "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None}
 
 
 # Razorpay sends these for a one-time order once the money has been taken.
@@ -381,6 +433,12 @@ async def razorpay_webhook(
         # bypass verification, and only there.
         is_verified = True
 
+    # Reject unverified webhooks BEFORE any DB lookup/insert so unauthenticated
+    # callers cannot poison provider_event_id deduplication or flood PaymentEvent.
+    if not is_verified:
+        logger.warning("Rejected Razorpay webhook with invalid signature")
+        raise HTTPException(status_code=400, detail="Invalid webhook signature")
+
     try:
         payload = json.loads(raw_body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -389,6 +447,7 @@ async def razorpay_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Invalid webhook payload")
 
+<<<<<<< HEAD
     event_type = str(payload.get("event") or "unknown")[:100]
     # Razorpay identifies an event by the x-razorpay-event-id header, which its
     # automatic retries keep; event bodies have no top-level "id" (the body id
@@ -402,6 +461,20 @@ async def razorpay_webhook(
     else:
         provider_event_id = f"no_event_id_{uuid.uuid4()}"
     logger.info(f"Billing webhook received: event={event_type}, verified={is_verified}")
+=======
+    event_type = str(payload.get("event", "unknown"))
+    header_event_id = (request.headers.get("x-razorpay-event-id") or "").strip()[:255]
+    raw_idem_header = request.headers.get("idempotency-key")
+    validated_idem = validate_idempotency_key(raw_idem_header) if raw_idem_header else None
+    body_digest = hashlib.sha256(raw_body).hexdigest()[:40]
+    provider_event_id = (
+        header_event_id
+        or validated_idem
+        or str(payload.get("id") or "")[:255]
+        or f"evt_sha256_{body_digest}"
+    )
+    logger.info("Billing webhook received: event=%s, verified=True", event_type)
+>>>>>>> origin/fix/test-db-guard-invitations-ui
 
     if is_verified:
         # Razorpay redelivers events on any non-2xx or timeout. provider_event_id
@@ -413,21 +486,31 @@ async def razorpay_webhook(
         if existing.first() is not None:
             return {"status": "duplicate"}
 
+<<<<<<< HEAD
     # Every request is recorded, verified or not.
+=======
+    # 2. Persist verified event as pending so Razorpay gets a fast 200 ACK;
+    # offload subscription state transitions & cache invalidation to the
+    # `webhooks` Celery queue (with retries + DLQ + periodic sweeper).
+>>>>>>> origin/fix/test-db-guard-invitations-ui
     audit = PaymentEvent(
         provider="razorpay",
         provider_event_id=provider_event_id,
         event_type=event_type,
         payload=payload,
-        processing_status="pending" if is_verified else "failed",
-        error_message=None if is_verified else "Invalid webhook signature"
+        processing_status="pending",
+        error_message=None,
     )
     db.add(audit)
-
-    if not is_verified:
+    try:
         await db.commit()
-        raise HTTPException(status_code=400, detail="Invalid webhook signature")
+    except IntegrityError:
+        # Concurrent redelivery across replicas lost the unique insert race.
+        await db.rollback()
+        return {"status": "duplicate"}
+    await db.refresh(audit)
 
+<<<<<<< HEAD
     # Tolerate explicit nulls anywhere in the nested body.
     inner = payload.get("payload")
     inner = inner if isinstance(inner, dict) else {}
@@ -437,18 +520,49 @@ async def razorpay_webhook(
         await _apply_subscription_event(db, audit, event_type, inner)
     else:
         _mark(audit, "ignored", f"Unhandled event type {event_type}")
+=======
+    from app.core.celery_app import celery_app
 
-    await db.commit()
-    return {"status": "ok"}  # honesty: allow (returned after a real webhook state transition + commit above)
+    if celery_app.conf.task_always_eager:
+        # In eager/dev mode, avoid calling asyncio.run() inside this running loop;
+        # process directly inline while preserving exact webhook semantics.
+        if audit.id is not None:
+            from app.tasks.webhook_tasks import process_payment_event_by_id
+
+            await process_payment_event_by_id(str(audit.id))
+        return {"status": "ok"}  # honesty: allow (processed after commit above)
+
+    try:
+        from app.tasks.webhook_tasks import process_payment_webhook_event
+
+        process_payment_webhook_event.delay(str(audit.id))
+        return {"status": "queued", "event_id": str(audit.id)}
+    except Exception as exc:
+        logger.warning(
+            "webhook_enqueue_failed_processing_inline event_id=%s err=%s",
+            audit.id,
+            type(exc).__name__,
+        )
+        from app.tasks.webhook_tasks import process_payment_event_by_id
+>>>>>>> origin/fix/test-db-guard-invitations-ui
+
+        await process_payment_event_by_id(str(audit.id))
+        return {"status": "ok"}  # honesty: allow (processed after commit above)
 
 class IntentPayload(BaseModel):
     plan_id: str
+<<<<<<< HEAD
     # The customer picks UPI, card or netbanking inside Razorpay Checkout, after
     # the order exists, so the web client does not send this. It was required,
     # which made every web checkout fail validation with a 422.
     method: str | None = None
     currency: str = "INR"
     description: str | None = None
+=======
+    method: str = Field(..., min_length=1, max_length=64)
+    currency: Literal["INR"] = "INR"
+    description: str | None = Field(default=None, max_length=255)
+>>>>>>> origin/fix/test-db-guard-invitations-ui
 
 
 class ConfirmPayload(BaseModel):
@@ -462,6 +576,8 @@ async def create_intent(
     payload: IntentPayload,
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    _rate_limit: None = Depends(get_rate_limiter(requests=10, window=60)),
 ):
     """Create a payment intent for a subscription plan.
 
@@ -469,10 +585,13 @@ async def create_intent(
     "created" response: it either creates a real Razorpay order (when real
     provider credentials are configured) or, in test/dev mode, records an
     honestly-labeled test intent that /confirm can only complete against.
+    Supports ``Idempotency-Key`` so retries never create duplicate charges.
     """
     if not ctx.organization_id:
         raise HTTPException(status_code=403, detail="Organization context required")
+    require_billing_role(ctx)
 
+<<<<<<< HEAD
     try:
         plan_uuid = uuid.UUID(payload.plan_id)
     except ValueError as exc:
@@ -510,10 +629,63 @@ async def create_intent(
     else:
         # Real Razorpay Orders API call. Any failure here is surfaced as a
         # 503, never as a fabricated "created" response.
+=======
+    async def _op() -> dict:
+>>>>>>> origin/fix/test-db-guard-invitations-ui
         try:
-            import httpx
+            plan_uuid = uuid.UUID(payload.plan_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid plan_id") from exc
 
-            async with httpx.AsyncClient(timeout=10.0) as client:
+        plan_result = await db.execute(select(Plan).where(Plan.id == plan_uuid, Plan.is_active))
+        plan = plan_result.scalar_one_or_none()
+        if plan is None:
+            raise HTTPException(status_code=404, detail="Plan not found or inactive")
+
+        key_id = getattr(settings, "RAZORPAY_KEY_ID", "")
+        key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
+        is_production = _is_production()
+        keys_configured = not (_is_placeholder(key_id) or _is_placeholder(key_secret))
+        if is_production and not keys_configured:
+            # Production must never fall back to a test-mode intent: those are
+            # confirmed without any payment signature, which would grant a paid
+            # plan for free. Refuse instead.
+            raise HTTPException(status_code=503, detail="Payment provider is not configured.")
+        is_test_mode = not is_production
+
+        intent_id = f"pi_{uuid.uuid4().hex[:16]}"
+        # Amount always comes from the server-side Plan record, never the client,
+        # so a caller cannot pay less than the real plan price.
+        amount_paise = int(round(float(plan.price_inr) * 100))
+
+        provider_order_id: str
+        if is_test_mode:
+            provider_order_id = f"test_order_{uuid.uuid4().hex[:16]}"
+        else:
+            # Real Razorpay Orders API call protected by a circuit breaker.
+            # Any failure or open circuit surfaces immediately as 503, never as a
+            # fabricated "created" response.
+            from app.core.circuit_breaker import (
+                CircuitOpenError,
+                get_circuit_breaker,
+                is_trip_worthy_http_status,
+            )
+            from app.core.http_client import get_http_client
+
+            breaker = get_circuit_breaker("payments:razorpay")
+            try:
+                breaker.ensure_allowed()
+            except CircuitOpenError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Payment provider temporarily unavailable; please retry shortly.",
+                    headers={"Retry-After": str(max(1, int(exc.retry_after_seconds)))},
+                ) from exc
+
+            try:
+                from app.core.http_client import build_timeout
+
+                client = get_http_client()
                 resp = await client.post(
                     "https://api.razorpay.com/v1/orders",
                     auth=(key_id, key_secret),
@@ -521,25 +693,53 @@ async def create_intent(
                         "amount": amount_paise,
                         "currency": "INR",
                         "receipt": intent_id,
-                        "notes": {"plan_id": payload.plan_id, "organization_id": ctx.organization_id},
+                        "notes": {
+                            "plan_id": payload.plan_id,
+                            "organization_id": ctx.organization_id,
+                        },
                     },
+                    timeout=build_timeout(10.0, connect_seconds=5.0, pool_seconds=5.0),
                 )
+                if is_trip_worthy_http_status(resp.status_code):
+                    breaker.record_failure(f"HTTP {resp.status_code} from Razorpay")
+                elif resp.status_code >= 400:
+                    breaker.release_probe()
                 resp.raise_for_status()
+                breaker.record_success()
                 provider_order_id = resp.json()["id"]
-        except Exception as exc:
-            logger.error(f"Razorpay order creation failed: {exc}")
-            raise HTTPException(
-                status_code=503, detail="Payment provider unavailable; could not create order."
-            ) from exc
+            except HTTPException:
+                raise
+            except Exception as exc:
+                import httpx as _httpx
 
-    audit = PaymentEvent(
-        provider="razorpay",
-        provider_event_id=intent_id,
-        event_type="intent.created",
-        payload={
-            "plan_id": payload.plan_id,
-            "organization_id": ctx.organization_id,
+                if not isinstance(exc, _httpx.HTTPStatusError):
+                    breaker.record_failure(exc)
+                logger.error(f"Razorpay order creation failed: {exc}")
+                raise HTTPException(
+                    status_code=503, detail="Payment provider unavailable; could not create order."
+                ) from exc
+
+        audit = PaymentEvent(
+            provider="razorpay",
+            provider_event_id=intent_id,
+            event_type="intent.created",
+            payload={
+                "plan_id": payload.plan_id,
+                "organization_id": ctx.organization_id,
+                "provider_order_id": provider_order_id,
+                "currency": payload.currency,
+                "amount_inr": float(plan.price_inr),
+                "method": payload.method,
+            },
+            processing_status="test_mode" if is_test_mode else "pending",
+        )
+        db.add(audit)
+        await db.commit()
+
+        return {
+            "intent_id": intent_id,
             "provider_order_id": provider_order_id,
+<<<<<<< HEAD
             "currency": "INR",
             "amount_inr": float(plan.price_inr),
             "method": payload.method,
@@ -548,13 +748,20 @@ async def create_intent(
     )
     db.add(audit)
     await db.commit()
+=======
+            "status": "created",
+            "is_test_mode": is_test_mode,
+        }
+>>>>>>> origin/fix/test-db-guard-invitations-ui
 
-    return {
-        "intent_id": intent_id,
-        "provider_order_id": provider_order_id,
-        "status": "created",
-        "is_test_mode": is_test_mode,
-    }
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/payments/intents",
+        actor_key=f"org:{ctx.organization_id}",
+        raw_key=idempotency_key,
+        payload=payload.model_dump(mode="json"),
+        operation=_op,
+    )
 
 
 @router.post("/confirm")
@@ -562,13 +769,17 @@ async def confirm_intent(
     payload: ConfirmPayload,
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    _rate_limit: None = Depends(get_rate_limiter(requests=15, window=60)),
 ):
     """Confirm a previously-created intent.
 
     Never reports success for an intent that was never created, and never
     skips signature verification outside the same explicit test-mode used
-    by the webhook handler above.
+    by the webhook handler above. Supports ``Idempotency-Key`` so retries
+    replay the original confirmation cleanly instead of returning 409.
     """
+<<<<<<< HEAD
     # Locked so this and the order.paid / payment.captured webhook cannot both
     # activate the same intent.
     event_result = await db.execute(
@@ -634,3 +845,97 @@ async def confirm_intent(
         "status": "success",
         "completed_at": intent.processed_at.isoformat(),
     }
+=======
+    require_billing_role(ctx)
+
+    async def _op() -> dict:
+        event_result = await db.execute(
+            select(PaymentEvent)
+            .where(
+                PaymentEvent.provider_event_id == payload.intent_id,
+                PaymentEvent.event_type == "intent.created",
+            )
+            .with_for_update()
+        )
+        intent = event_result.scalar_one_or_none()
+        if intent is None:
+            raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
+        # An intent is bound to the organization that created it. Without this check
+        # any signed-in user who learns an intent_id could confirm it for their own org.
+        intent_org = str((intent.payload or {}).get("organization_id") or "")
+        if not ctx.organization_id or intent_org != str(ctx.organization_id):
+            raise HTTPException(status_code=404, detail="Unknown or expired intent_id")
+        if intent.processing_status == "test_mode" and _is_production():
+            raise HTTPException(
+                status_code=409, detail="Test-mode intents cannot be confirmed in production"
+            )
+        if intent.processing_status not in ("pending", "test_mode"):
+            raise HTTPException(status_code=409, detail=f"Intent already {intent.processing_status}")
+
+        key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
+        provider_order_id = intent.payload.get("provider_order_id", "")
+
+        if intent.processing_status == "pending":
+            # Real Razorpay checkout signature: HMAC-SHA256(order_id|payment_id, key_secret)
+            if not payload.razorpay_signature or _is_placeholder(key_secret):
+                intent.processing_status = "failed"
+                intent.error_message = "Missing signature or provider not configured"
+                await db.commit()
+                raise HTTPException(status_code=400, detail="Payment signature verification failed")
+
+            expected_sig = hmac.new(
+                key_secret.encode(),
+                f"{provider_order_id}|{payload.razorpay_payment_id}".encode(),
+                hashlib.sha256,
+            ).hexdigest()
+            if not hmac.compare_digest(expected_sig, payload.razorpay_signature):
+                intent.processing_status = "failed"
+                intent.error_message = "Signature mismatch"
+                await db.commit()
+                raise HTTPException(status_code=400, detail="Payment signature verification failed")
+
+        intent.processing_status = "processed"
+        intent.processed_at = datetime.now(UTC)
+        intent.payload = {**intent.payload, "razorpay_payment_id": payload.razorpay_payment_id}
+
+        plan_id = intent.payload.get("plan_id")
+        if plan_id and ctx.organization_id:
+            org_id = uuid.UUID(ctx.organization_id)
+            sub_result = await db.execute(
+                select(OrganizationSubscription).where(
+                    OrganizationSubscription.organization_id == org_id
+                )
+            )
+            sub = sub_result.scalar_one_or_none()
+            if sub is None:
+                sub = OrganizationSubscription(
+                    organization_id=org_id,
+                    plan_id=uuid.UUID(plan_id),
+                    status="active",
+                    provider="razorpay",
+                    provider_subscription_id=provider_order_id or None,
+                )
+                db.add(sub)
+            else:
+                sub.plan_id = uuid.UUID(plan_id)
+                sub.status = "active"
+
+        await db.commit()
+        if plan_id and ctx.organization_id:
+            await invalidate_subscription(ctx.organization_id)
+
+        return {
+            "intent_id": payload.intent_id,
+            "status": "success",
+            "completed_at": intent.processed_at.isoformat(),
+        }
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/payments/confirm",
+        actor_key=f"org:{ctx.organization_id}",
+        raw_key=idempotency_key,
+        payload=payload.model_dump(mode="json"),
+        operation=_op,
+    )
+>>>>>>> origin/fix/test-db-guard-invitations-ui

@@ -36,7 +36,9 @@ _INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/
 
 
 async def _fetch_upstox_nse_instruments() -> list[dict]:
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, pool=5.0)
+    ) as client:
         resp = await client.get(_INSTRUMENTS_URL)
         resp.raise_for_status()
         raw = gzip.decompress(resp.content)
@@ -68,16 +70,38 @@ async def _sync_upstox_instruments_async(create_missing: bool = True) -> dict:
             session.add(exchange)
             await session.flush()
 
+        # Batch-load existing instruments and Upstox aliases once to avoid 2N+1 queries.
+        symbols = {
+            item.get("trading_symbol") or item.get("tradingsymbol")
+            for item in equities
+            if item.get("trading_symbol") or item.get("tradingsymbol")
+        }
+        keys = {item.get("instrument_key") for item in equities if item.get("instrument_key")}
+
+        existing_instruments: dict[str, Instrument] = {}
+        if symbols:
+            inst_rows = await session.execute(
+                select(Instrument).where(Instrument.canonical_symbol.in_(symbols))
+            )
+            existing_instruments = {inst.canonical_symbol: inst for inst in inst_rows.scalars().all()}
+
+        existing_alias_keys: set[str] = set()
+        if keys:
+            alias_rows = await session.execute(
+                select(InstrumentAlias.provider_symbol).where(
+                    InstrumentAlias.provider == "upstox",
+                    InstrumentAlias.provider_symbol.in_(keys),
+                )
+            )
+            existing_alias_keys = set(alias_rows.scalars().all())
+
         for item in equities:
             trading_symbol = item.get("trading_symbol") or item.get("tradingsymbol")
             instrument_key = item.get("instrument_key")
             if not trading_symbol or not instrument_key:
                 continue
 
-            inst_result = await session.execute(
-                select(Instrument).where(Instrument.canonical_symbol == trading_symbol)
-            )
-            instrument = inst_result.scalar_one_or_none()
+            instrument = existing_instruments.get(trading_symbol)
 
             if not instrument:
                 if not create_missing:
@@ -94,15 +118,10 @@ async def _sync_upstox_instruments_async(create_missing: bool = True) -> dict:
                 )
                 session.add(instrument)
                 await session.flush()
+                existing_instruments[trading_symbol] = instrument
                 created_instruments += 1
 
-            alias_result = await session.execute(
-                select(InstrumentAlias).where(
-                    InstrumentAlias.provider == "upstox",
-                    InstrumentAlias.provider_symbol == instrument_key,
-                )
-            )
-            if alias_result.scalar_one_or_none():
+            if instrument_key in existing_alias_keys:
                 already_aliased += 1
                 continue
 
@@ -115,6 +134,7 @@ async def _sync_upstox_instruments_async(create_missing: bool = True) -> dict:
                     is_primary=True,
                 )
             )
+            existing_alias_keys.add(instrument_key)
             matched += 1
 
         await session.commit()

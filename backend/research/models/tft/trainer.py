@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import torch
@@ -10,6 +11,8 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 
 from research.models.tft.architecture import TemporalFusionTransformer
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -149,8 +152,12 @@ def train_tft(
         losses.append(avg_loss)
 
         if (epoch + 1) % max(1, cfg.epochs // 10) == 0:
-            print(
-                f"Epoch {epoch + 1}/{cfg.epochs}, Loss: {avg_loss:.6f}, LR: {scheduler.get_last_lr()[0]:.6e}"
+            logger.info(
+                "Epoch %d/%d, Loss: %.6f, LR: %.6e",
+                epoch + 1,
+                cfg.epochs,
+                avg_loss,
+                scheduler.get_last_lr()[0],
             )
 
     return losses

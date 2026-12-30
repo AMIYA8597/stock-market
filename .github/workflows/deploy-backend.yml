@@ -7,10 +7,10 @@ on:
       - "backend/**"
       - ".github/workflows/deploy-backend.yml"
 
-# Cancel in-progress deployments when a newer push arrives
+# Serialize deployments so a newer push never cancels an in-progress rollback
 concurrency:
   group: deploy-backend-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   PROJECT_ID: tradebit-396406
@@ -43,9 +43,11 @@ jobs:
         run: gcloud auth configure-docker --quiet
 
       - name: Build & Push Docker image via Cloud Build
+        id: build
         run: |
+          IMAGE_SHA="${{ env.IMAGE }}:${{ github.sha }}"
           BUILD_ID=$(gcloud builds submit backend/ \
-            --tag ${{ env.IMAGE }}:latest \
+            --tag "$IMAGE_SHA" \
             --project ${{ env.PROJECT_ID }} \
             --quiet \
             --async \
@@ -71,6 +73,8 @@ jobs:
             echo "❌ Build did not complete within 15 minutes (last status: $STATUS)"
             exit 1
           fi
+
+          echo "image=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -144,7 +148,7 @@ jobs:
                   or r_lower.startswith("redis://localhost")
                   or r_lower.startswith("redis://127.0.0.1")
               ):
-                  print(f"⚠️  Ignoring insecure/local CR_REDIS_URL in Cloud Run: {r_lower}")
+                  print("⚠️  Ignoring insecure/local CR_REDIS_URL in Cloud Run (value redacted).")
                   redis_url = ""
 
           env_vars = {
@@ -167,7 +171,7 @@ jobs:
               "SMTP_PASSWORD":           os.environ.get("CR_SMTP_PASSWORD", ""),
               "ALERT_EMAIL_ENABLED":     "true" if (os.environ.get("CR_SMTP_PASSWORD") or os.environ.get("CR_RESEND_API_KEY") or os.environ.get("CR_SENDGRID_API_KEY")) else "false",
               "ENVIRONMENT":             "production",
-              "BACKEND_CORS_ORIGINS":    "https://neuroquant-sm.vercel.app,http://localhost:3000",
+              "BACKEND_CORS_ORIGINS":    "https://neuroquant-sm.vercel.app",
               "UPSTOX_ENABLED":          os.environ.get("CR_UPSTOX_ENABLED") or "false",
               "LIVE_DATA_PROVIDER":      os.environ.get("CR_LIVE_DATA_PROVIDER") or "yfinance",
               "UPSTOX_ANALYTICS_TOKEN":  os.environ.get("CR_UPSTOX_ANALYTICS_TOKEN", ""),
@@ -176,6 +180,12 @@ jobs:
               "UPSTOX_API_KEY":          os.environ.get("CR_UPSTOX_CLIENT_ID", ""),
               "UPSTOX_API_SECRET":       os.environ.get("CR_UPSTOX_CLIENT_SECRET", ""),
               "UPSTOX_REDIRECT_URI":     os.environ.get("CR_UPSTOX_REDIRECT_URI") or "https://neuroquant-api-6g57r5groa-el.a.run.app/api/v1/auth/upstox/callback",
+              "DB_POOL_MODE":            "transaction",
+              "DB_POOL_SIZE":            "10",
+              "DB_MAX_OVERFLOW":         "10",
+              "DB_POOL_TIMEOUT":         "10",
+              "TRUSTED_PROXY_COUNT":     "1",
+              "ENABLE_PROMETHEUS_METRICS": "true",
               "GROQ_API_KEY":            os.environ.get("CR_GROQ_API_KEY", ""),
               "GEMINI_API_KEY":          os.environ.get("CR_GEMINI_API_KEY", ""),
           }
@@ -207,6 +217,12 @@ jobs:
               "UPSTOX_API_KEY",
               "UPSTOX_API_SECRET",
               "UPSTOX_REDIRECT_URI",
+              "DB_POOL_MODE",
+              "DB_POOL_SIZE",
+              "DB_MAX_OVERFLOW",
+              "DB_POOL_TIMEOUT",
+              "TRUSTED_PROXY_COUNT",
+              "ENABLE_PROMETHEUS_METRICS",
               "GROQ_API_KEY",
               "GEMINI_API_KEY",
           }
@@ -218,21 +234,41 @@ jobs:
           if missing_optional:
               print(f"ℹ️  Optional secrets not set (JWKS is primary): {missing_optional}")
 
-          # Write Cloud Run YAML env vars file
-          lines = []
-          for k, v in env_vars.items():
-              if v == "" and k in optional_vars and k != "REDIS_URL":
-                  continue
-              safe_v = v.replace('\\', '\\\\').replace('"', '\\"')
-              lines.append(f'{k}: "{safe_v}"')
+          # Write Cloud Run YAML env vars file using yaml.safe_dump to prevent YAML injection
+          import json as _json
 
-          with open("/tmp/cloudrun-env.yaml", "w") as f:
-              f.write("\n".join(lines) + "\n")
+          filtered_env = {
+              k: v
+              for k, v in env_vars.items()
+              if not (v == "" and k in optional_vars and k != "REDIS_URL")
+          }
+          with open("/tmp/cloudrun-env.yaml", "w", encoding="utf-8") as f:
+              for k, v in filtered_env.items():
+                  # JSON-quoted strings are valid YAML 1.2 scalars and safely escape newlines/quotes
+                  f.write(f"{k}: {_json.dumps(str(v))}\n")
 
-          print("✅ Wrote /tmp/cloudrun-env.yaml with keys:", list(env_vars.keys()))
+          print("✅ Wrote /tmp/cloudrun-env.yaml with keys:", list(filtered_env.keys()))
           PYEOF
 
-      - name: Deploy to Cloud Run
+      - name: Capture Previous Stable Revision
+        id: prev_rev
+        run: |
+          PREV_REV=$(gcloud run services describe ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --format='json' | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          status = data.get("status", {})
+          traffic = [t for t in status.get("traffic", []) if t.get("revisionName") and (t.get("percent") or 0) > 0]
+          traffic.sort(key=lambda t: t.get("percent", 0), reverse=True)
+          print(traffic[0]["revisionName"] if traffic else status.get("latestReadyRevisionName", ""))
+          ' 2>/dev/null || echo "")
+          echo "Previous stable revision: ${PREV_REV:-<none>}"
+          echo "revision=$PREV_REV" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Candidate Revision (No Traffic)
+        id: deploy_candidate
         run: |
           ENV_FILE_FLAG=""
           if [ -f /tmp/cloudrun-env.yaml ]; then
@@ -243,27 +279,168 @@ jobs:
           fi
 
           gcloud run deploy ${{ env.SERVICE }} \
-            --image ${{ env.IMAGE }}:latest \
+            --image "${{ steps.build.outputs.image }}" \
             --project ${{ env.PROJECT_ID }} \
             --region ${{ env.REGION }} \
             --allow-unauthenticated \
             --port 7860 \
-            --timeout 3600s \
+            --timeout 300s \
             --concurrency 80 \
             --min-instances 1 \
-            --max-instances 10 \
+            --max-instances 50 \
             --cpu 2 \
             --memory 2Gi \
-            --session-affinity \
+            --no-session-affinity \
+            --no-traffic \
+            --tag candidate \
             $ENV_FILE_FLAG \
             --quiet
 
-      - name: Print Service URL
+          CAND_REV=$(gcloud run services describe ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --format='value(status.latestCreatedRevisionName)')
+          CAND_URL=$(gcloud run services describe ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --format='json' | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for t in data.get("status", {}).get("traffic", []):
+              if t.get("tag") == "candidate" and t.get("url"):
+                  print(t["url"])
+                  break
+          ')
+          echo "Candidate revision: $CAND_REV"
+          echo "Candidate URL: $CAND_URL"
+          echo "revision=$CAND_REV" >> "$GITHUB_OUTPUT"
+          echo "url=$CAND_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Pre-Traffic Candidate Health Gate
+        id: candidate_gate
+        env:
+          METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
+        run: |
+          CAND_URL="${{ steps.deploy_candidate.outputs.url }}"
+          if [ -z "$CAND_URL" ]; then
+            echo "❌ Candidate URL was not resolved; failing closed."
+            exit 1
+          fi
+          python3 scripts/deploy_health_gate.py monitor \
+            --base-url "$CAND_URL" \
+            --duration-seconds 20 \
+            --interval-seconds 5 \
+            --request-timeout 8 \
+            --max-error-rate 0.0 \
+            --max-5xx-rate 0.0 \
+            --max-p95-ms 3000 \
+            --max-consecutive-failures 1 \
+            --metrics-token "$METRICS_TOKEN" \
+            --report-path /tmp/deploy-candidate-report.json
+
+      - name: Promote Candidate to 100% Traffic
+        id: promote
+        run: |
+          gcloud run services update-traffic ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --to-revisions="${{ steps.deploy_candidate.outputs.revision }}=100" \
+            --quiet
+
+      - name: Post-Deploy Soak & Error-Budget Gate
+        id: soak_gate
+        env:
+          METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
         run: |
           URL=$(gcloud run services describe ${{ env.SERVICE }} \
             --project ${{ env.PROJECT_ID }} \
             --region ${{ env.REGION }} \
             --format "value(status.url)")
-          echo "✅ Deployed: $URL"
+          python3 scripts/deploy_health_gate.py monitor \
+            --base-url "$URL" \
+            --duration-seconds 60 \
+            --interval-seconds 10 \
+            --request-timeout 8 \
+            --max-error-rate 0.05 \
+            --max-5xx-rate 0.01 \
+            --max-p95-ms 2500 \
+            --max-consecutive-failures 2 \
+            --metrics-token "$METRICS_TOKEN" \
+            --report-path /tmp/deploy-health-report.json
+
+      - name: Tag Verified Release as Latest
+        if: success()
+        run: |
+          gcloud container images add-tag "${{ steps.build.outputs.image }}" "${{ env.IMAGE }}:latest" --quiet
+
+      - name: Automatic Rollback on Failed or Degraded Release
+        if: failure() && steps.prev_rev.outputs.revision != '' && steps.deploy_candidate.outcome == 'success'
+        env:
+          METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
+        run: |
+          PREV_REV="${{ steps.prev_rev.outputs.revision }}"
+          CAND_REV="${{ steps.deploy_candidate.outputs.revision }}"
+          echo "🚨 Release $CAND_REV failed health/error-budget gate; rolling back traffic to $PREV_REV"
+
+          gcloud run services update-traffic ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --to-revisions="${PREV_REV}=100" \
+            --quiet
+
+          URL=$(gcloud run services describe ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --format "value(status.url)")
+
+          python3 scripts/deploy_health_gate.py monitor \
+            --base-url "$URL" \
+            --duration-seconds 15 \
+            --interval-seconds 5 \
+            --request-timeout 8 \
+            --max-error-rate 0.05 \
+            --max-consecutive-failures 2 \
+            --metrics-token "$METRICS_TOKEN" \
+            --report-path /tmp/deploy-rollback-verify.json || true
+
+          {
+            echo "## ⚠️ Automated Rollback Executed"
+            echo "- **Failed commit**: \`${{ github.sha }}\`"
+            echo "- **Candidate revision**: \`$CAND_REV\`"
+            echo "- **Restored revision**: \`$PREV_REV\`"
+            echo "- **Candidate gate**: \`${{ steps.candidate_gate.outcome }}\`"
+            echo "- **Post-deploy soak gate**: \`${{ steps.soak_gate.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit 1
+
+      - name: Upload Deploy Health Reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deploy-health-reports-${{ github.run_id }}
+          path: |
+            /tmp/deploy-candidate-report.json
+            /tmp/deploy-health-report.json
+            /tmp/deploy-rollback-verify.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Cleanup temp env file
+        if: always()
+        run: rm -f /tmp/cloudrun-env.yaml
+
+      - name: Print Service URL
+        if: success()
+        env:
+          TRIGGERED_BY: ${{ github.actor }}
+        run: |
+          URL=$(gcloud run services describe ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --format "value(status.url)")
+          echo "✅ Deployed & verified: $URL"
+          echo "Revision: ${{ steps.deploy_candidate.outputs.revision }}"
+          echo "Image: ${{ steps.build.outputs.image }}"
           echo "Commit: ${{ github.sha }}"
-          echo "Triggered by: ${{ github.actor }}"
+          echo "Triggered by: $TRIGGERED_BY"

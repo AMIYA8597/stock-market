@@ -13,12 +13,16 @@ function normalizeApiBase(url) {
 }
 
 const nextConfig = {
+  // Gzip compression for self-hosted `next start` (Vercel edge serves Brotli + gzip automatically).
+  compress: true,
   eslint: {
     ignoreDuringBuilds: true,
   },
   reactStrictMode: true,
   transpilePackages: ["@neuroquant/ui", "@neuroquant/types", "react-resizable-panels"],
   images: {
+    formats: ["image/avif", "image/webp"],
+    minimumCacheTTL: 60 * 60 * 24 * 30,
     remotePatterns: [
       { protocol: "https", hostname: "lh3.googleusercontent.com" },
       { protocol: "https", hostname: "avatars.githubusercontent.com" },
@@ -31,6 +35,21 @@ const nextConfig = {
       "d3",
       "framer-motion",
     ],
+  },
+  async headers() {
+    return [
+      {
+        source: "/(.*)",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "X-XSS-Protection", value: "0" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "geolocation=(), microphone=(), camera=()" },
+          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains; preload" },
+        ],
+      },
+    ];
   },
   async redirects() {
     return [

@@ -109,7 +109,17 @@ async def await_prediction(
 # Redis & In-Memory Cache Helpers
 # ---------------------------------------------------------------------------
 
-_in_memory_prediction_cache: dict[str, tuple[dict[str, Any], float]] = {}
+from collections import OrderedDict
+
+_PREDICTION_CACHE_MAX_SIZE = 500
+_in_memory_prediction_cache: OrderedDict[str, tuple[dict[str, Any], float]] = OrderedDict()
+
+
+def _mem_cache_put(key: str, payload: dict[str, Any], ts: float) -> None:
+    _in_memory_prediction_cache[key] = (payload, ts)
+    _in_memory_prediction_cache.move_to_end(key)
+    while len(_in_memory_prediction_cache) > _PREDICTION_CACHE_MAX_SIZE:
+        _in_memory_prediction_cache.popitem(last=False)
 
 
 class _SkipDB(Exception):
@@ -130,7 +140,9 @@ async def _cache_fetch(symbol: str) -> dict[str, Any] | None:
     if key in _in_memory_prediction_cache:
         cached, ts = _in_memory_prediction_cache[key]
         if now - ts < 1800:  # 30 minutes cache TTL in memory
+            _in_memory_prediction_cache.move_to_end(key)
             return cached
+        _in_memory_prediction_cache.pop(key, None)
 
     try:
         from app.database.redis_client import get_redis
@@ -139,7 +151,7 @@ async def _cache_fetch(symbol: str) -> dict[str, Any] | None:
         cached = await redis.get(key)
         if cached:
             res_dict = json.loads(cached)
-            _in_memory_prediction_cache[key] = (res_dict, now)
+            _mem_cache_put(key, res_dict, now)
             return res_dict
     except Exception as e:
         logger.warning(f"Redis cache fetch failed for prediction key={key}: {e}")
@@ -150,7 +162,7 @@ async def _cache_store(symbol: str, payload: dict[str, Any]) -> None:
     """Store *payload* in Redis & memory for *symbol* with a TTL of 3600 seconds (1 hour)."""
     key = f"prediction_raw:{symbol.upper()}"
     now = datetime.now(UTC).timestamp()
-    _in_memory_prediction_cache[key] = (payload, now)
+    _mem_cache_put(key, payload, now)
 
     try:
         from app.database.redis_client import get_redis
@@ -1133,8 +1145,18 @@ def _prediction_core_sync(
             }
             if not any(np.isnan(v) for v in x_dict_6.values()):
                 learner.update(x_dict_6, y_val)
-                learner.save(online_checkpoint)
-                logger.info(f"Incrementally updated OnlineAdaptiveLearner for {symbol}.")
+                from app.core.config import get_settings as _get_settings
+
+                if _get_settings().is_production:
+                    # Keep API nodes strictly stateless in production: never
+                    # mutate local pickle files from request/worker processes.
+                    logger.debug(
+                        "Skipping local online_learner pickle write for %s in production.",
+                        symbol,
+                    )
+                else:
+                    learner.save(online_checkpoint)
+                    logger.info(f"Incrementally updated OnlineAdaptiveLearner for {symbol}.")
     except Exception as e:
         logger.warning(f"Failed to incrementally update OnlineAdaptiveLearner for {symbol}: {e}")
 

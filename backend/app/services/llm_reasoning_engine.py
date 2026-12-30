@@ -2,8 +2,10 @@ import json
 import os
 from typing import Any, Protocol
 
-import httpx
 from loguru import logger
+
+from app.core.circuit_breaker import CircuitOpenError, get_circuit_breaker
+from app.core.http_client import build_timeout, get_http_client
 
 
 class LLMProvider(Protocol):
@@ -11,79 +13,87 @@ class LLMProvider(Protocol):
 
 
 class GeminiProvider:
+    name = "gemini"
+
     def __init__(self, key: str, model: str):
         self.key = key
         self.model = model
 
     async def generate_text(self, prompt: str) -> str:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-                headers={"x-goog-api-key": self.key},
-                timeout=5.0,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        client = get_http_client()
+        resp = await client.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            headers={"x-goog-api-key": self.key},
+            timeout=build_timeout(5.0, connect_seconds=3.0, pool_seconds=3.0),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
 
 
 class GroqProvider:
+    name = "groq"
+
     def __init__(self, key: str, model: str):
         self.key = key
         self.model = model
 
     async def generate_text(self, prompt: str) -> str:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                json={
-                    "model": self.model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.0,
-                },
-                headers={"Authorization": f"Bearer {self.key}"},
-                timeout=5.0,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
+        client = get_http_client()
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            json={
+                "model": self.model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0,
+            },
+            headers={"Authorization": f"Bearer {self.key}"},
+            timeout=build_timeout(5.0, connect_seconds=3.0, pool_seconds=3.0),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data["choices"][0]["message"]["content"].strip()
 
 
 class OllamaProvider:
+    name = "ollama"
+
     def __init__(self, host: str, model: str):
         self.host = host
         self.model = model
 
     async def generate_text(self, prompt: str) -> str:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                f"{self.host}/api/generate",
-                json={"model": self.model, "prompt": prompt, "stream": False},
-                timeout=10.0,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data["response"].strip()
+        client = get_http_client()
+        resp = await client.post(
+            f"{self.host}/api/generate",
+            json={"model": self.model, "prompt": prompt, "stream": False},
+            timeout=build_timeout(10.0, connect_seconds=3.0, pool_seconds=3.0),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data["response"].strip()
 
 
 class LLMReasoningEngine:
     @staticmethod
-    def get_provider() -> LLMProvider | None:
-        # Prefer Groq, then Gemini, then fallback
+    def get_providers() -> list[LLMProvider]:
+        providers: list[LLMProvider] = []
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
-            return GroqProvider(groq_key, os.getenv("GROQ_MODEL", "llama-3.1-8b-instant"))
-
+            providers.append(GroqProvider(groq_key, os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")))
         gemini_key = os.getenv("GEMINI_API_KEY")
         if gemini_key:
-            return GeminiProvider(gemini_key, os.getenv("GEMINI_MODEL", "gemini-2.0-flash"))
-
+            providers.append(GeminiProvider(gemini_key, os.getenv("GEMINI_MODEL", "gemini-2.0-flash")))
         ollama_host = os.getenv("OLLAMA_HOST")
         if ollama_host:
-            return OllamaProvider(ollama_host, os.getenv("OLLAMA_MODEL", "llama3"))
+            providers.append(OllamaProvider(ollama_host, os.getenv("OLLAMA_MODEL", "llama3")))
+        return providers
 
-        return None
+    @staticmethod
+    def get_provider() -> LLMProvider | None:
+        providers = LLMReasoningEngine.get_providers()
+        return providers[0] if providers else None
 
     @staticmethod
     async def generate_reasoning(evidence_pack: dict[str, Any]) -> str:
@@ -96,16 +106,25 @@ class LLMReasoningEngine:
         {json.dumps(evidence_pack, indent=2)}
         """
 
-        provider = LLMReasoningEngine.get_provider()
-        if not provider:
+        providers = LLMReasoningEngine.get_providers()
+        if not providers:
             return LLMReasoningEngine._heuristic_fallback(evidence_pack)
 
-        try:
-            raw_text = await provider.generate_text(prompt)
-            return LLMReasoningEngine._validate_numeric_claims(raw_text, evidence_pack)
-        except Exception as e:
-            logger.error(f"LLM Reasoning failed: {e}")
-            return LLMReasoningEngine._heuristic_fallback(evidence_pack)
+        for provider in providers:
+            name = getattr(provider, "name", provider.__class__.__name__.lower())
+            breaker = get_circuit_breaker(f"llm:{name}", failure_threshold=4, recovery_timeout_seconds=30.0)
+            try:
+                breaker.ensure_allowed()
+                raw_text = await provider.generate_text(prompt)
+                breaker.record_success()
+                return LLMReasoningEngine._validate_numeric_claims(raw_text, evidence_pack)
+            except CircuitOpenError as e:
+                logger.warning(f"LLM provider {name} skipped (circuit open): {e}")
+            except Exception as e:
+                breaker.record_failure()
+                logger.error(f"LLM Reasoning failed on {name}: {e}")
+
+        return LLMReasoningEngine._heuristic_fallback(evidence_pack)
 
     @staticmethod
     def _validate_numeric_claims(text: str, evidence: dict) -> str:

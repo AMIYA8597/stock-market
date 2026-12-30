@@ -1,9 +1,17 @@
-"""Email OTP generation/verification and password-strength policy.
+"""Email OTP generation/verification, Argon2id password hashing, and password-strength policy.
+
+Passwords are hashed with Argon2id (``argon2-cffi``) using OWASP-aligned
+memory, iteration, and parallelism parameters (defaults: 64 MiB memory,
+3 iterations, 4 lanes, 32-byte digest, 16-byte CSPRNG salt) with no
+72-byte truncation. Legacy bcrypt hashes (``$2a$``/``$2b$``/``$2y$``) remain
+verifiable solely so existing accounts can be transparently upgraded to
+Argon2id on their next successful authentication via ``password_needs_rehash``.
 
 OTP codes are generated with `secrets` (CSPRNG), never `random`. Only a
-bcrypt hash of the code is ever persisted or compared - the plaintext code
-exists only in memory for the few seconds it takes to render the email, and
-is never logged.
+bcrypt hash of the short-lived OTP code is ever persisted or compared (avoiding
+high-memory DoS amplification on unauthenticated OTP verification requests) —
+the plaintext code exists only in memory for the few seconds it takes to
+render the email, and is never logged.
 """
 
 from __future__ import annotations
@@ -12,6 +20,9 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 import bcrypt
+from argon2 import PasswordHasher
+from argon2 import Type as Argon2Type
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,15 +31,23 @@ from app.models.auth_security import EmailOTP
 
 settings = get_settings()
 
-# Hashing goes straight to the `bcrypt` package rather than through
-# passlib's CryptContext. passlib 1.7.4 (the latest release) runs an
-# internal self-test on first use that calls bcrypt with a fixed internal
-# string, and bcrypt>=4.1's stricter 72-byte validation makes that self-test
-# raise - passlib has had no release since to account for it. Since this
-# app already depends on `bcrypt` directly, using it without passlib's
-# abstraction avoids the incompatibility entirely rather than pinning to an
-# older, unmaintained bcrypt.
+# Legacy bcrypt constant — used ONLY for verifying legacy password hashes
+# during transparent migration to Argon2id, and for short-lived OTP codes.
 _BCRYPT_MAX_BYTES = 72
+_LEGACY_BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
+
+
+def _get_password_hasher() -> PasswordHasher:
+    """Build an Argon2id PasswordHasher using validated settings."""
+    cfg = get_settings()
+    return PasswordHasher(
+        time_cost=cfg.ARGON2_TIME_COST,
+        memory_cost=cfg.ARGON2_MEMORY_COST_KIB,
+        parallelism=cfg.ARGON2_PARALLELISM,
+        hash_len=cfg.ARGON2_HASH_LEN,
+        salt_len=cfg.ARGON2_SALT_LEN,
+        type=Argon2Type.ID,
+    )
 
 
 def _truncate_to_bcrypt_limit(secret: str) -> bytes:
@@ -36,14 +55,42 @@ def _truncate_to_bcrypt_limit(secret: str) -> bytes:
 
 
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(_truncate_to_bcrypt_limit(password), bcrypt.gensalt()).decode("ascii")
+    """Hash a password with Argon2id (full UTF-8 input, no truncation)."""
+    return _get_password_hasher().hash(password)
 
 
 def verify_password(password: str, hashed: str) -> bool:
-    try:
-        return bcrypt.checkpw(_truncate_to_bcrypt_limit(password), hashed.encode("ascii"))
-    except ValueError:
+    """Verify a password against an Argon2id hash (or legacy bcrypt for migration).
+
+    Rejects Argon2i, Argon2d, plaintext, empty, and unrecognized hash formats.
+    """
+    if not password or not hashed:
         return False
+    if hashed.startswith("$argon2id$"):
+        try:
+            return _get_password_hasher().verify(hashed, password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            return False
+    if hashed.startswith(_LEGACY_BCRYPT_PREFIXES):
+        try:
+            return bcrypt.checkpw(_truncate_to_bcrypt_limit(password), hashed.encode("ascii"))
+        except (ValueError, UnicodeEncodeError):
+            return False
+    return False
+
+
+def password_needs_rehash(hashed: str) -> bool:
+    """True if a stored password hash is legacy bcrypt or uses outdated Argon2id params."""
+    if not hashed:
+        return True
+    if hashed.startswith(_LEGACY_BCRYPT_PREFIXES):
+        return True
+    if not hashed.startswith("$argon2id$"):
+        return True
+    try:
+        return _get_password_hasher().check_needs_rehash(hashed)
+    except InvalidHashError:
+        return True
 
 # Small, well-known weak/breached password blocklist. This is a floor, not a
 # substitute for a full breached-password corpus (e.g. HaveIBeenPwned's k-

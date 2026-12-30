@@ -3,9 +3,13 @@
 import { Link } from "@/i18n/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Bell, Pause, Trash2, Edit, AlertTriangle, Brain, TrendingUp, Newspaper } from "lucide-react";
-import { Card, CardHeader, CardTitle, Button, Badge, Modal, Input, Select } from "@neuroquant/ui";
+import {
+  Card, CardHeader, CardTitle, Button, Badge, Modal, Input, Select, ListEmptyState, Skeleton, SkeletonList,
+  createOptimisticId, isOptimisticId, optimisticPrepend, optimisticRemoveById, optimisticUpdateById, runOptimistic,
+} from "@neuroquant/ui";
 import type { AlertType, AlertSeverity } from "@neuroquant/types";
 import { alertsApi, ApiError } from "@/lib/api-client";
+import { useToastStore } from "@/stores/toast-store";
 
 interface ActiveAlert {
   id: string; name: string; symbol: string; type: AlertType; status: "active" | "triggered" | "paused";
@@ -116,57 +120,119 @@ export function AlertsContent() {
 
   const submitAlert = async (): Promise<void> => {
     const threshold = Number(formData.threshold);
-    if (!formData.symbol.trim() || !Number.isFinite(threshold) || threshold <= 0) {
+    const trimmedSymbol = formData.symbol.trim().toUpperCase();
+    if (!trimmedSymbol || !Number.isFinite(threshold) || threshold <= 0) {
       setError("Enter a symbol and a threshold greater than 0.");
       return;
     }
-    try {
-      setSubmitting(true);
-      await alertsApi.create({
-        name: `${formData.symbol.trim().toUpperCase()} ${CONDITION_LABELS[formData.condition]}`,
-        symbol: formData.symbol.trim(),
-        alert_type: "price",
-        conditions: { condition: formData.condition, threshold },
-        channels: ["in_app"],
-        cooldown_minutes: 0,
-        is_active: true,
-      });
-      setModalOpen(false);
-      await loadData();
-    } catch (createError) {
-      if (createError instanceof ApiError && createError.status === 403) {
-        setError("Premium Required: Upgrade to a Pro subscription to create custom alerts.");
-      } else {
+
+    const tempId = createOptimisticId("alert");
+    const optimisticAlert: ActiveAlert = {
+      id: tempId,
+      name: `${trimmedSymbol} ${CONDITION_LABELS[formData.condition]}`,
+      symbol: trimmedSymbol,
+      type: "price",
+      status: "active",
+      lastTriggered: null,
+      timesTriggered: 0,
+    };
+
+    setSubmitting(true);
+    setError(null);
+    setModalOpen(false);
+
+    await runOptimistic({
+      snapshot: () => null,
+      apply: () => setAlerts((prev) => optimisticPrepend(prev, optimisticAlert)),
+      commit: () =>
+        alertsApi.create({
+          name: optimisticAlert.name,
+          symbol: trimmedSymbol,
+          alert_type: "price",
+          conditions: { condition: formData.condition, threshold },
+          channels: ["in_app"],
+          cooldown_minutes: 0,
+          is_active: true,
+        }),
+      rollback: () => {
+        setAlerts((prev) => optimisticRemoveById(prev, tempId));
+        setModalOpen(true);
+      },
+      onSuccess: () => {
+        void loadData();
+      },
+      onError: (createError) => {
         const message =
-          createError instanceof Error ? createError.message : "Failed to create alert.";
+          createError instanceof ApiError && createError.status === 403
+            ? "Premium Required: Upgrade to a Pro subscription to create custom alerts."
+            : createError instanceof Error
+              ? createError.message
+              : "Failed to create alert.";
         setError(message);
-      }
-    } finally {
-      setSubmitting(false);
-    }
+        useToastStore.getState().pushToast({
+          title: "Failed to create alert",
+          message,
+          tone: "error",
+        });
+      },
+    });
+
+    setSubmitting(false);
   };
 
   const toggleAlert = async (alert: ActiveAlert): Promise<void> => {
-    try {
-      const nextActive = alert.status !== "active";
-      await alertsApi.update(alert.id, { is_active: nextActive });
-      await loadData();
-    } catch (updateError) {
-      const message =
-        updateError instanceof Error ? updateError.message : "Failed to update alert.";
-      setError(message);
-    }
+    if (isOptimisticId(alert.id)) return;
+    const prevStatus = alert.status;
+    const nextActive = prevStatus !== "active";
+    const nextStatus: ActiveAlert["status"] = nextActive ? "active" : "paused";
+
+    await runOptimistic({
+      snapshot: () => prevStatus,
+      apply: () => setAlerts((prev) => optimisticUpdateById(prev, alert.id, { status: nextStatus })),
+      commit: () => alertsApi.update(alert.id, { is_active: nextActive }),
+      rollback: (previousStatus) =>
+        setAlerts((prev) => optimisticUpdateById(prev, alert.id, { status: previousStatus })),
+      onError: (updateError) => {
+        const message =
+          updateError instanceof Error ? updateError.message : "Failed to update alert.";
+        setError(message);
+        useToastStore.getState().pushToast({
+          title: "Failed to update alert",
+          message,
+          tone: "error",
+        });
+      },
+    });
   };
 
   const removeAlert = async (alertId: string): Promise<void> => {
-    try {
-      await alertsApi.delete(alertId);
-      await loadData();
-    } catch (deleteError) {
-      const message =
-        deleteError instanceof Error ? deleteError.message : "Failed to delete alert.";
-      setError(message);
-    }
+    if (isOptimisticId(alertId)) return;
+    const removedIndex = alerts.findIndex((item) => item.id === alertId);
+    const removedItem = removedIndex >= 0 ? alerts[removedIndex] : undefined;
+    if (!removedItem) return;
+
+    await runOptimistic({
+      snapshot: () => ({ item: removedItem, index: removedIndex }),
+      apply: () => setAlerts((prev) => optimisticRemoveById(prev, alertId)),
+      commit: () => alertsApi.delete(alertId),
+      rollback: ({ item, index }) =>
+        setAlerts((prev) => {
+          if (prev.some((existing) => existing.id === item.id)) return prev;
+          const next = [...prev];
+          next.splice(Math.min(Math.max(0, index), next.length), 0, item);
+          return next;
+        }),
+      onError: (deleteError) => {
+        const message =
+          deleteError instanceof Error ? deleteError.message : "Failed to delete alert.";
+        setError(message);
+        useToastStore.getState().pushToast({
+          title: "Failed to delete alert",
+          message,
+          tone: "error",
+        });
+      },
+    });
   };
 
   return (
@@ -200,8 +266,13 @@ export function AlertsContent() {
           <Card>
             <CardHeader className="px-4 pt-3">
               <CardTitle>Active Alerts</CardTitle>
-              <Badge variant="accent">{loading ? "..." : `${activeCount} active`}</Badge>
+              <Badge variant="accent">{loading ? <Skeleton className="h-3.5 w-14" /> : `${activeCount} active`}</Badge>
             </CardHeader>
+            {loading ? (
+              <div className="p-4">
+                <SkeletonList rows={4} withAvatar label="Loading active alerts" />
+              </div>
+            ) : (
             <div className="divide-y divide-nq-border">
               {alerts.map((alert) => {
                 const Icon = typeIcons[alert.type];
@@ -238,9 +309,21 @@ export function AlertsContent() {
                 );
               })}
               {!loading && alerts.length === 0 ? (
-                <div className="px-4 py-6 text-xs text-nq-text-tertiary">No alerts configured yet.</div>
+                <div className="p-4">
+                  <ListEmptyState
+                    icon={<Bell className="h-5 w-5" />}
+                    title="No alerts configured yet"
+                    description="Set price or percentage thresholds to get notified immediately when markets move."
+                    primaryAction={{
+                      label: "New Alert",
+                      onClick: () => setModalOpen(true),
+                      icon: <Plus className="h-3.5 w-3.5" />,
+                    }}
+                  />
+                </div>
               ) : null}
             </div>
+            )}
           </Card>
         </div>
 
@@ -251,6 +334,11 @@ export function AlertsContent() {
               <CardTitle>Alert History</CardTitle>
               <Badge>Live</Badge>
             </CardHeader>
+            {loading ? (
+              <div className="p-4">
+                <SkeletonList rows={4} withTrailing={false} label="Loading alert history" />
+              </div>
+            ) : (
             <div className="divide-y divide-nq-border max-h-[500px] overflow-y-auto">
               {history.map((item) => {
                 const Icon = typeIcons[item.type];
@@ -267,9 +355,16 @@ export function AlertsContent() {
                 );
               })}
               {!loading && history.length === 0 ? (
-                <div className="px-4 py-6 text-xs text-nq-text-tertiary">No recent alert events.</div>
+                <div className="p-4">
+                  <ListEmptyState
+                    title="No recent alert events"
+                    description="Triggered alerts and signal notifications will appear here in real time."
+                    compact
+                  />
+                </div>
               ) : null}
             </div>
+            )}
           </Card>
         </div>
       </div>

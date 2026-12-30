@@ -8,7 +8,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_db
+from app.core.dependencies import get_db, get_rate_limiter
 from app.core.numeric import wilder_rsi
 from app.schemas.errors import ErrorCode, ErrorResponse
 from app.schemas.screener import (
@@ -24,7 +24,9 @@ router = APIRouter(prefix="/screener", tags=["screener"])
 
 @router.post("/run", response_model=ScreenerRunResponse)
 async def post_screener_run(
-    request: ScreenerRunRequest, db: AsyncSession = Depends(get_db)
+    request: ScreenerRunRequest,
+    db: AsyncSession = Depends(get_db),
+    _rate_limit: None = Depends(get_rate_limiter(requests=30, window=60)),
 ) -> ScreenerRunResponse:
     try:
         # 1. Fetch active symbols matching request exchange list
@@ -61,8 +63,10 @@ async def post_screener_run(
             inst_ids = [s.id for s, _ in symbols]
             cutoff_dt = datetime.now(UTC) - timedelta(days=60)
 
+            from sqlalchemy import func  # noqa: PLC0415
+
             ohlcv_stmt = (
-                select(OHLCV)
+                select(OHLCV.instrument_id, OHLCV.close, OHLCV.volume)
                 .where(
                     OHLCV.instrument_id.in_(inst_ids),
                     OHLCV.interval == "1d",
@@ -72,19 +76,32 @@ async def post_screener_run(
             )
             ohlcv_res = await db.execute(ohlcv_stmt)
             bars_by_inst: dict = defaultdict(list)
-            for row in ohlcv_res.scalars().all():
+            for row in ohlcv_res.all():
                 bars_by_inst[row.instrument_id].append(row)
 
-            sig_stmt = (
-                select(EnsembleSignal)
+            # Portable window query: fetch only the latest EnsembleSignal per instrument
+            # instead of loading full signal history into Python.
+            ranked_sig = (
+                select(
+                    EnsembleSignal.id,
+                    func.row_number()
+                    .over(
+                        partition_by=EnsembleSignal.symbol_id,
+                        order_by=EnsembleSignal.time.desc(),
+                    )
+                    .label("_rn"),
+                )
                 .where(EnsembleSignal.symbol_id.in_(inst_ids))
-                .order_by(EnsembleSignal.time.desc())
+                .subquery()
+            )
+            sig_stmt = select(EnsembleSignal).join(
+                ranked_sig,
+                (EnsembleSignal.id == ranked_sig.c.id) & (ranked_sig.c._rn == 1),
             )
             sig_res = await db.execute(sig_stmt)
-            latest_sig_by_inst: dict = {}
-            for sig in sig_res.scalars().all():
-                if sig.symbol_id not in latest_sig_by_inst:
-                    latest_sig_by_inst[sig.symbol_id] = sig
+            latest_sig_by_inst: dict = {
+                sig.symbol_id: sig for sig in sig_res.scalars().all()
+            }
 
             for s, exchange_code in symbols:
                 records = bars_by_inst.get(s.id, [])[-30:]
@@ -152,9 +169,15 @@ async def post_screener_run(
 
             from app.services.market_data_service import MarketDataService
 
+            fallback_sem = asyncio.Semaphore(8)
+
             async def _screen_symbol(sym: str):
                 try:
-                    history = await MarketDataService.get_history(sym, "1d", "60d")
+                    async with fallback_sem:
+                        history = await asyncio.wait_for(
+                            MarketDataService.get_history(sym, "1d", "60d"),
+                            timeout=5.0,
+                        )
                     if not history or len(history) < 15:
                         return None
                     closes = [float(b.get("close", 0)) for b in history]

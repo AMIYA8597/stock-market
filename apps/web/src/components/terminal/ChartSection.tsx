@@ -9,6 +9,7 @@ import { safeFormat } from "@/lib/formatters";
 import type { OHLCVBar, Interval } from "@neuroquant/types";
 import type { SignalResponse, ForecastPoint } from "@/types/intelligence";
 import dynamic from "next/dynamic";
+import { LazyInView, Skeleton, SkeletonChart } from "@neuroquant/ui";
 import {
   SimpleLineAreaChart,
   type LineAreaPoint,
@@ -20,7 +21,10 @@ import { useHistoryQuery } from "@/hooks/queries/useMarketData";
 
 
 const LightweightCandlestickChart = dynamic(
-  () => import("@/components/charts").then((mod) => mod.LightweightCandlestickChart),
+  () =>
+    import("@/components/charts/LightweightCandlestickChart").then(
+      (mod) => mod.LightweightCandlestickChart
+    ),
   { ssr: false }
 );
 
@@ -258,7 +262,7 @@ export default function ChartSection({ signal, onSelectSymbol, defaultSymbol }: 
         </div>
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {/* Timeframe selector */}
-          <div className="flex items-center gap-1 border-r border-[var(--nq-border)] pr-2 mr-1 overflow-x-auto max-w-[140px] xs:max-w-[180px] sm:max-w-[320px] md:max-w-none ds-scrollable shrink-0">
+          <div className="flex items-center gap-1 border-r border-[var(--nq-border)] pr-2 mr-1 overflow-x-auto max-w-[180px] sm:max-w-[320px] md:max-w-none ds-scrollable shrink-0">
             {([
               "1m",
               "3m",
@@ -473,9 +477,14 @@ export default function ChartSection({ signal, onSelectSymbol, defaultSymbol }: 
             </div>
             <div className="relative min-h-0 flex-1">
               {isLoading ? (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
-                  <div className="h-8 w-8 rounded-full border-2 border-[var(--nq-accent-cyan)] border-t-transparent animate-spin" />
-                  <span className="text-xs text-[var(--nq-text-secondary)]">Loading {activeSymbol} {timeframe}...</span>
+                <div className="absolute inset-0 p-3">
+                  <SkeletonChart
+                    height="100%"
+                    showHeader={false}
+                    bars={16}
+                    label={`Loading ${activeSymbol} ${timeframe} chart`}
+                    className="h-full border-0 bg-transparent p-0"
+                  />
                 </div>
               ) : historyError ? (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
@@ -559,18 +568,30 @@ export default function ChartSection({ signal, onSelectSymbol, defaultSymbol }: 
             {subTab === "signals" && <SignalsTab signal={signal} forecast={predictions} />}
 
             {subTab === "indicators" && (
-              <SimpleLineAreaChart
-                data={indicatorSeries.length > 0 ? indicatorSeries : [{ label: "1", value: 0 }]}
-                mode="line"
-                stroke="var(--nq-accent-purple)"
-                yTickFormatter={(value) => `${safeFormat(value, 2)}%`}
-              />
+              <LazyInView
+                className="h-full w-full"
+                minHeight={140}
+                fallback={<Skeleton className="h-full w-full min-h-[140px]" />}
+              >
+                <SimpleLineAreaChart
+                  data={indicatorSeries.length > 0 ? indicatorSeries : [{ label: "1", value: 0 }]}
+                  mode="line"
+                  stroke="var(--nq-accent-purple)"
+                  yTickFormatter={(value) => `${safeFormat(value, 2)}%`}
+                />
+              </LazyInView>
             )}
 
             {subTab === "orderflow" && (
-              <SimpleBarChart
-                data={orderFlowBars.length > 0 ? orderFlowBars : [{ label: "1", value: 0, color: "rgba(255,255,255,0.2)" }]}
-              />
+              <LazyInView
+                className="h-full w-full"
+                minHeight={140}
+                fallback={<Skeleton className="h-full w-full min-h-[140px]" />}
+              >
+                <SimpleBarChart
+                  data={orderFlowBars.length > 0 ? orderFlowBars : [{ label: "1", value: 0, color: "rgba(255,255,255,0.2)" }]}
+                />
+              </LazyInView>
             )}
 
             {subTab === "options" && <OptionChainTab currentPrice={currentPrice} />}

@@ -1,0 +1,90 @@
+groups:
+  - name: neuroquant-sli-recording-rules
+    interval: 15s
+    rules:
+      # ── Backend API Latency (P50 / P95 / P99) ──────────────────────────
+      - record: nq:api_latency_p50:5m
+        expr: |
+          histogram_quantile(
+            0.50,
+            sum by (le) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          )
+      - record: nq:api_latency_p95:5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          )
+      - record: nq:api_latency_p99:5m
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          )
+      - record: nq:api_route_latency_p95:5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          )
+      - record: nq:api_route_latency_p99:5m
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, route) (rate(nq_http_request_duration_seconds_bucket[5m]))
+          )
+
+      # ── Backend API Throughput & Error Rate ────────────────────────────
+      - record: nq:api_rps:5m
+        expr: sum(rate(nq_http_requests_total[5m]))
+      - record: nq:api_error_rate_5xx:5m
+        expr: |
+          sum(rate(nq_http_requests_total{status_code=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(nq_http_requests_total[5m])), 0.001)
+
+      # ── Gateway Latency, Throughput & Error Rate ───────────────────────
+      - record: nq:gateway_latency_p50:5m
+        expr: |
+          histogram_quantile(
+            0.50,
+            sum by (le) (rate(nq_gateway_request_duration_seconds_bucket[5m]))
+          )
+      - record: nq:gateway_latency_p95:5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(nq_gateway_request_duration_seconds_bucket[5m]))
+          )
+      - record: nq:gateway_latency_p99:5m
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (rate(nq_gateway_request_duration_seconds_bucket[5m]))
+          )
+      - record: nq:gateway_rps:5m
+        expr: sum(rate(nq_gateway_requests_total[5m]))
+      - record: nq:gateway_error_rate_5xx:5m
+        expr: |
+          sum(rate(nq_gateway_requests_total{status_code=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(nq_gateway_requests_total[5m])), 0.001)
+
+      # ── Market Data Providers Latency & Error Rate ─────────────────────
+      - record: nq:provider_latency_p95:5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, provider) (rate(nq_provider_duration_seconds_bucket[5m]))
+          )
+      - record: nq:provider_latency_p99:5m
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, provider) (rate(nq_provider_duration_seconds_bucket[5m]))
+          )
+      - record: nq:provider_error_rate:5m
+        expr: |
+          sum by (provider) (rate(nq_provider_requests_total{outcome!="ok"}[5m]))
+          /
+          clamp_min(sum by (provider) (rate(nq_provider_requests_total[5m])), 0.001)

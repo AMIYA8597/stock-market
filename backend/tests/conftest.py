@@ -21,6 +21,14 @@ if str(BACKEND_ROOT) not in sys.path:
 else:
     sys.path.remove(str(BACKEND_ROOT))
     sys.path.insert(0, str(BACKEND_ROOT))
+from tests.db_safety import force_local_databases  # noqa: E402
+
+_replaced_db_vars = force_local_databases(BACKEND_ROOT / ".env")
+if _replaced_db_vars:
+    print(
+        "conftest: non-local database URL found for "
+        f"{', '.join(_replaced_db_vars)}; tests use a temporary SQLite file instead."
+    )
 print("DEBUG CONFTEST: BACKEND_ROOT =", BACKEND_ROOT)
 print("DEBUG CONFTEST: sys.path after fix =", sys.path)
 print("DEBUG CONFTEST: research module in sys.modules =", sys.modules.get("research"))

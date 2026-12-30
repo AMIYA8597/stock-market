@@ -11,7 +11,10 @@ import {
 } from 'lightweight-charts';
 import { MousePointer, MoveRight, Minus, Layers, Trash2 } from "lucide-react";
 // Patterns now fetched from backend via /api/v1/market/patterns/{symbol}
+import { createLogger } from "@neuroquant/ui";
 import { computeIndicators, type Candle } from "@/utils/indicators";
+
+const log = createLogger("LightweightCandlestickChart");
 import {
   type PriceBar,
   toUtcTimestamp,
@@ -294,7 +297,7 @@ export function LightweightCandlestickChart({
           setZones(allZones);
         }
       } catch (e) {
-        console.error("Failed to fetch S/R zones for chart", e);
+        log.error("Failed to fetch S/R zones for chart", e);
       }
     }
     void fetchZones();
@@ -308,7 +311,7 @@ export function LightweightCandlestickChart({
           setPatternMarkers(data.markers || []);
         }
       } catch (e) {
-        console.error("Failed to fetch patterns for chart", e);
+        log.error("Failed to fetch patterns for chart", e);
       }
     }
     void fetchPatterns();
@@ -378,7 +381,7 @@ export function LightweightCandlestickChart({
         }
       }
     } catch (err) {
-      console.error("Error drawing point:", err);
+      log.error("Error drawing point", err);
     }
   };
 
@@ -1325,7 +1328,7 @@ export function LightweightCandlestickChart({
           volume: liveTick.volume ?? 0,
         });
       } catch (err) {
-        console.warn("[Chart] live tick update failed (likely time out of order):", err);
+        log.warn("Live tick update failed (likely time out of order)", { error: err instanceof Error ? err.message : String(err) });
       }
     }
   }, [liveTick]);

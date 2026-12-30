@@ -53,7 +53,17 @@ export function getApiV1Url(): string {
 export function getWsBaseUrl(): string {
   const explicitWsUrl = process.env.NEXT_PUBLIC_WS_URL?.trim();
   if (explicitWsUrl) {
-    return trimTrailingSlash(explicitWsUrl).replace(/\/ws\/?$/i, "");
+    const normalized = trimTrailingSlash(explicitWsUrl).replace(/\/ws\/?$/i, "");
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol === "ws:" && !isLocalHostname(parsed.hostname)) {
+        parsed.protocol = "wss:";
+        return trimTrailingSlash(parsed.toString());
+      }
+    } catch {
+      // Leave unparseable relative/custom strings unchanged for caller validation.
+    }
+    return normalized;
   }
 
   // Raw API base before relative proxy substitution

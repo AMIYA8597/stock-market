@@ -110,12 +110,17 @@ class PaperTradingService:
         stmt = select(PaperPosition).where(PaperPosition.user_id == user_id)
         res = await db.execute(stmt)
         positions = res.scalars().all()
+        if not positions:
+            return []
 
-        if len(positions) > 1:
-            try:
-                await MarketDataService.get_batch_quotes([p.symbol for p in positions])
-            except Exception:
-                pass
+        symbols = list({p.symbol for p in positions})
+        batch_quotes: dict[str, dict] = {}
+        try:
+            fetched = await MarketDataService.get_batch_quotes(symbols)
+            if isinstance(fetched, dict):
+                batch_quotes = fetched
+        except Exception:
+            batch_quotes = {}
 
         results = []
         for pos in positions:
@@ -123,12 +128,15 @@ class PaperTradingService:
             qty = pos.quantity
             avg_price = pos.avg_buy_price
 
-            # Fetch live price
-            try:
-                q = await MarketDataService.get_quote(symbol)
+            q = batch_quotes.get(symbol) or batch_quotes.get(symbol.upper())
+            if q and q.get("price") is not None:
                 curr_price = Decimal(str(q["price"]))
-            except Exception:
-                curr_price = avg_price
+            else:
+                try:
+                    q = await MarketDataService.get_quote(symbol)
+                    curr_price = Decimal(str(q["price"])) if q and q.get("price") is not None else avg_price
+                except Exception:
+                    curr_price = avg_price
 
             unrealized_pnl = (curr_price - avg_price) * qty
             unrealized_pnl_pct = (
@@ -205,9 +213,73 @@ class PaperTradingService:
             raise ValueError("Side must be BUY or SELL")
         if order_type not in ("MARKET", "LIMIT"):
             raise ValueError("Order type must be MARKET or LIMIT")
+        import math
+
+        if not math.isfinite(quantity):
+            raise ValueError("Quantity must be a finite number")
         if quantity <= 0:
             raise ValueError("Quantity must be greater than zero")
+        if limit_price is not None and not math.isfinite(limit_price):
+            raise ValueError("Limit price must be a finite number")
+        if limit_price is not None and limit_price <= 0:
+            raise ValueError("Limit price must be greater than zero")
 
+        # Fast lock-free pre-check for the daily loss limit circuit breaker
+        # before issuing any external HTTP/ML calls.
+        if side == "BUY":
+            pre_wallet = await PaperTradingService.get_or_create_wallet(
+                db, user_id, for_update=False
+            )
+            effective_loss = (
+                Decimal("0.00")
+                if pre_wallet.last_reset_date != date.today()
+                else pre_wallet.daily_realized_loss
+            )
+            if effective_loss >= pre_wallet.daily_loss_limit:
+                raise ValueError(
+                    "Daily loss limit circuit breaker triggered. Buy orders are blocked."
+                )
+
+        # Perform ALL external I/O (live quotes, mark-to-market, optional ML
+        # signal) BEFORE acquiring the FOR UPDATE row lock on PaperWallet so
+        # slow upstream APIs never hold DB row locks or exhaust the pool.
+        try:
+            q = await MarketDataService.get_quote(sym)
+            quote_price = Decimal(str(q["price"]))
+        except Exception as e:
+            logger.error(f"Failed to fetch quote for paper trade {sym}: {e}")
+            raise ValueError(f"Could not retrieve live price for {sym}")
+
+        open_positions = await PaperTradingService.get_positions(db, user_id)
+        total_holdings_value = sum(
+            (Decimal(str(p["current_price"])) * Decimal(str(p["quantity"])) for p in open_positions),
+            Decimal("0.0"),
+        )
+
+        # Determine signal relation (AGREEMENT, AGAINST, INDEPENDENT) before locking
+        if not signal_relation or signal_relation == "AUTO":
+            signal_relation = "INDEPENDENT"
+            try:
+                import asyncio
+
+                from app.services.prediction_engine import get_full_prediction
+
+                pred = await asyncio.wait_for(
+                    get_full_prediction(sym, bypass_cache=False), timeout=1.5
+                )
+                if pred and pred.get("is_computed", False):
+                    ens = pred.get("ensemble", {})
+                    direction = ens.get("direction", "NEUTRAL")
+                    if direction in ("BUY", "STRONG_BUY", "BULLISH"):
+                        signal_relation = "AGREEMENT" if side == "BUY" else "AGAINST"
+                    elif direction in ("SELL", "STRONG_SELL", "BEARISH"):
+                        signal_relation = "AGREEMENT" if side == "SELL" else "AGAINST"
+                    else:
+                        signal_relation = "INDEPENDENT"
+            except Exception as e:
+                logger.warning(f"Could not compute signal relation for order symbol={sym}: {e}")
+
+        # Acquire row lock strictly for fast in-DB validation and mutation
         wallet = await PaperTradingService.get_or_create_wallet(db, user_id, for_update=True)
 
         # Reset daily realized loss if date has changed
@@ -219,17 +291,7 @@ class PaperTradingService:
         if side == "BUY" and wallet.daily_realized_loss >= wallet.daily_loss_limit:
             raise ValueError("Daily loss limit circuit breaker triggered. Buy orders are blocked.")
 
-        # Get latest quote
-        try:
-            q = await MarketDataService.get_quote(sym)
-            quote_price = Decimal(str(q["price"]))
-        except Exception as e:
-            logger.error(f"Failed to fetch quote for paper trade {sym}: {e}")
-            raise ValueError(f"Could not retrieve live price for {sym}")
-
-        # Check risk guardrail: order size limit (max 50% of total portfolio equity)
-        pnl_summary = await PaperTradingService.get_pnl(db, user_id)
-        total_equity = Decimal(str(pnl_summary["total_equity"]))
+        total_equity = wallet.balance + total_holdings_value
         order_price = (
             Decimal(str(limit_price))
             if order_type == "LIMIT" and limit_price is not None
@@ -259,29 +321,6 @@ class PaperTradingService:
 
         qty_dec = Decimal(str(quantity))
 
-        # Determine signal relation (AGREEMENT, AGAINST, INDEPENDENT)
-        if not signal_relation or signal_relation == "AUTO":
-            signal_relation = "INDEPENDENT"
-            try:
-                import asyncio
-
-                from app.services.prediction_engine import get_full_prediction
-
-                pred = await asyncio.wait_for(
-                    get_full_prediction(sym, bypass_cache=False), timeout=1.5
-                )
-                if pred and pred.get("is_computed", False):
-                    ens = pred.get("ensemble", {})
-                    direction = ens.get("direction", "NEUTRAL")
-                    if direction in ("BUY", "STRONG_BUY", "BULLISH"):
-                        signal_relation = "AGREEMENT" if side == "BUY" else "AGAINST"
-                    elif direction in ("SELL", "STRONG_SELL", "BEARISH"):
-                        signal_relation = "AGREEMENT" if side == "SELL" else "AGAINST"
-                    else:
-                        signal_relation = "INDEPENDENT"
-            except Exception as e:
-                logger.warning(f"Could not compute signal relation for order symbol={sym}: {e}")
-
         if order_type == "LIMIT":
             if limit_price is None or limit_price <= 0:
                 raise ValueError(
@@ -291,10 +330,11 @@ class PaperTradingService:
             lim_price_dec = Decimal(str(limit_price))
             gross_amount = qty_dec * lim_price_dec
 
-            # Simple pre-flight checks for LIMIT orders
-            if side == "BUY" and wallet.balance < gross_amount:
+            # Pre-flight checks for LIMIT orders (respect locked margin and pending sells)
+            available_for_limit = wallet.balance - wallet.locked_margin
+            if side == "BUY" and available_for_limit < gross_amount:
                 raise ValueError(
-                    f"Insufficient cash balance for limit order. Required: ₹{gross_amount:,.2f}, Available: ₹{wallet.balance:,.2f}"
+                    f"Insufficient available cash balance for limit order. Required: ₹{gross_amount:,.2f}, Available: ₹{available_for_limit:,.2f}"
                 )
             elif side == "SELL":
                 pos_stmt = select(PaperPosition).where(
@@ -302,8 +342,21 @@ class PaperTradingService:
                 )
                 pos_res = await db.execute(pos_stmt)
                 pos = pos_res.scalar_one_or_none()
-                if not pos or pos.quantity < qty_dec:
-                    raise ValueError(f"Insufficient holdings of {sym} for limit order.")
+                pending_sells_res = await db.execute(
+                    select(PaperOrder.quantity).where(
+                        PaperOrder.user_id == user_id,
+                        PaperOrder.symbol == sym,
+                        PaperOrder.side == "SELL",
+                        PaperOrder.status == "PENDING",
+                    )
+                )
+                reserved_qty = sum(
+                    (Decimal(str(q)) for q in pending_sells_res.scalars().all()),
+                    Decimal("0"),
+                )
+                available_qty = (pos.quantity if pos else Decimal("0")) - reserved_qty
+                if not pos or available_qty < qty_dec:
+                    raise ValueError(f"Insufficient unreserved holdings of {sym} for limit order.")
 
             new_order = PaperOrder(
                 user_id=user_id,
@@ -429,8 +482,8 @@ class PaperTradingService:
         account = account_res.scalar_one_or_none()
 
         if account:
-            # Add double entry
-            entry_amount = -float(net_amount) if side == "BUY" else float(net_amount)
+            # Add double entry using exact Decimal arithmetic (never float)
+            entry_amount = -net_amount if side == "BUY" else net_amount
             ledger_entry = PaperLedgerEntry(
                 account_id=account.id,
                 entry_type="TRADE_EXECUTION",
@@ -468,21 +521,55 @@ class PaperTradingService:
         res = await db.execute(stmt)
         pending_orders = res.scalars().all()
 
-        filled_count = 0
-        for order in pending_orders:
-            trigger = False
-            if order.side == "BUY" and current_price <= order.limit_price:
-                trigger = True
-            elif order.side == "SELL" and current_price >= order.limit_price:
-                trigger = True
+        triggered_orders = [
+            order
+            for order in pending_orders
+            if (order.side == "BUY" and current_price <= order.limit_price)
+            or (order.side == "SELL" and current_price >= order.limit_price)
+        ]
 
-            if not trigger:
-                continue
-
-            # Execute the order
-            wallet = await PaperTradingService.get_or_create_wallet(
-                db, order.user_id, for_update=True
+        # Batch-load wallets, positions, and accounts for all distinct triggered
+        # users to eliminate N+1 queries inside the execution loop.
+        wallets_by_user: dict[uuid.UUID, PaperWallet] = {}
+        positions_by_user: dict[uuid.UUID, PaperPosition] = {}
+        accounts_by_user: dict[uuid.UUID, PaperAccount] = {}
+        triggered_user_ids = list({order.user_id for order in triggered_orders})
+        if triggered_user_ids:
+            wallet_res = await db.execute(
+                select(PaperWallet)
+                .where(PaperWallet.user_id.in_(triggered_user_ids))
+                .with_for_update()
             )
+            for w in wallet_res.scalars().all():
+                wallets_by_user[w.user_id] = w
+
+            pos_res_batch = await db.execute(
+                select(PaperPosition)
+                .where(
+                    PaperPosition.user_id.in_(triggered_user_ids),
+                    PaperPosition.symbol == sym,
+                )
+                .with_for_update()
+            )
+            for p in pos_res_batch.scalars().all():
+                positions_by_user[p.user_id] = p
+
+            acct_res_batch = await db.execute(
+                select(PaperAccount).where(PaperAccount.user_id.in_(triggered_user_ids))
+            )
+            for a in acct_res_batch.scalars().all():
+                accounts_by_user[a.user_id] = a
+
+        filled_count = 0
+        cancelled_count = 0
+        for order in triggered_orders:
+            # Execute the order
+            wallet = wallets_by_user.get(order.user_id)
+            if wallet is None:
+                wallet = await PaperTradingService.get_or_create_wallet(
+                    db, order.user_id, for_update=True
+                )
+                wallets_by_user[order.user_id] = wallet
             qty_dec = order.quantity
             limit_price_dec = order.limit_price
 
@@ -509,22 +596,17 @@ class PaperTradingService:
 
                 if wallet.balance < net_amount:
                     order.status = "CANCELLED"
-                    wallet.locked_margin -= gross_amount
+                    wallet.locked_margin = max(Decimal("0.00"), wallet.locked_margin - gross_amount)
+                    cancelled_count += 1
                     logger.warning(
                         f"Cancelled limit BUY order {order.id} due to insufficient funds."
                     )
                     continue
 
                 wallet.balance -= net_amount
-                wallet.locked_margin -= gross_amount
+                wallet.locked_margin = max(Decimal("0.00"), wallet.locked_margin - gross_amount)
 
-                # Update position
-                pos_stmt = select(PaperPosition).where(
-                    PaperPosition.user_id == order.user_id, PaperPosition.symbol == sym
-                )
-                pos_res = await db.execute(pos_stmt)
-                pos = pos_res.scalar_one_or_none()
-
+                pos = positions_by_user.get(order.user_id)
                 if pos:
                     new_qty = pos.quantity + qty_dec
                     new_avg = (pos.quantity * pos.avg_buy_price + qty_dec * execute_price) / new_qty
@@ -539,18 +621,15 @@ class PaperTradingService:
                         realized_pnl=Decimal("0.00"),
                     )
                     db.add(pos)
+                    positions_by_user[order.user_id] = pos
             else:  # SELL
                 execute_price = limit_price_dec - (slippage / qty_dec)
                 net_amount = gross_amount - brokerage - stt - slippage - txn_charges
 
-                pos_stmt = select(PaperPosition).where(
-                    PaperPosition.user_id == order.user_id, PaperPosition.symbol == sym
-                )
-                pos_res = await db.execute(pos_stmt)
-                pos = pos_res.scalar_one_or_none()
-
+                pos = positions_by_user.get(order.user_id)
                 if not pos or pos.quantity < qty_dec:
                     order.status = "CANCELLED"
+                    cancelled_count += 1
                     logger.warning(
                         f"Cancelled limit SELL order {order.id} due to insufficient holdings."
                     )
@@ -570,6 +649,7 @@ class PaperTradingService:
                 pos.quantity -= qty_dec
                 if pos.quantity <= 0:
                     await db.delete(pos)
+                    positions_by_user.pop(order.user_id, None)
 
             # Update order details
             order.status = "FILLED"
@@ -585,11 +665,9 @@ class PaperTradingService:
                 f"FILLED pending limit order {order.id} for user {order.user_id} at {execute_price}"
             )
 
-            account_stmt = select(PaperAccount).where(PaperAccount.user_id == order.user_id)
-            account_res = await db.execute(account_stmt)
-            account = account_res.scalar_one_or_none()
+            account = accounts_by_user.get(order.user_id)
             if account:
-                entry_amount = -float(net_amount) if order.side == "BUY" else float(net_amount)
+                entry_amount = -net_amount if order.side == "BUY" else net_amount
                 ledger_entry = PaperLedgerEntry(
                     account_id=account.id,
                     entry_type="TRADE_EXECUTION",
@@ -600,18 +678,24 @@ class PaperTradingService:
                 )
                 db.add(ledger_entry)
 
-        if filled_count > 0:
+        if filled_count > 0 or cancelled_count > 0:
             await db.commit()
 
         return filled_count
 
     @staticmethod
-    async def get_history(db: AsyncSession, user_id: str) -> list[dict]:
-        """Fetch executed and pending orders log for the user."""
+    async def get_history(
+        db: AsyncSession, user_id: str, limit: int = 50, offset: int = 0
+    ) -> list[dict]:
+        """Fetch paginated executed and pending orders log for the user."""
+        safe_limit = min(max(1, limit), 200)
+        safe_offset = max(0, offset)
         stmt = (
             select(PaperOrder)
             .where(PaperOrder.user_id == user_id)
             .order_by(PaperOrder.timestamp.desc())
+            .limit(safe_limit)
+            .offset(safe_offset)
         )
         res = await db.execute(stmt)
         orders = res.scalars().all()
@@ -647,13 +731,14 @@ class PaperTradingService:
         del_ord_stmt = delete(PaperOrder).where(PaperOrder.user_id == user_id)
         await db.execute(del_ord_stmt)
 
-        # Update wallet
-        stmt = select(PaperWallet).where(PaperWallet.user_id == user_id)
+        # Update wallet under row lock
+        stmt = select(PaperWallet).where(PaperWallet.user_id == user_id).with_for_update()
         res = await db.execute(stmt)
         wallet = res.scalar_one_or_none()
 
         if wallet:
             wallet.balance = Decimal("100000.00")
+            wallet.locked_margin = Decimal("0.00")
             wallet.realized_pnl = Decimal("0.00")
             wallet.daily_realized_loss = Decimal("0.00")
             wallet.last_reset_date = date.today()

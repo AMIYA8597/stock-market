@@ -13,11 +13,12 @@ from app.database.connection import async_session_factory
 from app.models.instrument import Instrument
 from app.models.sentiment import NewsSentiment
 from app.services.sentiment_analyzer import FinBERTSentimentAnalyzer
+from app.tasks.base import RetryingDLQTask
 
 logger = logging.getLogger(__name__)
 
 
-@shared_task(name="update_news_sentiment", bind=True, max_retries=3)
+@shared_task(name="update_news_sentiment", base=RetryingDLQTask, bind=True, max_retries=3)
 def update_news_sentiment(self: Any) -> dict[str, Any]:
     """Pull news from RSS, score with FinBERT, and save to database."""
     return asyncio.run(_update_news_sentiment_async())

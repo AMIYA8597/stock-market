@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, test, expect } from 'vitest';
+import type { NextRequest } from 'next/server';
 import { getLocalSession, parseJwtExp } from '../lib/auth-session';
 
 describe('auth-session tests', () => {
@@ -25,7 +26,7 @@ describe('auth-session tests', () => {
         get: () => undefined,
       },
     };
-    expect(getLocalSession(mockRequest as any)).toBeNull();
+    expect(getLocalSession(mockRequest as unknown as NextRequest)).toBeNull();
   });
 
   test('getLocalSession extracts valid unexpired session from single cookie', () => {
@@ -46,7 +47,7 @@ describe('auth-session tests', () => {
       },
     };
 
-    const session = getLocalSession(mockRequest as any);
+    const session = getLocalSession(mockRequest as unknown as NextRequest);
     expect(session).not.toBeNull();
     expect(session?.access_token).toBe(sessionData.access_token);
     expect(session?.expires_at).toBe(1999999999);
@@ -77,7 +78,7 @@ describe('auth-session tests', () => {
       },
     };
 
-    const session = getLocalSession(mockRequest as any);
+    const session = getLocalSession(mockRequest as unknown as NextRequest);
     expect(session).not.toBeNull();
     expect(session?.access_token).toBe(sessionData.access_token);
     expect(session?.refresh_token).toBe('chunked_refresh');

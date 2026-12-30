@@ -61,12 +61,9 @@ export default function LoginPage() {
     // that cookie without a second round-trip to Supabase.
     await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken ?? '' });
     // Full navigation (not router.push) so middleware re-runs with the
-    // now-valid session and reads the nq_next cookie to send us back to
-    // wherever we were headed before login.
-    const nextCookie = document.cookie.split('; ').find(c => c.startsWith('nq_next='));
-    const nextPath = nextCookie ? decodeURIComponent(nextCookie.split('=')[1] ?? '/dashboard') : '/dashboard';
-    // nq_next holds a locale-less path (see middleware.ts); keep the user's locale.
-    window.location.href = `/${locale}${nextPath.startsWith('/') ? nextPath : '/dashboard'}`;
+    // now-valid session cookie and honors the httpOnly nq_next cookie
+    // (never read or trust redirect targets from document.cookie).
+    window.location.href = `/${locale}/login`;
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {

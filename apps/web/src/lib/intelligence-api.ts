@@ -1,4 +1,8 @@
+import { createLogger } from "@neuroquant/ui";
+import { createRequestId, createTraceparent } from "@/lib/observability";
 import type { SignalResponse, ForecastResponse, ForecastPoint } from "@/types/intelligence";
+
+const log = createLogger("intelligence-api");
 
 export const ALL_FORECAST_HORIZONS = [
   "1m", "2m", "3m", "5m", "10m", "15m", "30m", "1h", "1d", "1w", "15d", "1mo", "1y",
@@ -6,6 +10,35 @@ export const ALL_FORECAST_HORIZONS = [
 import { getApiV1Url } from "@/lib/runtime-config";
 
 const API_URL = getApiV1Url();
+const FORECAST_REQUEST_TIMEOUT_MS = 25_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const headers = new Headers(init.headers);
+  if (!headers.has("X-Request-ID")) {
+    const reqId = createRequestId();
+    headers.set("X-Request-ID", reqId);
+    if (!headers.has("X-Correlation-ID")) {
+      headers.set("X-Correlation-ID", reqId);
+    }
+  }
+  if (!headers.has("traceparent")) {
+    headers.set("traceparent", createTraceparent().header);
+  }
+  const timeoutId = setTimeout(
+    () => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)),
+    timeoutMs,
+  );
+  try {
+    return await fetch(url, { ...init, headers, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -291,10 +324,15 @@ export const intelligenceApi = {
       ).finally(() => clearTimeout(timeoutId));
       const raw = await parseJson<UnknownRecord>(response);
       // The bulk endpoint returns { signals: [...] } or an array directly
-      const signalArray = Array.isArray(raw) ? raw : Array.isArray((raw as any).signals) ? (raw as any).signals : [];
+      const rawObj = raw as { signals?: unknown };
+      const signalArray = Array.isArray(raw)
+        ? raw
+        : Array.isArray(rawObj.signals)
+          ? (rawObj.signals as UnknownRecord[])
+          : [];
       return signalArray.map((s: UnknownRecord) => normalizeSignalResponse(s));
     } catch (err) {
-      console.warn("Bulk signals endpoint failed, falling back to individual calls:", err);
+      log.warn("Bulk signals endpoint failed, falling back to individual calls", { error: err instanceof Error ? err.message : String(err) });
       // Never spray dozens of requests if unauthenticated or request was aborted
       if (
         !authHeaders.Authorization ||
@@ -317,15 +355,19 @@ export const intelligenceApi = {
 
   async getForecast(symbol: string, horizons: number[] = [1, 5, 10, 15, 20, 25, 30]): Promise<ForecastResponse> {
     const authHeaders = await getAuthHeaders();
-    const response = await fetch(`${API_URL}/predictions/forecast`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...authHeaders,
+    const response = await fetchWithTimeout(
+      `${API_URL}/predictions/forecast`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify({ symbol, horizons }),
+        cache: "no-store",
       },
-      body: JSON.stringify({ symbol, horizons }),
-      cache: "no-store",
-    });
+      FORECAST_REQUEST_TIMEOUT_MS,
+    );
     return parseJson<ForecastResponse>(response);
   },
 
@@ -338,12 +380,16 @@ export const intelligenceApi = {
     horizons: readonly string[] = ALL_FORECAST_HORIZONS
   ): Promise<ForecastPoint[]> {
     const authHeaders = await getAuthHeaders();
-    const response = await fetch(`${API_URL}/predictions/forecast`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ symbol, horizons }),
-      cache: "no-store",
-    });
+    const response = await fetchWithTimeout(
+      `${API_URL}/predictions/forecast`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ symbol, horizons }),
+        cache: "no-store",
+      },
+      FORECAST_REQUEST_TIMEOUT_MS,
+    );
     const data = await parseJson<{
       symbol: string;
       generated_at: string;

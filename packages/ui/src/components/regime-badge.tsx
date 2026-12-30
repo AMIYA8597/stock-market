@@ -44,11 +44,11 @@ export function RegimeBadge({ regime, confidence, animated = true, className }: 
         className
       )}
     >
-      <span className="relative flex h-2 w-2">
+      <span aria-hidden="true" className="relative flex h-2 w-2">
         {animated && (
           <span
             className={cn(
-              "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75",
+              "absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full opacity-75",
               config.dotClass
             )}
           />
@@ -58,8 +58,8 @@ export function RegimeBadge({ regime, confidence, animated = true, className }: 
       <span className={cn("text-xs font-bold tracking-wider", config.textClass)}>
         {config.label}
       </span>
-      {confidence !== undefined && (
-        <span className={cn("text-[10px] font-mono", config.textClass)}>
+      {confidence !== undefined && Number.isFinite(confidence) && (
+        <span className={cn("text-[10px] font-mono tabular-nums", config.textClass)}>
           {confidence.toFixed(0)}%
         </span>
       )}

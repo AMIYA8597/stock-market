@@ -22,7 +22,7 @@ import {
   type SimpleBarPoint,
 } from "@/components/charts";
 import dynamic from "next/dynamic";
-import { Skeleton } from "@neuroquant/ui";
+import { LazyInView, ListEmptyState, Skeleton, SkeletonCard, SkeletonList, SkeletonText } from "@neuroquant/ui";
 import { type PriceBar } from "@/utils/chartFormatters";
 import { StockQuoteHeader } from "./StockQuoteHeader";
 import { ohlcvBarSchema } from "@neuroquant/types";
@@ -575,7 +575,7 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
           <ChartCard title="Signal Summary">
             <div className="space-y-3">
               <div className={`flex items-center gap-2 rounded border px-3 py-2 text-sm font-semibold uppercase tracking-wider ${badgeClass}`}>
-                <span className={`h-2 w-2 rounded-full ${dotColor} ${isPulsing ? "animate-pulse" : ""}`} />
+                <span className={`h-2 w-2 rounded-full ${dotColor} ${isPulsing ? "motion-safe:animate-pulse" : ""}`} />
                 <span>{signalDirection.replace("_", " ")}</span>
               </div>
               
@@ -656,9 +656,13 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
                   );
                 })}
               </div>
-            ) : (
+            ) : forecastError ? (
               <div className="py-3 text-center text-xs text-[var(--nq-text-secondary)]">
-                {forecastError ?? "Loading forecast..."}
+                {forecastError}
+              </div>
+            ) : (
+              <div className="py-2">
+                <SkeletonText lines={3} />
               </div>
             )}
           </ChartCard>
@@ -690,7 +694,7 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
                 })}
               </div>
             ) : (
-              <div className="py-3 text-center text-xs text-[var(--nq-text-secondary)]">Loading model signals...</div>
+              <SkeletonList rows={4} withTrailing label="Loading model signals" />
             )}
           </ChartCard>
 
@@ -728,23 +732,27 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
               <div className="rounded border border-[var(--nq-border)] px-2 py-2">Kelly: {signal ? signal.ensemble.kelly_fraction.toFixed(3) : "--"}</div>
               <div className="rounded border border-[var(--nq-border)] px-2 py-2">Models: {signal ? Object.keys(signal.model_weights).length : 0}</div>
             </div>
-            <div className="h-[120px]">
+            <LazyInView className="h-[120px]" fallback={<Skeleton className="h-full w-full" />}>
               <SimpleDonutChart
                 data={modelWeightSlices.length > 0 ? modelWeightSlices : [{ name: "No Data", value: 1, color: "var(--nq-border)" }]}
                 centerLabel="Weights"
               />
-            </div>
+            </LazyInView>
           </div>
         </ChartCard>
 
         <ChartCard title="Top Ensemble Models" subtitle="Weight concentration across model family">
-          <div className="h-[180px]">
+          <LazyInView className="h-[180px]" fallback={<Skeleton className="h-full w-full" />}>
             {ensembleBars.length > 0 ? (
               <SimpleBarChart data={ensembleBars} yTickFormatter={(value) => value.toFixed(2)} />
             ) : (
-              <div className="rounded bg-[rgba(255,255,255,0.02)] px-2 py-1 text-xs">No model data</div>
+              <ListEmptyState
+                compact
+                title="No model data"
+                description="Model weight distribution will appear once ensemble scores arrive."
+              />
             )}
-          </div>
+          </LazyInView>
         </ChartCard>
       </section>
 
@@ -787,13 +795,21 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
         {activeTab === "analysis" ? (
           <div className="grid gap-4 xl:grid-cols-[1fr_1fr]">
             <ChartCard title="SHAP Waterfall (Top Features)">
-              <div className="h-[180px] rounded bg-[rgba(255,255,255,0.02)] p-2">
-                {shapBars.length > 0 ? <SimpleBarChart data={shapBars} /> : <div className="px-2 py-1 text-xs text-[var(--nq-text-secondary)]">No SHAP data yet.</div>}
-              </div>
+              <LazyInView className="h-[180px] rounded bg-[rgba(255,255,255,0.02)] p-2" fallback={<Skeleton className="h-full w-full" />}>
+                {shapBars.length > 0 ? (
+                  <SimpleBarChart data={shapBars} />
+                ) : (
+                  <ListEmptyState
+                    compact
+                    title="No SHAP data yet"
+                    description="Feature attribution bars appear once explainability completes."
+                  />
+                )}
+              </LazyInView>
             </ChartCard>
 
-            <ChartCard title="Attention Heatmap" subtitle="Heads x recent timesteps">
-              <div className="grid grid-cols-12 gap-1">
+            <ChartCard title="Attention Heatmap" subtitle="Heads x recent timesteps" minHeight={104}>
+              <div className="grid grid-cols-6 gap-1 sm:grid-cols-12">
                 {attentionHeatCells.length > 0 ? (
                   attentionHeatCells.map((cell) => (
                     <div
@@ -803,9 +819,9 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
                     />
                   ))
                 ) : (
-                  <div className="col-span-12 py-4 text-center text-xs text-[var(--nq-text-secondary)] animate-pulse">
-                    Computing attention weights...
-                  </div>
+                  Array.from({ length: 48 }, (_, idx) => (
+                    <Skeleton key={`attn-skel-${idx}`} className="h-5 rounded" />
+                  ))
                 )}
               </div>
             </ChartCard>
@@ -821,9 +837,9 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
                       </div>
                       <div className="space-y-1">
                         {cf.changed_features.map((feat, idx) => (
-                          <div key={idx} className="flex justify-between text-xs">
-                            <span className="truncate w-24 text-[var(--nq-text-primary)]" title={feat.name}>{feat.name}</span>
-                            <span className="text-[var(--nq-text-secondary)]">
+                          <div key={idx} className="flex items-center justify-between gap-2 text-xs">
+                            <span className="min-w-0 flex-1 truncate text-[var(--nq-text-primary)]" title={feat.name}>{feat.name}</span>
+                            <span className="shrink-0 font-mono tabular-nums text-[var(--nq-text-secondary)]">
                               {Number(feat.original).toFixed(2)} <span className="text-[var(--nq-text-tertiary)]">→</span> <span className="text-[var(--nq-accent-cyan)]">{Number(feat.counterfactual).toFixed(2)}</span>
                             </span>
                           </div>
@@ -832,9 +848,9 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
                     </div>
                   ))
                 ) : (
-                  <div className="col-span-3 py-4 text-center text-xs text-[var(--nq-text-secondary)] animate-pulse">
-                    Computing optimal paths...
-                  </div>
+                  Array.from({ length: 3 }, (_, idx) => (
+                    <SkeletonCard key={`cf-skel-${idx}`} lines={3} />
+                  ))
                 )}
               </div>
             </ChartCard>
@@ -857,7 +873,15 @@ export function StockLiveContractContent({ symbol }: StockLiveContractContentPro
                 <p className="mt-2 text-[var(--nq-text-secondary)]">Signal {asset.signal_direction} | {(asset.confidence * 100).toFixed(1)}%</p>
               </Link>
             ))}
-            {similarAssets.length === 0 ? <p className="text-xs text-[var(--nq-text-secondary)]">No similar assets available.</p> : null}
+            {similarAssets.length === 0 ? (
+              <div className="col-span-full">
+                <ListEmptyState
+                  compact
+                  title="No similar assets available"
+                  description="Related instruments will appear once peer signals are loaded."
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </section>

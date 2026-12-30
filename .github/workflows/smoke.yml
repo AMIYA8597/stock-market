@@ -15,6 +15,9 @@ on:
         required: false
         default: "https://neuroquant-sm.vercel.app"
 
+permissions:
+  contents: read
+
 jobs:
   smoke:
     # Only run if the triggering CI workflow succeeded (or if manually dispatched)
@@ -33,13 +36,30 @@ jobs:
           node-version: "20"
           cache: pnpm
       - name: Install frontend dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Install Playwright browsers
         run: pnpm --filter @neuroquant/web exec playwright install --with-deps chromium
 
       # If smoke credentials are not yet configured, emit a notice and skip
       # gracefully instead of failing the workflow.
+      - name: Verify Backend Health & Error Budget
+        env:
+          BACKEND_URL: "https://neuroquant-api-6g57r5groa-el.a.run.app"
+          METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
+        run: |
+          python3 scripts/deploy_health_gate.py monitor \
+            --base-url "$BACKEND_URL" \
+            --duration-seconds 15 \
+            --interval-seconds 5 \
+            --request-timeout 8 \
+            --max-error-rate 0.05 \
+            --max-5xx-rate 0.02 \
+            --max-p95-ms 3000 \
+            --max-consecutive-failures 2 \
+            --metrics-token "$METRICS_TOKEN" \
+            --report-path /tmp/smoke-backend-health.json
+
       - name: Check smoke credentials
         id: check_creds
         run: |
@@ -52,6 +72,21 @@ jobs:
         env:
           SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
           SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
+
+      - name: Validate smoke target URL
+        if: steps.check_creds.outputs.skip == 'false'
+        env:
+          SMOKE_TARGET_URL: ${{ github.event.inputs.target_url || 'https://neuroquant-sm.vercel.app' }}
+        run: |
+          case "$SMOKE_TARGET_URL" in
+            https://neuroquant-sm.vercel.app|https://neuroquant-sm.vercel.app/*|https://neuroquant-*.vercel.app|https://neuroquant-*.vercel.app/*)
+              echo "✅ Allowed smoke target URL"
+              ;;
+            *)
+              echo "❌ Refusing to send smoke credentials to untrusted target_url"
+              exit 1
+              ;;
+          esac
 
       - name: Run smoke tests
         if: steps.check_creds.outputs.skip == 'false'

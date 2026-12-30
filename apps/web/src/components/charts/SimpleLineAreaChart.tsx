@@ -13,6 +13,7 @@ interface SimpleLineAreaChartProps {
   stroke?: string;
   fill?: string;
   yTickFormatter?: (value: number) => string;
+  minHeight?: number;
 }
 
 export function SimpleLineAreaChart({
@@ -21,6 +22,7 @@ export function SimpleLineAreaChart({
   stroke = 'var(--nq-accent-cyan)',
   fill = 'rgba(0, 212, 245, 0.25)',
   yTickFormatter,
+  minHeight = 140,
 }: SimpleLineAreaChartProps): JSX.Element {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartInstanceRef = useRef<IChartApi | null>(null);
@@ -95,18 +97,33 @@ export function SimpleLineAreaChart({
     chart.timeScale().fitContent();
 
     const handleResize = () => {
-      if (chartContainerRef.current) {
-        chart.applyOptions({ width: chartContainerRef.current.clientWidth });
+      const container = chartContainerRef.current;
+      if (container && container.clientWidth > 0) {
+        chart.applyOptions({
+          width: container.clientWidth,
+          ...(container.clientHeight > 0 ? { height: container.clientHeight } : {}),
+        });
       }
     };
-    
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && chartContainerRef.current) {
+      observer = new ResizeObserver(handleResize);
+      observer.observe(chartContainerRef.current);
+    }
     window.addEventListener('resize', handleResize);
 
     return () => {
+      observer?.disconnect();
       window.removeEventListener('resize', handleResize);
       chart.remove();
     };
-  }, [data, mode, stroke, fill]);
+  }, [data, mode, stroke, fill, yTickFormatter]);
 
-  return <div ref={chartContainerRef} style={{ width: '100%', height: '100%' }} />;
+  return (
+    <div
+      ref={chartContainerRef}
+      style={{ width: '100%', height: '100%', minHeight: `${minHeight}px`, minWidth: 0 }}
+    />
+  );
 }

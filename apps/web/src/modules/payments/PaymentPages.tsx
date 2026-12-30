@@ -12,7 +12,7 @@ import {
   CardTitle,
   CardDescription,
 } from "@neuroquant/ui";
-import { DataTable, type Column } from "@neuroquant/ui";
+import { ConfirmDialog, DashboardEmptyState, DataTable, SkeletonCard, type Column } from "@neuroquant/ui";
 import { useToastStore } from "@/stores/toast-store";
 import { paymentsApi, paperTradingApi } from "@/lib/api-client";
 
@@ -127,7 +127,11 @@ export function PricingPage(): JSX.Element {
         Choose a plan designed for your team size and operational maturity.
       </p>
       {plansState === "loading" && (
-        <p className="text-sm text-[var(--ds-text-secondary)]" role="status">Loading plans…</p>
+        <div role="status" aria-label="Loading plans" className="grid gap-4 md:grid-cols-3">
+          {Array.from({ length: 3 }, (_, idx) => (
+            <SkeletonCard key={`plan-skel-${idx}`} lines={5} />
+          ))}
+        </div>
       )}
       {plansState === "error" && (
         <p className="text-sm text-[var(--ds-color-danger-500)]" role="alert">
@@ -202,6 +206,7 @@ export function SubscriptionDashboard(): JSX.Element {
   const [sub, setSub] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
 
   useEffect(() => {
     paymentsApi.getSubscription().then((res) => {
@@ -211,13 +216,11 @@ export function SubscriptionDashboard(): JSX.Element {
     });
   }, []);
 
-  const handleCancel = async () => {
-    if (!confirm("Are you sure you want to cancel your subscription? Cancellation takes effect at the end of your current billing cycle. You will not be charged again. We cannot offer prorated refunds directly via this portal.")) {
-      return;
-    }
+  const executeCancel = async () => {
     try {
       setCancelling(true);
       await paymentsApi.cancelSubscription();
+      setConfirmCancelOpen(false);
       pushToast({ tone: "success", title: "Subscription Cancelled", message: "Your subscription will not renew." });
       // reload
       const res = await paymentsApi.getSubscription();
@@ -230,19 +233,21 @@ export function SubscriptionDashboard(): JSX.Element {
   };
 
   if (loading) {
-     return <div className="p-8 text-center text-sm text-[var(--ds-text-secondary)]">Loading subscription...</div>;
+    return (
+      <div role="status" aria-label="Loading subscription" className="mx-auto max-w-xl">
+        <SkeletonCard lines={4} />
+      </div>
+    );
   }
 
   if (!sub) {
     return (
-      <Card className="mx-auto max-w-xl bg-[var(--ds-surface-1)]/90">
-        <CardHeader>
-          <CardTitle>Subscription Status</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-[var(--ds-text-secondary)]">You do not have an active subscription.</p>
-        </CardContent>
-      </Card>
+      <DashboardEmptyState
+        className="mx-auto max-w-xl"
+        icon={<CreditCard className="h-6 w-6" />}
+        title="No active subscription"
+        description="NeuroQuant runs in paper-trading mode while paid plans are disabled."
+      />
     );
   }
 
@@ -278,7 +283,12 @@ export function SubscriptionDashboard(): JSX.Element {
 
         {sub.status === "active" && !sub.cancel_at_period_end && (
           <div className="pt-4 border-t border-[var(--ds-border-subtle)]">
-            <Button variant="outline" className="w-full text-[var(--ds-color-danger-500)] hover:bg-[var(--ds-color-danger-500)]/10 hover:text-[var(--ds-color-danger-500)]" isLoading={cancelling} onClick={handleCancel}>
+            <Button
+              variant="outline"
+              className="w-full text-[var(--ds-color-danger-500)] hover:bg-[var(--ds-color-danger-500)]/10 hover:text-[var(--ds-color-danger-500)]"
+              isLoading={cancelling}
+              onClick={() => setConfirmCancelOpen(true)}
+            >
               Cancel Subscription
             </Button>
             <p className="text-xs text-[var(--ds-text-muted)] mt-2 text-center">
@@ -287,6 +297,17 @@ export function SubscriptionDashboard(): JSX.Element {
           </div>
         )}
       </CardContent>
+      <ConfirmDialog
+        open={confirmCancelOpen}
+        onOpenChange={setConfirmCancelOpen}
+        title="Cancel subscription?"
+        description="Cancellation takes effect at the end of your current billing cycle. You will not be charged again. Prorated refunds are not available through this portal."
+        confirmLabel="Cancel subscription"
+        cancelLabel="Keep plan"
+        variant="destructive"
+        isLoading={cancelling}
+        onConfirm={executeCancel}
+      />
     </Card>
   );
 }

@@ -22,11 +22,27 @@ export function parseJwtExp(token: string): number | null {
   }
 }
 
+function getExpectedAuthCookieName(): string | null {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!supabaseUrl) return null;
+  try {
+    const hostname = new URL(supabaseUrl).hostname;
+    const projectRef = hostname.split('.')[0];
+    return projectRef ? `sb-${projectRef}-auth-token` : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getLocalSession(request: Pick<NextRequest, 'cookies'>): LocalSession | null {
   const allCookies = request.cookies.getAll();
-  const authCookie = allCookies.find(
-    (c) => c.name.startsWith('sb-') && c.name.includes('-auth-token')
-  );
+  const expectedBase = getExpectedAuthCookieName();
+  const authCookie = allCookies.find((c) => {
+    if (expectedBase) {
+      return c.name === expectedBase || c.name.startsWith(`${expectedBase}.`);
+    }
+    return c.name.startsWith('sb-') && c.name.includes('-auth-token');
+  });
   if (!authCookie) return null;
 
   const baseKey = authCookie.name.replace(/\.\d+$/, '');
@@ -61,9 +77,10 @@ export function getLocalSession(request: Pick<NextRequest, 'cookies'>): LocalSes
     const data = JSON.parse(raw);
     if (!data) return null;
     if (Array.isArray(data)) {
+      if (typeof data[0] !== 'string' || !data[0]) return null;
       return {
         access_token: data[0],
-        refresh_token: data[1],
+        refresh_token: typeof data[1] === 'string' ? data[1] : undefined,
         expires_at: parseJwtExp(data[0]) ?? undefined,
       };
     }

@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { Briefcase } from 'lucide-react';
+import { ListEmptyState, SkeletonList } from '@neuroquant/ui';
+import { Link } from '@/i18n/navigation';
 import { contractsApi, type PortfolioHolding } from '@/lib/contracts-api';
 import { usePriceFeed } from '@/hooks/usePriceFeed';
 
@@ -90,43 +93,54 @@ const TopHoldingsCard = (): JSX.Element => {
       {error ? <p className="mb-3 text-xs text-[#FF3B3B]">{error}</p> : null}
 
       <div className="space-y-2.5 sm:space-y-3">
-        {(loading ? [] : normalized.slice(0, 5)).map((holding) => {
+        {loading ? (
+          <SkeletonList rows={5} withTrailing label="Loading top holdings" />
+        ) : normalized.length === 0 ? (
+          <ListEmptyState
+            icon={<Briefcase className="h-5 w-5" />}
+            compact
+            title="No holdings yet"
+            description="Open the Terminal to explore signals and place your first paper trade."
+            action={
+              <Link
+                href="/terminal"
+                className="inline-flex h-8 items-center justify-center rounded-[var(--ds-radius-lg)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] px-3 text-xs font-semibold text-[var(--ds-text-primary)] transition-colors duration-150 hover:bg-[var(--ds-surface-3)]"
+              >
+                Open Terminal
+              </Link>
+            }
+          />
+        ) : normalized.slice(0, 5).map((holding) => {
           const isProfit = holding.pnlPct >= 0;
           const pnlColor = isProfit ? '#00E676' : '#FF3B3B';
 
           return (
             <div
               key={holding.symbol}
-              className="flex items-center gap-3 rounded-lg bg-[#0A0B0E] p-3 transition-all hover:border-l-2 hover:border-[#00D4FF]"
+              className="flex items-center gap-3 rounded-lg border-l-2 border-transparent bg-[#0A0B0E] p-3 transition-colors duration-150 hover:border-[#00D4FF]"
             >
               <div className="min-w-fit">
                 <p className="font-clash text-sm font-bold text-[#E8EAED]">{holding.symbol}</p>
-                <p className="text-xs text-[#8B9BB4]">{holding.quantity} shares</p>
+                <p className="text-xs text-[#8B9BB4] tabular-nums">{holding.quantity} shares</p>
               </div>
 
-              <div className="flex-1">
-                <p className="font-jbmono text-sm text-[#00D4FF]">₹{holding.currentPrice.toFixed(2)}</p>
-                <p className="text-xs text-[#8B9BB4]">Avg: ₹{holding.avgCost.toFixed(2)}</p>
+              <div className="min-w-0 flex-1">
+                <p className="font-jbmono text-sm text-[#00D4FF] tabular-nums">₹{holding.currentPrice.toFixed(2)}</p>
+                <p className="text-xs text-[#8B9BB4] tabular-nums">Avg: ₹{holding.avgCost.toFixed(2)}</p>
               </div>
 
-              <div className="text-right">
-                <p className="font-jbmono text-sm font-bold" style={{ color: pnlColor }}>
+              <div className="shrink-0 text-right">
+                <p className="font-jbmono text-sm font-bold tabular-nums" style={{ color: pnlColor }}>
                   {isProfit ? '+' : ''}
                   ₹{holding.pnl.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                 </p>
-                <p className="text-xs font-semibold" style={{ color: pnlColor }}>
+                <p className="text-xs font-semibold tabular-nums" style={{ color: pnlColor }}>
                   {isProfit ? '▲' : '▼'} {Math.abs(holding.pnlPct).toFixed(2)}%
                 </p>
               </div>
             </div>
           );
         })}
-
-        {loading
-          ? Array.from({ length: 3 }, (_, i) => (
-              <div key={`holding-skeleton-${i}`} className="h-16 animate-pulse rounded-lg bg-[#0A0B0E]" />
-            ))
-          : null}
       </div>
 
       <div className="mt-4 flex items-center justify-between border-t border-[#1E2532] pt-4 sm:mt-6">

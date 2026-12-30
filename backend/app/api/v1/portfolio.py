@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, get_db
@@ -150,23 +151,9 @@ async def list_portfolios(
     if not current_user:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
-    import uuid
-
-    from sqlalchemy import select
-
-    from app.models.paper_trading import PaperWallet
-
-    uid = uuid.UUID(str(current_user.id))
-    deposits_res = await db.execute(
-        select(PaperWallet.balance).where(PaperWallet.user_id == uid)
-    )
-    # scalar_one() raises when a brand-new user has no PaperWallet row yet
-    # (nothing to fall back to via `or 0.0` if it never returns) - that was
-    # a 500 on every first /portfolio call for a freshly created account.
-    balance = deposits_res.scalar_one_or_none()
-    initial_cap = float(balance) if balance is not None else 0.0
-
     holdings = await get_holdings(current_user=current_user, db=db)
+    # Reuse holdings.cash_balance rather than querying PaperWallet twice.
+    initial_cap = float(holdings.cash_balance)
 
     return [
         {
@@ -242,17 +229,21 @@ async def get_holdings(
         total_invested = Decimal("0.0")
         total_current_value = Decimal("0.0")
 
+        # Batch-fetch live quotes for all held symbols in one call instead of N sequential calls.
+        symbols = list({position.symbol for position in rows})
+        try:
+            batch_quotes = await MarketDataService.get_batch_quotes(symbols)
+        except Exception:
+            batch_quotes = {}
+
         for position in rows:
             ticker = position.symbol
             qty = Decimal(str(position.quantity))
             avg_p = Decimal(str(position.avg_buy_price))
 
-            try:
-                quote = await MarketDataService.get_quote(ticker)
-                curr_p_val = quote.get("price")
-                curr_p = Decimal(str(curr_p_val)) if curr_p_val else avg_p
-            except Exception:
-                curr_p = avg_p
+            quote = batch_quotes.get(ticker) or batch_quotes.get(ticker.upper())
+            curr_p_val = quote.get("price") if isinstance(quote, dict) else None
+            curr_p = Decimal(str(curr_p_val)) if curr_p_val else avg_p
 
             unrealized_pnl = (curr_p - avg_p) * qty
             unrealized_pnl_pct = (curr_p - avg_p) / avg_p if avg_p > 0 else Decimal("0.0")
@@ -320,20 +311,24 @@ async def get_performance(
         now = datetime.now(UTC)
         points: list[PerformancePoint] = []
 
-        # Determine base portfolio values for the last 10 days
-        # We will fetch 1mo history for each holding
-        histories = {}
-        for h in holdings_res.holdings:
-            try:
-                hist = await MarketDataService.get_history(h.symbol, interval="1d", period="1mo")
-                histories[h.symbol] = hist
-            except Exception:
-                pass
+        # Fetch all holding histories and the benchmark concurrently instead of sequentially.
+        import asyncio as _asyncio
 
-        try:
-            bench_hist = await MarketDataService.get_history("^NSEI", interval="1d", period="1mo")
-        except Exception:
-            bench_hist = []
+        holding_symbols = [h.symbol for h in holdings_res.holdings]
+        fetch_results = await _asyncio.gather(
+            *(
+                MarketDataService.get_history(sym, interval="1d", period="1mo")
+                for sym in [*holding_symbols, "^NSEI"]
+            ),
+            return_exceptions=True,
+        )
+        histories = {}
+        for sym, res in zip(holding_symbols, fetch_results[:-1], strict=False):
+            if not isinstance(res, BaseException):
+                histories[sym] = res
+
+        raw_bench = fetch_results[-1] if fetch_results else []
+        bench_hist = [] if isinstance(raw_bench, BaseException) else raw_bench
 
         # Find the last 10 valid market dates from the benchmark
         # Extract dates as strings to match
@@ -482,72 +477,87 @@ async def post_transaction(
     request: TransactionRequest,
     current_user: dict | None = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> TransactionResponse:
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> Any:
     """Execute a BUY/SELL paper transaction via the real paper-trading ledger.
 
     Delegates to PaperTradingService.place_order so this endpoint shares the
     same wallet/position bookkeeping and risk guardrails (daily loss circuit
     breaker, 50%-of-equity order cap, margin check) as the rest of the paper
     trading surface, instead of maintaining a second, parallel ledger.
+    Supports ``Idempotency-Key`` so retries never duplicate trades.
     """
-    try:
-        from app.services.paper_trading import PaperTradingService
+    from app.core.idempotency import run_idempotent
 
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Unauthorized")
-        user_id_str = str(current_user.id)
-        tx_type = request.type.upper()
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    user_id_str = str(current_user.id)
 
-        if tx_type not in {"BUY", "SELL"}:
-            raise HTTPException(
-                status_code=400,
-                detail=ErrorResponse.create(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    message="type must be BUY or SELL.",
-                ).dict(),
-            )
-
-        symbol_ticker = request.symbol.upper().strip()
-
+    async def _op() -> TransactionResponse:
         try:
-            order = await PaperTradingService.place_order(
-                db=db,
-                user_id=user_id_str,
-                symbol=symbol_ticker,
-                side=tx_type,
-                quantity=float(request.quantity),
-                order_type="MARKET",
-            )
-        except ValueError as ve:
-            raise HTTPException(
-                status_code=400,
-                detail=ErrorResponse.create(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    message=str(ve),
-                ).dict(),
-            ) from ve
+            from app.services.paper_trading import PaperTradingService
 
-        return TransactionResponse(
-            transaction_id=str(order.id),
-            symbol=symbol_ticker,
-            type=tx_type,
-            quantity=Decimal(str(order.quantity)),
-            price=Decimal(str(order.price)) if order.price is not None else request.price,
-            net_amount=Decimal(str(abs(order.net_amount))).quantize(Decimal("0.01")),
-            timestamp=order.timestamp,
-            portfolio_updated=True,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=ErrorResponse.create(
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
-                message=f"Transaction failed: {str(exc)}"[:500],
-            ).dict(),
-        ) from exc
+            tx_type = request.type.upper()
+
+            if tx_type not in {"BUY", "SELL"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail=ErrorResponse.create(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        message="type must be BUY or SELL.",
+                    ).dict(),
+                )
+
+            symbol_ticker = request.symbol.upper().strip()
+
+            try:
+                order = await PaperTradingService.place_order(
+                    db=db,
+                    user_id=user_id_str,
+                    symbol=symbol_ticker,
+                    side=tx_type,
+                    quantity=float(request.quantity),
+                    order_type="MARKET",
+                )
+            except ValueError as ve:
+                raise HTTPException(
+                    status_code=400,
+                    detail=ErrorResponse.create(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        message=str(ve),
+                    ).dict(),
+                ) from ve
+
+            return TransactionResponse(
+                transaction_id=str(order.id),
+                symbol=symbol_ticker,
+                type=tx_type,
+                quantity=Decimal(str(order.quantity)),
+                price=Decimal(str(order.price)) if order.price is not None else request.price,
+                net_amount=Decimal(str(abs(order.net_amount))).quantize(Decimal("0.01")),
+                timestamp=order.timestamp,
+                portfolio_updated=True,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail=ErrorResponse.create(
+                    code=ErrorCode.INTERNAL_SERVER_ERROR,
+                    message=f"Transaction failed: {str(exc)}"[:500],
+                ).dict(),
+            ) from exc
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/portfolio/transaction",
+        actor_key=f"user:{user_id_str}",
+        raw_key=idempotency_key,
+        payload=request.model_dump(mode="json"),
+        operation=_op,
+    )
 
 
 @router.get(

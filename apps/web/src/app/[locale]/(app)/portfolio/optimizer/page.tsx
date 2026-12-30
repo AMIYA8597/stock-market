@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { Badge, Card, CardHeader, CardTitle } from "@neuroquant/ui";
+import { Badge, Card, CardHeader, CardTitle, LazyInView } from "@neuroquant/ui";
 import { portfolioApi } from "@/lib/api-client";
 import {
   SimpleDonutChart,
@@ -244,9 +244,9 @@ function PortfolioOptimizerPage(): JSX.Element {
                 </div>
               </div>
               <div className="mt-6 flex justify-center">
-                 <div className="h-[200px] w-full max-w-[200px]">
+                 <LazyInView className="h-[200px] w-full max-w-[200px]">
                   {donutSlices.length > 0 && <SimpleDonutChart data={donutSlices} />}
-                 </div>
+                 </LazyInView>
               </div>
             </Card>
           </section>

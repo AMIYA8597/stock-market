@@ -2,8 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Badge } from "@neuroquant/ui";
-import { Button, Card, CardContent, CardHeader, CardTitle } from "@neuroquant/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, LazyInView } from "@neuroquant/ui";
 import { contractsApi, type RegimeCurrentResponse, type RegimeHistoryPoint, type RegimeStatisticsItem } from "@/lib/contracts-api";
 import { ChartCard, SimpleLineAreaChart, type LineAreaPoint, SimpleHeatGrid, type HeatCell } from "@/components/charts";
 
@@ -159,7 +158,7 @@ export default function RegimeAnalysisPage(): JSX.Element {
           </ChartCard>
 
           <ChartCard title="Conditional Volatility Forecast" subtitle="Rolling conditional volatility from regime model">
-            <div className="h-[220px] rounded bg-[rgba(255,255,255,0.02)] p-2">
+            <LazyInView className="h-[220px] rounded bg-[rgba(255,255,255,0.02)] p-2">
               {loading ? (
                 <div className="flex h-full w-full items-center justify-center">
                   <div className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-red)]" />
@@ -172,7 +171,7 @@ export default function RegimeAnalysisPage(): JSX.Element {
                   yTickFormatter={(value) => `${(value * 100).toFixed(1)}%`}
                 />
               )}
-            </div>
+            </LazyInView>
           </ChartCard>
         </section>
 
@@ -197,13 +196,15 @@ export default function RegimeAnalysisPage(): JSX.Element {
                 <div className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-cyan)]" />
               </div>
             ) : (
-              <SimpleHeatGrid
-                rows={4}
-                cols={4}
-                cells={transitionCells}
-                min={0}
-                max={1}
-              />
+              <LazyInView minHeight={200}>
+                <SimpleHeatGrid
+                  rows={4}
+                  cols={4}
+                  cells={transitionCells}
+                  min={0}
+                  max={1}
+                />
+              </LazyInView>
             )}
           </ChartCard>
 

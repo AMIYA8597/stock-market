@@ -609,14 +609,11 @@ class IntelligenceService:
         # Real counterfactual loop against xgboost model
         from pathlib import Path
 
+        from app.core.security import safe_model_artifact_path
         from research.models.xgboost_model.classifier import XGBoostDirectionalClassifier
 
-        model_path = (
-            Path(__file__).parent.parent.parent.parent
-            / "data"
-            / "models"
-            / f"xgboost_{symbol.upper()}.pkl"
-        )
+        model_dir = Path(__file__).parent.parent.parent.parent / "data" / "models"
+        model_path = safe_model_artifact_path(model_dir, "xgboost_", symbol, ".pkl")
 
         rows: list[CounterfactualResponse] = []
         if not model_path.exists():

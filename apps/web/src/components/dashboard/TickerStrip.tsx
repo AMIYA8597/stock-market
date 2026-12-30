@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { ListEmptyState, Skeleton } from '@neuroquant/ui';
 import { contractsApi, type MarketIndex } from '@/lib/contracts-api';
 import { marketApi } from '@/lib/api-client';
 import { usePriceFeed } from '@/hooks/usePriceFeed';
@@ -211,8 +212,20 @@ const TickerStrip = (): JSX.Element => {
                 </div>
               );
             })
+          ) : loading ? (
+            <div role="status" aria-label="Loading market ticker" className="flex items-center gap-3 py-1">
+              {Array.from({ length: 6 }, (_, idx) => (
+                <Skeleton key={`ticker-skel-${idx}`} className="h-12 w-40 shrink-0" />
+              ))}
+            </div>
           ) : (
-            <div className="py-4 text-sm text-[#8B9BB4]">{loading ? 'Loading market data...' : 'No market symbols available.'}</div>
+            <ListEmptyState
+              compact
+              variant="default"
+              title="No market symbols available"
+              description="Live market indices will appear once the quote feed connects."
+              className="w-full py-2"
+            />
           )}
         </div>
       </div>

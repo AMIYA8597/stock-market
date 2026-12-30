@@ -1,12 +1,15 @@
+import { SkeletonCard, SkeletonChart, SkeletonPageHeader } from "@neuroquant/ui";
+
 export default function LoadingResearchPage(): JSX.Element {
   return (
-    <main className="min-h-screen bg-[var(--nq-bg-base)] p-6 text-[var(--nq-text-primary)]">
-      <div className="h-8 w-56 animate-pulse rounded bg-[rgba(255,255,255,0.08)]" />
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
-        {Array.from({ length: 6 }, (_, i) => (
-          <div key={`research-load-${i}`} className="h-28 animate-pulse rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)]" />
+    <div role="status" aria-label="Loading research" className="space-y-6 pb-8">
+      <SkeletonPageHeader />
+      <SkeletonChart height={280} label="Loading research visualization" />
+      <div className="grid gap-4 md:grid-cols-2">
+        {Array.from({ length: 4 }, (_, i) => (
+          <SkeletonCard key={`research-load-${i}`} lines={3} />
         ))}
       </div>
-    </main>
+    </div>
   );
 }

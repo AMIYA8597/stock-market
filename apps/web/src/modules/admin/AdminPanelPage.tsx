@@ -11,7 +11,7 @@ import {
   DropdownItem,
   DropdownTrigger,
 } from "@neuroquant/ui";
-import { Input } from "@neuroquant/ui";
+import { Input, useDebounce } from "@neuroquant/ui";
 import {
   Card,
   CardContent,
@@ -22,7 +22,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@neuroquant/ui";
 import { adminApi } from "@/lib/api-client";
 import { useToastStore } from "@/stores/toast-store";
-import { useAdminUsersQuery, useAdminContentQuery } from "@/hooks/queries/useAdmin";
+import { useAdminUsersQuery, useAdminContentQuery, useUpdateUserRoleMutation } from "@/hooks/queries/useAdmin";
 
 interface AdminUser {
   id: string;
@@ -37,9 +37,33 @@ interface AdminUser {
 export function AdminPanelPage(): JSX.Element {
   const pushToast = useToastStore((state) => state.pushToast);
   const [query, setQuery] = useState("");
+  const debouncedQuery = useDebounce(query, 200);
 
   const { data: apiUsers = [] } = useAdminUsersQuery();
   const { data: content = { posts: [] } } = useAdminContentQuery();
+  const updateRoleMutation = useUpdateUserRoleMutation();
+
+  const handleRoleChange = (user: AdminUser, nextRole: "USER" | "ADMIN") => {
+    updateRoleMutation.mutate(
+      { userId: user.id, role: nextRole },
+      {
+        onSuccess: () => {
+          pushToast({
+            tone: "success",
+            title: "Role updated",
+            message: `${user.name} is now ${nextRole === "ADMIN" ? "Admin" : "Analyst"}.`,
+          });
+        },
+        onError: (err) => {
+          pushToast({
+            tone: "error",
+            title: "Failed to update role",
+            message: err instanceof Error ? err.message : "Previous role was restored.",
+          });
+        },
+      }
+    );
+  };
 
   const users = useMemo(
     () =>
@@ -66,13 +90,16 @@ export function AdminPanelPage(): JSX.Element {
   );
 
   const filtered = useMemo(
-    () =>
-      users.filter(
+    () => {
+      const normalized = debouncedQuery.trim().toLowerCase();
+      if (!normalized) return users;
+      return users.filter(
         (item) =>
-          item.name.toLowerCase().includes(query.toLowerCase()) ||
-          item.email.toLowerCase().includes(query.toLowerCase()),
-      ),
-    [query, users],
+          item.name.toLowerCase().includes(normalized) ||
+          item.email.toLowerCase().includes(normalized),
+      );
+    },
+    [debouncedQuery, users],
   );
 
   const columns: Column<AdminUser>[] = [
@@ -124,20 +151,27 @@ export function AdminPanelPage(): JSX.Element {
       key: "actions",
       label: "Actions",
       align: "right",
-      render: () => (
-        <Dropdown>
-          <DropdownTrigger asChild>
-            <button className="rounded-[var(--ds-radius-lg)] p-1.5 text-[var(--ds-text-secondary)] hover:bg-[var(--ds-surface-2)]">
-              <MoreHorizontal className="h-4 w-4" />
-            </button>
-          </DropdownTrigger>
-          <DropdownContent align="end">
-            <DropdownItem>Edit user</DropdownItem>
-            <DropdownItem>Change role</DropdownItem>
-            <DropdownItem>Deactivate</DropdownItem>
-          </DropdownContent>
-        </Dropdown>
-      ),
+      render: (_, row) => {
+        const nextRole: "USER" | "ADMIN" = row.role === "Admin" ? "USER" : "ADMIN";
+        return (
+          <Dropdown>
+            <DropdownTrigger asChild>
+              <button
+                type="button"
+                aria-label={`Actions for ${row.name}`}
+                className="rounded-[var(--ds-radius-lg)] p-1.5 text-[var(--ds-text-secondary)] hover:bg-[var(--ds-surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-color-primary-300)]"
+              >
+                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </DropdownTrigger>
+            <DropdownContent align="end">
+              <DropdownItem onSelect={() => handleRoleChange(row, nextRole)}>
+                {nextRole === "ADMIN" ? "Promote to Admin" : "Demote to Analyst"}
+              </DropdownItem>
+            </DropdownContent>
+          </Dropdown>
+        );
+      },
     },
   ];
 

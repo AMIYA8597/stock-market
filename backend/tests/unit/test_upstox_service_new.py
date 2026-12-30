@@ -13,14 +13,19 @@ from app.services.upstox_service import (
 
 @pytest.fixture(autouse=True)
 def reset_service_state():
+    from app.core.circuit_breaker import get_circuit_breaker
+
     UpstoxService.ACCESS_TOKEN = None
     UpstoxService.STREAMER = None
     UpstoxService.CONNECTION_STATUS = "disconnected"
     UpstoxService.USER_PROFILE = None
     UpstoxService.LOOP = None
+    UpstoxService._STREAMER_LOCK = None
     UPSTOX_TICK_CACHE.clear()
     SYMBOL_TO_KEY.clear()
     KEY_TO_SYMBOL.clear()
+    for breaker_name in ("upstox:oauth", "upstox:profile", "upstox:search"):
+        get_circuit_breaker(breaker_name).reset()
     yield
 
 def test_log_audit(caplog):
@@ -45,7 +50,7 @@ def test_get_login_url(mock_settings):
     mock_settings.return_value.UPSTOX_REDIRECT_URI = "http://localhost/callback"
     url = UpstoxService.get_login_url()
     assert "client_id=test_key" in url
-    assert "redirect_uri=http://localhost/callback" in url
+    assert "redirect_uri=http%3A%2F%2Flocalhost%2Fcallback" in url
 
 @patch("app.core.config.get_settings")
 def test_get_login_url_missing_key(mock_settings):
@@ -89,7 +94,7 @@ async def test_exchange_code_for_token_failure(mock_settings, mock_post):
     mock_response.text = "Error"
     mock_post.return_value = mock_response
 
-    with pytest.raises(ValueError, match="Token exchange failed"):
+    with pytest.raises(ValueError, match="Upstox token exchange failed"):
         await UpstoxService.exchange_code_for_token("test_code")
 
 @pytest.mark.asyncio
@@ -187,13 +192,21 @@ async def test_subscribe_symbol_dynamic():
 
 @pytest.mark.asyncio
 async def test_start_websocket_feed_no_token():
-    await UpstoxService.start_websocket_feed()
+    mock_redis = AsyncMock()
+    mock_redis.get.return_value = None
+    with (
+        patch("app.core.config.get_settings") as mock_settings,
+        patch("app.database.redis_client.get_redis_client", return_value=mock_redis),
+    ):
+        mock_settings.return_value.UPSTOX_ANALYTICS_TOKEN = None
+        await UpstoxService.start_websocket_feed()
     assert UpstoxService.CONNECTION_STATUS == "disconnected"
 
 @pytest.mark.asyncio
+@patch("app.core.distributed_lock.RedisDistributedLock.acquire", new_callable=AsyncMock, return_value=True)
 @patch("app.services.upstox_service.upstox_client")
 @patch("app.services.upstox_service.UpstoxService.resolve_symbol")
-async def test_start_websocket_feed_success(mock_resolve, mock_upstox_client):
+async def test_start_websocket_feed_success(mock_resolve, mock_upstox_client, _mock_lock):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_resolve.side_effect = lambda sym: f"key_{sym}"
 
@@ -206,6 +219,12 @@ async def test_start_websocket_feed_success(mock_resolve, mock_upstox_client):
     assert UpstoxService.STREAMER == mock_streamer
     mock_streamer.connect.assert_called_once()
     mock_streamer.on.assert_called()
+
+    # Verify stop_websocket_feed releases the distributed streamer lock cleanly.
+    with patch("app.core.distributed_lock.RedisDistributedLock.release", new_callable=AsyncMock) as mock_release:
+        await UpstoxService.stop_websocket_feed()
+        mock_release.assert_awaited_once()
+        assert UpstoxService._STREAMER_LOCK is None
 
 @pytest.mark.asyncio
 @patch("app.services.upstox_service.UpstoxService.resolve_symbol")

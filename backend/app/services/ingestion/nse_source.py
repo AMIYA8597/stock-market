@@ -8,8 +8,19 @@ import time
 from datetime import UTC, datetime
 
 import aiohttp
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
 
+from app.core.circuit_breaker import (
+    CircuitOpenError,
+    CircuitState,
+    get_circuit_breaker,
+    is_trip_worthy_http_status,
+)
 from app.models.instrument import Instrument
 from app.services.ingestion.base import (
     DataUnavailableError,
@@ -33,7 +44,12 @@ class NSESource(MarketDataProvider):
     _lock = asyncio.Lock()
 
     def __init__(self, timeout: int = 30):
-        self.timeout = aiohttp.ClientTimeout(total=timeout)
+        total = max(1.0, float(timeout))
+        self.timeout = aiohttp.ClientTimeout(
+            total=total,
+            connect=min(5.0, total),
+            sock_read=min(15.0, total),
+        )
         self.headers = {
             "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
             "accept-language": "en-US,en;q=0.9",
@@ -73,17 +89,25 @@ class NSESource(MarketDataProvider):
             (
                 aiohttp.ClientError,
                 asyncio.TimeoutError,
-                DataUnavailableError,
-                RateLimitExceededError,
             )
         ),
-        stop=stop_after_attempt(4),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential_jitter(initial=1, max=10, jitter=2),
         reraise=True,
     )
     async def _fetch(self, url: str, params: dict = None, return_json: bool = True) -> any:
+        breaker = get_circuit_breaker("provider:nse")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise DataUnavailableError(str(exc)) from exc
+
         if self._session is None:
-            await self._bootstrap_session()
+            try:
+                await self._bootstrap_session()
+            except Exception as exc:
+                breaker.record_failure(exc)
+                raise
 
         await self._throttle()
         headers = self.headers.copy()
@@ -93,17 +117,28 @@ class NSESource(MarketDataProvider):
             async with self._session.get(url, params=params, headers=headers) as response:
                 if response.status in (401, 403):
                     logger.info("NSE session expired, re-bootstrapping...")
-                    await self._bootstrap_session()
+                    breaker.record_failure(f"HTTP {response.status} from NSE")
+                    if breaker.state is not CircuitState.OPEN:
+                        await self._bootstrap_session()
                     raise RateLimitExceededError("NSE session expired or forbidden")
                 if response.status == 429:
+                    breaker.record_failure("HTTP 429 from NSE")
                     raise RateLimitExceededError("NSE rate limit exceeded")
                 if response.status >= 400:
+                    if is_trip_worthy_http_status(response.status):
+                        breaker.record_failure(f"HTTP {response.status} from NSE")
+                    else:
+                        breaker.release_probe()
                     raise DataUnavailableError(f"NSE returned {response.status} for {url}")
 
+                breaker.record_success()
                 if return_json:
                     return await response.json()
                 return await response.text()
+        except (RateLimitExceededError, DataUnavailableError):
+            raise
         except aiohttp.ClientError as e:
+            breaker.record_failure(e)
             raise DataUnavailableError(f"NSE network error: {e}")
 
     def _map_symbol(self, symbol: str) -> str:
@@ -177,16 +212,26 @@ class NSESource(MarketDataProvider):
 
     async def get_universe(self) -> list[dict]:
         """Fetch NSE equity master"""
+        breaker = get_circuit_breaker("provider:nse")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise DataUnavailableError(str(exc)) from exc
         url = "https://archives.nseindia.com/content/equities/EQUITY_L.csv"
         try:
             # We don't use the standard _fetch as this is on archives.nseindia.com, doesn't need session bootstrap
             async with aiohttp.ClientSession(timeout=self.timeout) as session:
                 async with session.get(url, headers=self.headers) as response:
                     if response.status >= 400:
+                        if is_trip_worthy_http_status(response.status):
+                            breaker.record_failure(f"HTTP {response.status} from NSE universe")
+                        else:
+                            breaker.release_probe()
                         raise DataUnavailableError(
                             f"Failed to fetch NSE universe: {response.status}"
                         )
                     csv_data = await response.text()
+            breaker.record_success()
 
             f = io.StringIO(csv_data)
             reader = csv.DictReader(f)
@@ -204,7 +249,10 @@ class NSESource(MarketDataProvider):
                         }
                     )
             return universe
+        except DataUnavailableError:
+            raise
         except Exception as e:
+            breaker.record_failure(e)
             raise DataUnavailableError(f"NSE universe fetch failed: {e}")
 
     async def health(self) -> dict:

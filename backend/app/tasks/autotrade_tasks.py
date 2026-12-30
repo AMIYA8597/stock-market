@@ -181,6 +181,16 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
 
 
 async def run_autotrade_scan_async() -> None:
+    from app.core.safety import get_kill_switch_status
+
+    ks = await get_kill_switch_status()
+    if ks.get("active"):
+        logger.warning(
+            "[AUTOTRADE] Kill switch is active (%s). Skipping scan.",
+            ks.get("reason"),
+        )
+        return
+
     async with async_session_factory() as db:
         res = await db.execute(select(AutoTradeSetting).where(AutoTradeSetting.enabled.is_(True)))
         settings_rows = list(res.scalars().all())

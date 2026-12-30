@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
+import re
 import time
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, status
@@ -11,6 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.cookies import verify_cookie_csrf_origin
 from app.database.connection import get_db
 from app.models.identity import ApiKey, Organization, OrgMember, User
 
@@ -76,6 +80,7 @@ class RequestContext:
         auth_method: str = "anonymous",
         request_id: str | None = None,
         user: User | None = None,
+        scopes: frozenset[str] | None = None,
     ):
         self.user_id = user_id
         self.organization_id = organization_id
@@ -88,6 +93,7 @@ class RequestContext:
         self.auth_method = auth_method
         self.request_id = request_id
         self.user = user
+        self.scopes: frozenset[str] = scopes or frozenset()
 
 
 _jwks_cache: dict[str, Any] = {}
@@ -95,17 +101,77 @@ _JWKS_TTL_SECONDS = 3600.0  # re-fetch hourly so rotated signing keys are picked
 _JWKS_RETRY_AFTER_FAILURE_SECONDS = 300.0  # don't re-hit a dead endpoint on every request
 _jwks_fetched_at: float = 0.0  # monotonic time of the last successful fetch
 _jwks_last_failure: float = 0.0  # monotonic time of the last failed fetch
-# Short-lived burst cache for verified JWT auth context in production:
-# maps (sub, org_header) -> (monotonic_ts, user_id, org_id, membership_id, org_role, status, email_verified)
-_auth_ctx_cache: dict[
-    tuple[str, str], tuple[float, str, str | None, str | None, str | None, str, bool]
-] = {}
+from collections import OrderedDict
+
+# Short-lived bounded LRU burst cache for verified JWT auth context in production:
+# maps (sub, org_header) -> (monotonic_ts, user_id, org_id, membership_id, org_role, platform_role, status, email_verified)
+_AUTH_CTX_MAX_SIZE = 5_000
+_auth_ctx_cache: OrderedDict[
+    tuple[str, str], tuple[float, str, str | None, str | None, str | None, str | None, str, bool]
+] = OrderedDict()
 _AUTH_CTX_TTL_SECONDS = 15.0
 
 
-def invalidate_auth_context_cache() -> None:
-    """Clear the short-lived auth context cache after user/org mutations."""
-    _auth_ctx_cache.clear()
+_SAFE_SYMBOL_RE = re.compile(r"^[A-Z0-9._^\-]{1,20}$")
+
+
+def safe_model_artifact_path(base_dir: Path, prefix: str, symbol: str, suffix: str = ".pkl") -> Path:
+    """Build and verify a model artifact path strictly contained inside `base_dir`.
+
+    Prevents path traversal (e.g. `symbol='../../tmp/evil'`) before any
+    artifact deserialization.
+    """
+    clean_symbol = (symbol or "").strip().upper()
+    if not _SAFE_SYMBOL_RE.fullmatch(clean_symbol):
+        raise HTTPException(status_code=400, detail="Invalid symbol format.")
+    resolved_base = base_dir.resolve()
+    candidate = (resolved_base / f"{prefix}{clean_symbol}{suffix}").resolve()
+    if not candidate.is_relative_to(resolved_base):
+        raise HTTPException(status_code=400, detail="Invalid model artifact path.")
+    return candidate
+
+
+def resolve_platform_role(user: User | None) -> str | None:
+    """Return 'SUPERADMIN' iff the user is explicitly configured as a platform admin.
+
+    Platform-wide privilege must NEVER be derived from OrgMember.role, because
+    every registered user automatically gets role='OWNER' in their personal org.
+    """
+    if user is None or not getattr(user, "email_verified", False):
+        return None
+    s = get_settings()
+    uid = str(getattr(user, "id", "") or "").strip()
+    email = str(getattr(user, "email", "") or "").strip().lower()
+    if uid and uid in set(s.PLATFORM_ADMIN_USER_IDS):
+        return "SUPERADMIN"
+    if email and email in set(s.PLATFORM_ADMIN_EMAILS):
+        return "SUPERADMIN"
+    return None
+
+
+AUTH_CTX_INVALIDATE_CHANNEL = "auth:ctx:invalidate"
+
+
+def invalidate_auth_context_cache(sub: str | None = None) -> None:
+    """Clear the local short-lived auth context cache after user/org mutations."""
+    if not sub:
+        _auth_ctx_cache.clear()
+        return
+    for key in [k for k in _auth_ctx_cache if k[0] == str(sub)]:
+        _auth_ctx_cache.pop(key, None)
+
+
+async def invalidate_auth_context_cache_distributed(sub: str | None = None) -> None:
+    """Invalidate auth context cache locally AND broadcast to all replicas."""
+    invalidate_auth_context_cache(sub)
+    try:
+        from app.database.redis_client import get_redis_client
+
+        redis = await get_redis_client()
+        if hasattr(redis, "publish"):
+            await redis.publish(AUTH_CTX_INVALIDATE_CHANNEL, json.dumps({"sub": sub}))
+    except Exception as exc:
+        logger.debug("auth_ctx_invalidation_broadcast_failed: %s", exc)
 
 
 def _fetch_jwks() -> dict[str, Any] | None:
@@ -129,13 +195,32 @@ def _fetch_jwks() -> dict[str, Any] | None:
     if _jwks_last_failure and (now - _jwks_last_failure) < _JWKS_RETRY_AFTER_FAILURE_SECONDS:
         # Recent failure: serve the stale keys if we have any, else fall back.
         return _jwks_cache if _jwks_cache.get("keys") else None
+
+    from app.core.circuit_breaker import (
+        CircuitOpenError,
+        get_circuit_breaker,
+        is_trip_worthy_http_status,
+    )
+
+    breaker = get_circuit_breaker(
+        "auth:supabase_jwks", failure_threshold=3, recovery_timeout_seconds=60.0
+    )
+    try:
+        breaker.ensure_allowed()
+    except CircuitOpenError:
+        return _jwks_cache if _jwks_cache.get("keys") else None
+
     import httpx
 
     jwks_url = settings.SUPABASE_URL.rstrip("/") + "/auth/v1/.well-known/jwks.json"
     try:
-        resp = httpx.get(jwks_url, timeout=5.0)
+        resp = httpx.get(jwks_url, timeout=httpx.Timeout(5.0, connect=3.0, read=5.0))
+        status_code = getattr(resp, "status_code", 200)
+        if isinstance(status_code, int) and is_trip_worthy_http_status(status_code):
+            breaker.record_failure(f"HTTP {status_code} from JWKS")
         resp.raise_for_status()
         data = resp.json()
+        breaker.record_success()
         if data.get("keys"):
             _jwks_cache.clear()
             _jwks_cache.update(data)
@@ -143,9 +228,14 @@ def _fetch_jwks() -> dict[str, Any] | None:
             _jwks_last_failure = 0.0
             return _jwks_cache
     except Exception as exc:  # noqa: BLE001 - network/JWKS fetch failure, fall back to HS256
+        if not isinstance(exc, httpx.HTTPStatusError):
+            breaker.record_failure(exc)
         _jwks_last_failure = now
         logger.warning(f"Supabase JWKS fetch failed, falling back to HS256 secret: {exc}")
     return _jwks_cache if _jwks_cache.get("keys") else None
+
+
+_ALLOWED_JWKS_ALGS = frozenset({"ES256", "ES384", "RS256", "RS384", "EdDSA"})
 
 
 def verify_supabase_token(token: str) -> dict[str, Any]:
@@ -164,10 +254,17 @@ def verify_supabase_token(token: str) -> dict[str, Any]:
         if jwks and header.get("kid"):
             key = next((k for k in jwks["keys"] if k.get("kid") == header["kid"]), None)
             if key is not None:
+                alg = str(key.get("alg") or header.get("alg") or "ES256")
+                if alg not in _ALLOWED_JWKS_ALGS:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Unsupported token signing algorithm",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
                 payload = jwt.decode(
                     token,
                     key,
-                    algorithms=[key.get("alg", "ES256")],
+                    algorithms=[alg],
                     audience="authenticated",
                 )
                 return payload
@@ -229,12 +326,28 @@ async def get_current_context(
         api_key_record = result.scalars().first()
         if not api_key_record:
             raise HTTPException(status_code=401, detail="Invalid API Key")
+        if api_key_record.expires_at is not None:
+            from datetime import UTC, datetime
 
+            expires_at = api_key_record.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=UTC)
+            if datetime.now(UTC) >= expires_at:
+                raise HTTPException(status_code=401, detail="API Key expired")
+
+        raw_scopes = api_key_record.scopes or ""
+        parsed_scopes = frozenset(
+            token.strip().lower()
+            for part in raw_scopes.split(",")
+            for token in part.split()
+            if token.strip() and not token.strip().lower().startswith("platform:")
+        )
         ctx = RequestContext(
             user_id=str(api_key_record.created_by_id) if api_key_record.created_by_id else None,
             organization_id=str(api_key_record.organization_id),
             auth_method="API_KEY",
             request_id=req_id,
+            scopes=parsed_scopes,
         )
 
         # Set RLS context for the transaction
@@ -245,7 +358,16 @@ async def get_current_context(
 
         return ctx
 
-    # 2. Supabase JWT Auth
+    # 2. Supabase JWT Auth (Authorization header preferred; HttpOnly cookie fallback with CSRF guard)
+    used_cookie_auth = False
+    if not token:
+        cookie_token = request.cookies.get(settings.ACCESS_TOKEN_COOKIE_NAME)
+        if cookie_token:
+            token = cookie_token
+            used_cookie_auth = True
+    if token and used_cookie_auth:
+        verify_cookie_csrf_origin(request, settings=settings)
+
     if token:
         try:
             payload = verify_supabase_token(token)
@@ -267,9 +389,25 @@ async def get_current_context(
         now = time.monotonic()
 
         if not is_test_mode():
+            if settings.TOKEN_BLACKLIST_ENABLED:
+                # Enforce cross-pod logout revocation watermark before accepting cache
+                try:
+                    from app.database.redis_client import get_redis_client
+
+                    redis = await get_redis_client()
+                    revoked_raw = await redis.get(f"auth:revoked_after:{sub}")
+                    token_iat = payload.get("iat")
+                    if revoked_raw and (token_iat is None or int(token_iat) <= int(revoked_raw)):
+                        raise HTTPException(status_code=401, detail="Session has been logged out")
+                except HTTPException:
+                    raise
+                except Exception:
+                    pass
+
             cached = _auth_ctx_cache.get(cache_key)
             if cached and (now - cached[0]) < _AUTH_CTX_TTL_SECONDS:
-                _, c_uid, c_org_id, c_mem_id, c_role, c_status, c_verified = cached
+                _auth_ctx_cache.move_to_end(cache_key)
+                _, c_uid, c_org_id, c_mem_id, c_role, c_platform_role, c_status, c_verified = cached
                 if c_status != "active":
                     raise HTTPException(status_code=403, detail="User account suspended")
                 if not c_verified and not request.url.path.rstrip("/").endswith("/auth/me"):
@@ -277,11 +415,20 @@ async def get_current_context(
                         status_code=403,
                         detail="Please verify your email before continuing. Check your inbox for the verification code.",
                     )
+                # Preserve Postgres RLS session context even on cache hits
+                try:
+                    await db.execute(
+                        text("SELECT set_config('request.jwt.claim.sub', :uid, true)"),
+                        {"uid": str(sub)},
+                    )
+                except Exception:
+                    pass
                 return RequestContext(
                     user_id=c_uid,
                     organization_id=c_org_id,
                     membership_id=c_mem_id,
                     organization_role=c_role,
+                    platform_role=c_platform_role,
                     auth_method="SUPABASE_JWT",
                     request_id=req_id,
                 )
@@ -363,6 +510,12 @@ async def get_current_context(
 
         membership = None
         if org_id:
+            import uuid as _uuid
+
+            try:
+                _uuid.UUID(org_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid X-Organization-ID header") from exc
             if (
                 default_membership
                 and str(default_membership.organization_id) == org_id
@@ -395,23 +548,35 @@ async def get_current_context(
                 if membership:
                     org_id = str(membership.organization_id)
 
+        platform_role = resolve_platform_role(user)
         ctx = RequestContext(
             user_id=str(user.id),
             organization_id=org_id,
             membership_id=str(membership.id) if membership else None,
             organization_role=membership.role if membership else None,
+            platform_role=platform_role,
             auth_method="SUPABASE_JWT",
             request_id=req_id,
             user=user,
         )
 
         if not is_test_mode() and user.email_verified and user.status == "active":
+            if len(_auth_ctx_cache) >= _AUTH_CTX_MAX_SIZE:
+                # Sweep expired entries first, then evict LRU if still full
+                expired_keys = [
+                    k for k, v in _auth_ctx_cache.items() if (now - v[0]) >= _AUTH_CTX_TTL_SECONDS
+                ]
+                for ek in expired_keys:
+                    _auth_ctx_cache.pop(ek, None)
+                while len(_auth_ctx_cache) >= _AUTH_CTX_MAX_SIZE:
+                    _auth_ctx_cache.popitem(last=False)
             _auth_ctx_cache[cache_key] = (
                 now,
                 ctx.user_id,
                 ctx.organization_id,
                 ctx.membership_id,
                 ctx.organization_role,
+                ctx.platform_role,
                 user.status,
                 bool(user.email_verified),
             )

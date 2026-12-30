@@ -34,14 +34,14 @@ export function PriceDisplay({
   const changeVal = changePercent ?? change ?? 0;
 
   return (
-    <div className={cn("flex items-baseline gap-2 font-mono", className)}>
+    <div className={cn("flex items-baseline gap-2 font-mono tabular-nums", className)}>
       <span className={cn("text-nq-text-primary font-semibold", sizeClasses[size])}>
         {formatPrice(price, currency)}
       </span>
       {showChange && changePercent !== undefined && (
         <span className={cn("flex items-center gap-0.5 text-xs font-medium", getPriceColor(changeVal))}>
           {showArrow && (
-            <span className="text-[10px]">{getDirectionArrow(changeVal)}</span>
+            <span aria-hidden="true" className="text-[10px]">{getDirectionArrow(changeVal)}</span>
           )}
           {formatPercent(changePercent)}
         </span>
@@ -49,7 +49,7 @@ export function PriceDisplay({
       {showChange && change !== undefined && changePercent === undefined && (
         <span className={cn("flex items-center gap-0.5 text-xs font-medium", getPriceColor(change))}>
           {showArrow && (
-            <span className="text-[10px]">{getDirectionArrow(change)}</span>
+            <span aria-hidden="true" className="text-[10px]">{getDirectionArrow(change)}</span>
           )}
           {formatPrice(Math.abs(change), currency)}
         </span>

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, get_db
-from app.models.identity import OrgMember, User
+from app.core.rbac import Permission, enforce_permission
+from app.core.security import RequestContext, get_current_context
+from app.models.identity import User
 from app.models.notification import Notification
 from app.schemas.errors import ErrorCode, ErrorResponse
 
@@ -19,15 +22,18 @@ router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
 class NotificationCreate(BaseModel):
-    user_id: str
+    user_id: str = Field(..., min_length=1, max_length=64)
     title: str = Field(..., min_length=3, max_length=180)
-    message: str = Field(..., min_length=3)
+    message: str = Field(..., min_length=3, max_length=2000)
     level: str = Field(default="info", pattern="^(info|success|warning|error)$")
 
 
 @router.get("")
 async def list_notifications(
-    current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     user_id_str = str(current_user.id)
     try:
@@ -39,7 +45,8 @@ async def list_notifications(
         select(Notification)
         .where(Notification.user_id == uid)
         .order_by(Notification.created_at.desc())
-        .limit(100)
+        .offset(offset)
+        .limit(limit)
     )
     rows = result.scalars().all()
     return {
@@ -60,46 +67,49 @@ async def list_notifications(
 @router.post("")
 async def create_notification(
     payload: NotificationCreate,
-    current_user: dict = Depends(get_current_user),
+    ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
-) -> dict[str, str]:
-    admin_check = await db.execute(
-        select(OrgMember).where(OrgMember.user_id == current_user.id, OrgMember.role.in_(["ADMIN", "OWNER"]))
-    )
-    if not admin_check.scalars().first():
-        raise HTTPException(
-            status_code=403,
-            detail=ErrorResponse.create(
-                code=ErrorCode.INSUFFICIENT_PERMISSIONS,
-                message="Admin access is required for this operation.",
-            ).dict(),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> Any:
+    enforce_permission(ctx, Permission.PLATFORM_NOTIFICATIONS_SEND)
+
+    from app.core.idempotency import run_idempotent
+
+    async def _op() -> dict[str, str]:
+        try:
+            uid = uuid.UUID(payload.user_id)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid user ID format.")
+
+        user_result = await db.execute(select(User).where(User.id == uid))
+        if user_result.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=404,
+                detail=ErrorResponse.create(
+                    code=ErrorCode.RESOURCE_NOT_FOUND,
+                    message="Target user not found.",
+                ).dict(),
+            )
+
+        row = Notification(
+            user_id=uid,
+            title=payload.title,
+            message=payload.message,
+            level=payload.level,
+            is_read=False,
         )
+        db.add(row)
+        await db.commit()
+        return {"id": str(row.id)}
 
-    try:
-        uid = uuid.UUID(payload.user_id)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid user ID format.")
-
-    user_result = await db.execute(select(User).where(User.id == uid))
-    if user_result.scalar_one_or_none() is None:
-        raise HTTPException(
-            status_code=404,
-            detail=ErrorResponse.create(
-                code=ErrorCode.RESOURCE_NOT_FOUND,
-                message="Target user not found.",
-            ).dict(),
-        )
-
-    row = Notification(
-        user_id=uid,
-        title=payload.title,
-        message=payload.message,
-        level=payload.level,
-        is_read=False,
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/notifications",
+        actor_key=f"user:{ctx.user_id}",
+        raw_key=idempotency_key,
+        payload=payload.model_dump(mode="json"),
+        operation=_op,
     )
-    db.add(row)
-    await db.commit()
-    return {"id": str(row.id)}
 
 
 @router.post("/{notification_id}/read")

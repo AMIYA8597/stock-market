@@ -1,11 +1,14 @@
 """Health check endpoint."""
 
+import asyncio
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from sqlalchemy import text
 
+from app.core.cache import get_cache_stats
 from app.core.dependencies import get_db, get_redis
+from app.core.security import RequestContext, get_current_context
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +56,13 @@ async def readiness_check():
     from app.core.config import get_settings
 
     try:
-        async for db in get_db():
-            await db.execute(text("SELECT 1"))
-            db_ok = True
-            break
+        async def _ping_db() -> None:
+            async for db in get_db():
+                await db.execute(text("SELECT 1"))
+                break
+
+        await asyncio.wait_for(_ping_db(), timeout=3.0)
+        db_ok = True
     except Exception as e:
         logger.warning(f"Database readiness check failed: {e}")
         db_ok = False
@@ -72,7 +78,9 @@ async def readiness_check():
             from app.database.redis_client import InMemoryCache
 
             redis = await get_redis()
-            redis_ok = bool(await redis.ping()) and not isinstance(redis, InMemoryCache)
+            redis_ok = bool(await asyncio.wait_for(redis.ping(), timeout=2.0)) and not isinstance(
+                redis, InMemoryCache
+            )
         except Exception:
             redis_ok = False
 
@@ -94,8 +102,13 @@ async def readiness_check():
 
 
 @router.get("/health/system-audit")
-async def system_audit():
-    """Comprehensive system status — honest about what works and what doesn't."""
+async def system_audit(
+    ctx: RequestContext = Depends(get_current_context),
+):
+    """Comprehensive system status (platform administrators only)."""
+    from app.core.dependencies import require_platform_admin
+
+    require_platform_admin(ctx)
     from pathlib import Path
 
     from app.core.config import get_settings
@@ -112,7 +125,9 @@ async def system_audit():
     except Exception:
         pass
 
-    pkl_files = list(MODEL_DIR.glob("**/*.pkl")) + list(ARTIFACT_DIR.glob("**/*.pkl"))
+    pkl_files = await asyncio.to_thread(
+        lambda: list(MODEL_DIR.glob("**/*.pkl")) + list(ARTIFACT_DIR.glob("**/*.pkl"))
+    )
 
     upstox_configured = bool(
         getattr(settings, "UPSTOX_ENABLED", False)
@@ -156,6 +171,7 @@ async def system_audit():
         "cache": {
             "type": redis_type,
             "is_real_redis": redis_type not in ("InMemoryCache", "FakeRedis"),
+            "stats": get_cache_stats(),
         },
         "ml_models": {
             "pkl_artifacts_on_disk": len(pkl_files),

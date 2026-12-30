@@ -28,6 +28,12 @@ jobs:
           python-version: "3.12"
       - name: Run Honesty Guard
         run: python scripts/honesty_guard.py
+      - name: Run Trading Safety Guard
+        if: always()
+        run: python scripts/guard.py
+      - name: Run Monorepo Safety & Observability Check
+        if: always()
+        run: python scripts/safety_check.py
       # if: always() - without this, a failing Honesty Guard step (even a
       # false positive) makes GitHub Actions skip every later step in this
       # job by default, including Gitleaks. That's exactly how a real
@@ -85,11 +91,11 @@ jobs:
       - name: Run Mypy
         run: cd backend && uv run mypy app/
         
-      - name: Run Pytest Unit
+      - name: Run Pytest Unit & Safety Guards
         env:
           DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
           ENVIRONMENT: test
-        run: cd backend && uv run pytest tests/unit/
+        run: cd backend && uv run pytest tests/unit/ tests/test_stage2_safety_guard.py tests/meta/test_no_gaming.py
         
       - name: Migrations & DB tests
         env:
@@ -109,6 +115,13 @@ jobs:
           # DB-backed integration tests actually live directly under
           # tests/integration/.
           uv run pytest tests/integration/test_repository.py tests/integration/test_schema.py
+
+      - name: Run Cross-Service Integration Tests
+        env:
+          DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
+          ENVIRONMENT: test
+          RATE_LIMIT_ENABLED: "false"
+        run: cd backend && uv run pytest tests/integration/ --ignore=tests/integration/test_repository.py --ignore=tests/integration/test_schema.py -v
 
   web:
     runs-on: ubuntu-latest
@@ -131,6 +144,8 @@ jobs:
         run: pnpm --filter @neuroquant/web exec vitest run src/lib/symbols.test.ts
       - name: Test Safety Guard Rails
         run: pnpm --filter @neuroquant/web exec vitest run src/tests/safety.test.ts
+      - name: Run Web Unit Tests
+        run: pnpm --filter @neuroquant/web test
       - name: Build
         run: pnpm build
 

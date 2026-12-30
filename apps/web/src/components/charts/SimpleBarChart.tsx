@@ -11,15 +11,17 @@ interface SimpleBarChartProps {
   data: SimpleBarPoint[];
   defaultColor?: string;
   yTickFormatter?: (value: number) => string;
+  minHeight?: number;
 }
 
 export function SimpleBarChart({
   data,
   defaultColor = 'var(--nq-accent-purple)',
   yTickFormatter,
+  minHeight = 140,
 }: SimpleBarChartProps): JSX.Element {
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={minHeight}>
       <BarChart data={data} margin={{ top: 8, right: 12, bottom: 6, left: 0 }}>
         <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
         <XAxis dataKey="label" tick={{ fill: 'var(--nq-text-tertiary)', fontSize: 10 }} axisLine={false} tickLine={false} />

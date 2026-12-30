@@ -7,7 +7,7 @@ import {
   contractsApi,
   type BacktestResultsResponse,
 } from "@/lib/contracts-api";
-import { Badge } from "@neuroquant/ui";
+import { Badge, ListEmptyState } from "@neuroquant/ui";
 import { ChartCard } from "@/components/charts";
 import { safeFormat } from "@/lib/formatters";
 import { AuthGuard } from "@/components/auth/AuthGuard";
@@ -346,18 +346,22 @@ function BacktestResultPage(): JSX.Element {
                 <td className={`px-3 py-2 font-bold ${trade.direction === "LONG" ? "text-[var(--nq-bull)]" : "text-[var(--nq-bear)]"}`}>
                   {trade.direction}
                 </td>
-                <td className="px-3 py-2 text-right">{safeFormat(trade.price, 2)}</td>
-                <td className="px-3 py-2 text-right">{safeFormat(trade.quantity, 2)}</td>
-                <td className={`px-3 py-2 text-right font-bold ${trade.pnl > 0 ? "text-[var(--nq-bull)]" : trade.pnl < 0 ? "text-[var(--nq-bear)]" : "text-[var(--nq-text-secondary)]"}`}>
+                <td className="px-3 py-2 text-right tabular-nums">{safeFormat(trade.price, 2)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{safeFormat(trade.quantity, 2)}</td>
+                <td className={`px-3 py-2 text-right font-bold tabular-nums ${trade.pnl > 0 ? "text-[var(--nq-bull)]" : trade.pnl < 0 ? "text-[var(--nq-bear)]" : "text-[var(--nq-text-secondary)]"}`}>
                   {trade.pnl > 0 ? "+" : ""}{safeFormat(trade.pnl, 2)}
                 </td>
-                <td className="px-3 py-2 text-right text-[var(--nq-text-primary)]">{safeFormat(trade.cum_pnl, 2)}</td>
+                <td className="px-3 py-2 text-right tabular-nums text-[var(--nq-text-primary)]">{safeFormat(trade.cum_pnl, 2)}</td>
               </tr>
             ))}
             {!loading && tradeLog.length === 0 ? (
               <tr className="border-t border-[var(--nq-border)]">
-                <td colSpan={7} className="px-3 py-4 text-center text-[var(--nq-text-secondary)] italic">
-                  No trades recorded.
+                <td colSpan={7} className="px-3 py-6">
+                  <ListEmptyState
+                    compact
+                    title="No trades recorded"
+                    description="This backtest did not execute any trades under the selected rules and date range."
+                  />
                 </td>
               </tr>
             ) : null}

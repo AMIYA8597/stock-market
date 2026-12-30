@@ -125,6 +125,18 @@ def add_correlation_ids(
     if request_id:
         event_dict["request_id"] = request_id
 
+    try:
+        from app.core.telemetry import span_id_var, trace_id_var
+
+        tid = trace_id_var.get()
+        sid = span_id_var.get()
+        if tid:
+            event_dict["trace_id"] = tid
+        if sid:
+            event_dict["span_id"] = sid
+    except Exception:
+        pass
+
     return event_dict
 
 
@@ -135,6 +147,30 @@ def add_log_level(
 ) -> dict[str, Any]:
     """Add log level to event dict."""
     event_dict["level"] = method_name.upper()
+    return event_dict
+
+
+def scrub_pii_and_secrets(
+    logger: Any,
+    method_name: str,
+    event_dict: dict[str, Any],
+) -> dict[str, Any]:
+    """Scrub secrets and PII from structlog event dicts before rendering."""
+    from app.core.structured_logging import redact_sensitive_data
+
+    _ = (logger, method_name)
+    return redact_sensitive_data(event_dict)  # type: ignore[no-any-return]
+
+
+def add_service_metadata(
+    logger: Any,
+    method_name: str,
+    event_dict: dict[str, Any],
+) -> dict[str, Any]:
+    """Attach service and environment metadata to every structured log event."""
+    _ = (logger, method_name)
+    event_dict.setdefault("service", f"{settings.PROJECT_NAME.lower()}-api")
+    event_dict.setdefault("environment", settings.ENVIRONMENT)
     return event_dict
 
 
@@ -297,11 +333,13 @@ def setup_logging() -> None:
         processors=[
             add_log_level,
             add_timestamp,
+            add_service_metadata,
             add_correlation_ids,
             structlog.processors.TimeStamper(fmt="iso"),
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
             structlog.processors.UnicodeDecoder(),
+            scrub_pii_and_secrets,
             log_renderer,
         ],
         context_class=dict,

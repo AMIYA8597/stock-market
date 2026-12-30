@@ -103,8 +103,8 @@ async def startup_events() -> dict[str, Any]:
         try:
             from app.core.database import engine
 
-            # Test database connection
-            async with engine.begin() as conn:
+            # Test database connection (read-only connect avoids empty COMMIT round-trip)
+            async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1") if hasattr(conn, "execute") else "SELECT 1")
             logger.info("startup_database_success", database_url=_redact_url(settings.DATABASE_URL))
 
@@ -126,21 +126,26 @@ async def startup_events() -> dict[str, Any]:
             # load, confirmed via direct timing). Real value in production
             # (separate worker process there); not worth the latency hit in
             # local dev.
-            if settings.is_production:
+            run_workers = settings.is_production and getattr(settings, "ENABLE_BACKGROUND_WORKERS", True)
+            if run_workers:
                 try:
+                    from app.core.background import spawn_supervised
                     from app.websocket.price_ticker import run_price_ticker
 
                     if redis_client:
-                        ticker_task = asyncio.create_task(
-                            run_price_ticker(redis_client),
-                            name="price_ticker",
+                        ticker_task = spawn_supervised(
+                            "price_ticker",
+                            lambda rc=redis_client: run_price_ticker(rc),
+                            max_restarts=10,
+                            base_backoff=2.0,
+                            max_backoff=60.0,
                         )
                         background_tasks.append(ticker_task)
                         logger.info("startup_price_ticker_created")
                 except Exception as e:
                     logger.error(f"Failed to start price ticker task: {e}")
             else:
-                logger.info("startup_price_ticker_skipped_dev_mode")
+                logger.info("startup_price_ticker_skipped")
 
             # Note: alert polling is handled entirely by the Alert Evaluator
             # below (app.workers.alert_evaluator), which queries Alert/
@@ -156,7 +161,7 @@ async def startup_events() -> dict[str, Any]:
 
             # Initialize Alert Evaluator — same event-loop contention
             # reasoning as price_ticker above; production-only.
-            if settings.is_production:
+            if run_workers:
                 try:
                     from app.workers.alert_evaluator import evaluator as alert_evaluator
 
@@ -167,7 +172,7 @@ async def startup_events() -> dict[str, Any]:
                 except Exception as err:
                     logger.error(f"Failed to start alert evaluator: {err}")
             else:
-                logger.info("startup_alert_evaluator_skipped_dev_mode")
+                logger.info("startup_alert_evaluator_skipped")
 
             if background_tasks:
                 services["background_tasks"] = background_tasks
@@ -249,6 +254,15 @@ async def shutdown_events(services: dict[str, Any]) -> None:
     logger.info("shutdown_begin")
 
     try:
+        # ─── Stop WebSocket Manager ────────────────────────────────────────
+        try:
+            from app.core.websocket_manager import ws_manager
+
+            await ws_manager.shutdown()
+            logger.info("shutdown_ws_manager_complete")
+        except Exception as e:
+            logger.warning("shutdown_ws_manager_error", error=str(e))
+
         # ─── Cancel Background Tasks ──────────────────────────────────────
         background_tasks = services.get("background_tasks", [])
         if background_tasks:
@@ -256,31 +270,50 @@ async def shutdown_events(services: dict[str, Any]) -> None:
             for task in background_tasks:
                 task.cancel()
 
-            # Wait for cancellation to complete
-            for task in background_tasks:
-                with suppress(asyncio.CancelledError):
-                    await task
+            # Wait for cancellation to complete (bounded for SIGTERM safety)
+            done, pending = await asyncio.wait(background_tasks, timeout=5.0)
+            for task in done:
+                with suppress(asyncio.CancelledError, Exception):
+                    task.exception()
+            if pending:
+                logger.warning("shutdown_background_tasks_timeout", pending=len(pending))
 
             logger.info("shutdown_background_tasks_complete")
 
-        # ─── Close Redis Connection ────────────────────────────────────────
-        redis_client = services.get("redis")
-        if redis_client:
-            logger.info("shutdown_redis")
-            try:
-                await redis_client.close()
-                logger.info("shutdown_redis_complete")
-            except Exception as e:
-                logger.warning("shutdown_redis_error", error=str(e))
+        try:
+            from app.core.background import shutdown_background_tasks
+
+            await shutdown_background_tasks(timeout=5.0)
+        except Exception as e:
+            logger.warning("shutdown_managed_tasks_error", error=str(e))
+
+        # ─── Close Shared HTTP Clients ────────────────────────────────────
+        try:
+            from app.core.http_client import close_http_clients
+
+            await close_http_clients()
+            logger.info("shutdown_http_clients_complete")
+        except Exception as e:
+            logger.warning("shutdown_http_clients_error", error=str(e))
+
+        # ─── Close Redis Connection Pool ──────────────────────────────────
+        logger.info("shutdown_redis")
+        try:
+            from app.database.redis_client import close_redis
+
+            await close_redis()
+            logger.info("shutdown_redis_complete")
+        except Exception as e:
+            logger.warning("shutdown_redis_error", error=str(e))
 
         # ─── Close Database Connections ───────────────────────────────────
-        # Background Scheduler removed per Stage 1 requirements
-
         logger.info("shutdown_database")
         try:
-            from app.core.database import engine
+            from app.database.connection import engine, read_engine
 
             await engine.dispose()
+            if read_engine is not engine:
+                await read_engine.dispose()
             logger.info("shutdown_database_complete")
         except Exception as e:
             logger.warning("shutdown_database_error", error=str(e))

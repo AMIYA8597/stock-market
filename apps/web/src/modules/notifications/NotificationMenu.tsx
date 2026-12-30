@@ -1,15 +1,17 @@
 "use client";
 
 import { Bell, CheckCheck, Clock3 } from "lucide-react";
-import { Badge } from "@neuroquant/ui";
 import {
+  Badge,
   Dropdown,
   DropdownContent,
   DropdownItem,
   DropdownLabel,
   DropdownSeparator,
   DropdownTrigger,
+  ListEmptyState,
 } from "@neuroquant/ui";
+import { Link } from "@/i18n/navigation";
 import { useSignalAlerts } from "@/hooks/useSignalAlerts";
 import { safeFormat } from "@/lib/formatters";
 
@@ -34,8 +36,8 @@ export function NotificationMenu(): JSX.Element {
   return (
     <Dropdown>
       <DropdownTrigger asChild>
-        <button className="relative rounded-[var(--ds-radius-lg)] p-2 text-[var(--ds-text-secondary)] transition hover:bg-[var(--ds-surface-2)] hover:text-[var(--ds-text-primary)]">
-          <Bell className="h-4.5 w-4.5" />
+        <button type="button" aria-label={unread > 0 ? `Notifications (${unread} unread)` : "Notifications"} className="relative rounded-[var(--ds-radius-lg)] p-2 text-[var(--ds-text-secondary)] transition-colors duration-150 hover:bg-[var(--ds-surface-2)] hover:text-[var(--ds-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-color-primary-300)]">
+          <Bell className="h-4 w-4" aria-hidden="true" />
           {unread > 0 && (
             <span className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--ds-color-danger-500)] px-1 text-[10px] font-semibold text-white">
               {unread}
@@ -43,7 +45,7 @@ export function NotificationMenu(): JSX.Element {
           )}
         </button>
       </DropdownTrigger>
-      <DropdownContent align="end" className="w-[340px]">
+      <DropdownContent align="end" className="w-[min(92vw,340px)]">
         <div className="flex items-center justify-between px-3 py-2">
           <DropdownLabel className="p-0 text-[10px]">
             Notifications
@@ -131,9 +133,21 @@ export function NotificationMenu(): JSX.Element {
             );
           })}
           {alerts.length === 0 && (
-            <div className="py-6 text-center text-xs text-[var(--ds-text-muted)] italic">
-              No live buy/sell alerts yet.
-            </div>
+            <ListEmptyState
+              icon={<Bell className="h-4 w-4" />}
+              variant="default"
+              compact
+              title="No live alerts yet"
+              description="Configure thresholds to receive instant buy/sell notifications."
+              action={
+                <Link
+                  href="/alerts"
+                  className="inline-flex h-8 items-center justify-center rounded-[var(--ds-radius-lg)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-1)] px-3 text-xs font-semibold text-[var(--ds-text-primary)] transition-colors duration-150 hover:bg-[var(--ds-surface-3)]"
+                >
+                  Manage alerts
+                </Link>
+              }
+            />
           )}
         </div>
       </DropdownContent>

@@ -14,12 +14,13 @@ from app.database.connection import async_session_factory
 from app.models.instrument import Instrument
 from app.models.ohlcv import OHLCV
 from app.models.regime_states import RegimeState
+from app.tasks.base import RetryingDLQTask
 from research.models.hmm_garch.inference import InferenceEngine
 
 logger = logging.getLogger(__name__)
 
 
-@shared_task(name="update_regime_states", bind=True, max_retries=3)
+@shared_task(name="update_regime_states", base=RetryingDLQTask, bind=True, max_retries=3)
 def update_regime_states(self: Any) -> dict[str, Any]:
     """Run GARCH and HMM for active symbols and save the regime state."""
     return asyncio.run(_update_regime_states_async())

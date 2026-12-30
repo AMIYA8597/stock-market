@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Numeric, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -21,25 +21,36 @@ class PaperWallet(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
 
+
 class PaperOrder(Base):
     __tablename__ = "paper_orders"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     symbol: Mapped[str] = mapped_column(String(100), nullable=False)
-    side: Mapped[str] = mapped_column(String(10), nullable=False) # BUY, SELL
+    side: Mapped[str] = mapped_column(String(10), nullable=False)  # BUY, SELL
     quantity: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False)
-    price: Mapped[float | None] = mapped_column(Numeric(18, 6)) # Execution price
-    order_type: Mapped[str] = mapped_column(String(20), nullable=False) # MARKET, LIMIT
+    price: Mapped[float | None] = mapped_column(Numeric(18, 6))  # Execution price
+    order_type: Mapped[str] = mapped_column(String(20), nullable=False)  # MARKET, LIMIT
     limit_price: Mapped[float | None] = mapped_column(Numeric(18, 6))
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING") # PENDING, FILLED, CANCELLED, REJECTED
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")  # PENDING, FILLED, CANCELLED, REJECTED
     brokerage: Mapped[float] = mapped_column(Numeric(18, 6), default=0.0)
     stt: Mapped[float] = mapped_column(Numeric(18, 6), default=0.0)
     slippage: Mapped[float] = mapped_column(Numeric(18, 6), default=0.0)
     net_amount: Mapped[float] = mapped_column(Numeric(18, 6), default=0.0)
-    signal_relation: Mapped[str | None] = mapped_column(String(50)) # AGREEMENT, AGAINST, INDEPENDENT
+    signal_relation: Mapped[str | None] = mapped_column(String(50))  # AGREEMENT, AGAINST, INDEPENDENT
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (
+        Index("ix_paper_orders_user_timestamp", "user_id", "timestamp"),
+        Index(
+            "ix_paper_orders_pending_symbol",
+            "symbol",
+            "status",
+            postgresql_where=text("status = 'PENDING'"),
+        ),
+    )
+
 
 class PaperPosition(Base):
     __tablename__ = "paper_positions"
