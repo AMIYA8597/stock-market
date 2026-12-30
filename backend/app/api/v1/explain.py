@@ -197,8 +197,8 @@ async def get_attention_explanation(symbol: str, model: str = "lstm_attn") -> At
                 },
             )
 
+        from app.core.artifact_store import MODEL_DIR
         from app.core.security import safe_model_artifact_path
-        from app.services.prediction_engine import MODEL_DIR
         from research.models.lstm_attention.classifier import LSTMAttentionClassifier
 
         lstm_path = safe_model_artifact_path(MODEL_DIR, "lstm_attention_", symbol, ".pkl")
@@ -227,20 +227,29 @@ async def get_attention_explanation(symbol: str, model: str = "lstm_attn") -> At
         bars = await MarketDataService.get_history(symbol, "1d", "90d")
         if not bars or len(bars) < 60:
             raise HTTPException(
-                status_code=530,
+                status_code=503,
                 detail="Failed to fetch sufficient history for attention mapping.",
             )
 
-        # Convert to DataFrame
+        # Convert to DataFrame (preserve 'time'/'timestamp' column before subsetting OHLCV)
         import numpy as np
         import pandas as pd
 
         df = pd.DataFrame(bars)
         df.columns = [c.lower() for c in df.columns]
         df = df.rename(columns={"stock splits": "stock_splits", "capital gains": "capital_gains"})
-        df = df[["open", "high", "low", "close", "volume"]].dropna()
-        if "time" not in df.columns and df.index.name in ("Date", "Datetime"):
-            df = df.reset_index().rename(columns={"Date": "time", "Datetime": "time"})
+        time_col = "time" if "time" in df.columns else ("timestamp" if "timestamp" in df.columns else ("date" if "date" in df.columns else None))
+        if time_col is not None:
+            keep_cols = [c for c in [time_col, "open", "high", "low", "close", "volume"] if c in df.columns]
+            df = df[keep_cols].dropna(subset=["open", "high", "low", "close", "volume"])
+            if time_col != "time":
+                df = df.rename(columns={time_col: "time"})
+        else:
+            df = df[["open", "high", "low", "close", "volume"]].dropna()
+            if df.index.name in ("Date", "Datetime", "date", "time"):
+                df = df.reset_index().rename(columns={df.index.name: "time"})
+            else:
+                df = df.reset_index().rename(columns={"index": "time"})
         df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
         df.index = pd.DatetimeIndex(df["time"])
         df.index.name = None

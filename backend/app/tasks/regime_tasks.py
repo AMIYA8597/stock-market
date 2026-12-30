@@ -40,7 +40,7 @@ async def _update_regime_states_async() -> dict[str, Any]:
             # Fetch last 3 years of OHLCV to have enough data for HMM/GARCH
             ohlcv_res = await session.execute(
                 select(OHLCV)
-                .where(OHLCV.instrument_id == inst.id)
+                .where(OHLCV.instrument_id == inst.id, OHLCV.interval == "1d")
                 .order_by(OHLCV.timestamp.desc())
                 .limit(750)
             )

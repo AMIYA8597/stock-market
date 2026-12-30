@@ -135,10 +135,11 @@ async def post_screener_run(
                 mcap = None
 
                 if latest_sig:
+                    from app.core.regime import regime_label_from_index
+
                     sig_dir = latest_sig.direction
                     sig_conf = float(latest_sig.confidence)
-                    regime_map = {0: "sideways", 1: "bull", 2: "bear", 3: "crisis"}
-                    regime_state = regime_map.get(latest_sig.regime_state, "sideways")
+                    regime_state = regime_label_from_index(latest_sig.regime_state)
                 else:
                     sig_dir = "NEUTRAL"
                     sig_conf = 0.5

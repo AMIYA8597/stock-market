@@ -17,7 +17,7 @@ from app.api.v1 import portfolio as portfolio_api
 from app.database.connection import Base
 from app.models.alerts import Alert
 from app.models.market import Exchange, Instrument, QuoteSnapshot
-from app.workers import alert_evaluator as ev
+from app.tasks import alert_tasks as ev
 
 
 @pytest.mark.asyncio

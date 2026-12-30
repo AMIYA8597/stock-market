@@ -28,7 +28,7 @@ from app.core.request_id_middleware import (
     RequestIDMiddleware,
     sanitize_request_id,
 )
-from app.core.resilience import (
+from app.core.circuit_breaker import (
     CircuitBreaker,
     CircuitOpenError,
     CircuitState,

@@ -15,12 +15,12 @@ from app.core.circuit_breaker import (
     all_breaker_snapshots,
     async_call_with_breaker,
     call_with_breaker,
+    circuit_breakers as resilience_registry,
     clear_breakers,
     get_circuit_breaker,
     is_trip_worthy_http_status,
 )
 from app.core.metrics import render_metrics
-from app.core.resilience import circuit_breakers as resilience_registry
 from app.services.ingestion.base import DataUnavailableError
 
 

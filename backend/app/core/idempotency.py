@@ -43,6 +43,7 @@ _IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:/-]{8,128}$")
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 IDEMPOTENCY_REPLAY_HEADER = "X-Idempotency-Replayed"
 DEFAULT_TTL_HOURS = 24
+STALE_PROCESSING_TTL_SECONDS = 120
 
 
 def validate_idempotency_key(raw_key: str | None) -> str | None:
@@ -151,7 +152,19 @@ async def claim_idempotency_key(
     res = await db.execute(stmt)
     existing = res.scalar_one_or_none()
     if existing is not None:
-        if _as_utc(existing.expires_at) <= now:
+        updated_at = _as_utc(getattr(existing, "updated_at", None) or getattr(existing, "created_at", None))
+        is_stale_processing = (
+            existing.status == "processing"
+            and (now - updated_at).total_seconds() >= STALE_PROCESSING_TTL_SECONDS
+        )
+        if _as_utc(existing.expires_at) <= now or is_stale_processing:
+            if is_stale_processing:
+                logger.warning(
+                    "idempotency_stale_lock_recovered scope=%s key=%s age_s=%.1f",
+                    scope,
+                    key,
+                    (now - updated_at).total_seconds(),
+                )
             await db.delete(existing)
             await db.commit()
         else:

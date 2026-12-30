@@ -9,6 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.regime import REGIME_LABELS as LABELS
+from app.core.regime import REGIME_STATE_INDEX as STATE_INDEX
 from app.database.connection import get_db
 from app.models.instrument import Instrument
 from app.models.regime_states import RegimeState
@@ -23,9 +25,6 @@ from app.services.intelligence_service import intelligence_service
 
 router = APIRouter(prefix="/regime", tags=["regime"])
 
-LABELS = {0: "bull", 1: "bear", 2: "sideways", 3: "crisis"}
-STATE_INDEX = {"bull": 0, "bear": 1, "sideways": 2, "crisis": 3}
-
 
 def _probs_to_list(probs: dict | list | None) -> list[Decimal]:
     if isinstance(probs, list):
@@ -33,12 +32,12 @@ def _probs_to_list(probs: dict | list | None) -> list[Decimal]:
         return [Decimal(str(round(float(x), 4))) for x in padded]
     if isinstance(probs, dict):
         return [
-            Decimal(str(round(float(probs.get("BULL", probs.get("bull", 0.33))), 4))),
-            Decimal(str(round(float(probs.get("BEAR", probs.get("bear", 0.33))), 4))),
-            Decimal(str(round(float(probs.get("SIDEWAYS", probs.get("sideways", 0.34))), 4))),
+            Decimal(str(round(float(probs.get("SIDEWAYS", probs.get("sideways", 0.0))), 4))),
+            Decimal(str(round(float(probs.get("BULL", probs.get("bull", 0.0))), 4))),
+            Decimal(str(round(float(probs.get("BEAR", probs.get("bear", 0.0))), 4))),
             Decimal(str(round(float(probs.get("CRISIS", probs.get("crisis", 0.0))), 4))),
         ]
-    return [Decimal("0.33"), Decimal("0.33"), Decimal("0.34"), Decimal("0.0")]
+    return [Decimal("0.0"), Decimal("0.0"), Decimal("0.0"), Decimal("0.0")]
 
 
 @router.get("/{symbol}/current", response_model=RegimeCurrentResponse)
@@ -65,7 +64,7 @@ async def get_regime_current(
 
         if regime:
             return RegimeCurrentResponse(
-                state=LABELS.get(regime.viterbi_state, "bull"),
+                state=LABELS.get(regime.viterbi_state, "sideways"),
                 state_index=regime.viterbi_state,
                 probs=_probs_to_list(regime.state_probs),
                 transition_matrix=None,
@@ -238,27 +237,59 @@ async def get_regime_statistics() -> RegimeStatisticsResponse:
         durations: list[float] = []
         for item in items:
             st_lower = item.state.lower()
-            st_idx = STATE_INDEX.get(st_lower, 2)
-            vol = max(float(item.avg_vol), 0.0001)
-            ret = float(item.avg_return)
+            st_idx = STATE_INDEX.get(st_lower, 0)
+            vol_raw = getattr(item, "avg_vol", None)
+            ret_raw = getattr(item, "avg_return", None)
+            min_vol_raw = getattr(item, "min_vol", None)
+            max_vol_raw = getattr(item, "max_vol", None)
+            best_ret_raw = getattr(item, "best_return", None)
+            worst_ret_raw = getattr(item, "worst_return", None)
             dur = float(item.avg_duration)
             freq_pct = round(float(item.freq) * 100.0, 2)
             durations.append(dur)
             if item.freq > best_freq:
                 best_freq = item.freq
                 most_common = st_lower
+            vol_dec = (
+                Decimal(str(round(float(vol_raw), 5)))
+                if vol_raw is not None and float(vol_raw) > 0
+                else None
+            )
+            min_vol_dec = (
+                Decimal(str(round(float(min_vol_raw), 5)))
+                if min_vol_raw is not None and float(min_vol_raw) > 0
+                else None
+            )
+            max_vol_dec = (
+                Decimal(str(round(float(max_vol_raw), 5)))
+                if max_vol_raw is not None and float(max_vol_raw) > 0
+                else None
+            )
+            ret_dec = (
+                Decimal(str(round(float(ret_raw), 5))) if ret_raw is not None else None
+            )
+            best_ret_dec = (
+                Decimal(str(round(float(best_ret_raw), 5)))
+                if best_ret_raw is not None
+                else None
+            )
+            worst_ret_dec = (
+                Decimal(str(round(float(worst_ret_raw), 5)))
+                if worst_ret_raw is not None
+                else None
+            )
             stats.append(
                 RegimeStatistics(
                     state=st_lower,
                     state_index=st_idx,
                     avg_duration_days=Decimal(str(round(dur, 2))),
                     frequency_pct=Decimal(str(freq_pct)),
-                    avg_daily_return=Decimal(str(round(ret, 5))),
-                    avg_volatility=Decimal(str(round(vol, 5))),
-                    min_volatility=Decimal(str(round(max(vol * 0.6, 0.0001), 5))),
-                    max_volatility=Decimal(str(round(max(vol * 1.6, 0.0001), 5))),
-                    best_daily_return=Decimal(str(round(abs(ret) * 2.5 + vol, 5))),
-                    worst_daily_return=Decimal(str(round(-(abs(ret) * 2.5 + vol), 5))),
+                    avg_daily_return=ret_dec,
+                    avg_volatility=vol_dec,
+                    min_volatility=min_vol_dec,
+                    max_volatility=max_vol_dec,
+                    best_daily_return=best_ret_dec,
+                    worst_daily_return=worst_ret_dec,
                 )
             )
         mean_dur = sum(durations) / len(durations) if durations else 0.0

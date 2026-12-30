@@ -35,9 +35,8 @@ from app.schemas.market import (
     UniverseResponse,
 )
 from app.services.market_data_service import MarketDataService
+from app.core.regime import REGIME_LABELS as _REGIME_LABELS
 from app.services.market_status import MarketStatusService
-
-_REGIME_LABELS = {0: "sideways", 1: "bull", 2: "bear", 3: "crisis"}
 
 
 async def _latest_regime_label(db: AsyncSession, instrument_id) -> str:
@@ -1056,7 +1055,7 @@ async def sync_upstox_instruments(
             sync_upstox_instruments as sync_upstox_instruments_task,
         )
 
-        task = sync_upstox_instruments_task.delay()
+        task = sync_upstox_instruments_task.delay(create_missing=True)
         return {
             "status": "queued",
             "task_id": getattr(task, "id", None),

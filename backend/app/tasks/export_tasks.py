@@ -177,13 +177,17 @@ def generate_export_job(
             )
         )
     except Exception as exc:
-        if attempt > int(self.max_retries or 0):
+        from app.tasks.base import TRANSIENT_EXCEPTIONS
+
+        is_transient = isinstance(exc, TRANSIENT_EXCEPTIONS)
+        is_final = (not is_transient) or attempt > int(self.max_retries or 0)
+        if is_final:
             asyncio.run(
                 _set_export_status(
                     job_id,
                     {
                         "job_id": job_id,
-                        "status": "dead_letter",
+                        "status": "failed" if not is_transient else "dead_letter",
                         "error": f"{type(exc).__name__}: {exc}"[:500],
                     },
                 )

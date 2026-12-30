@@ -55,7 +55,7 @@ def test_future_and_missing_timestamps_are_rejected():
 
 @pytest.mark.asyncio
 async def test_evaluator_ignores_stale_quote(monkeypatch):
-    from app.workers import alert_evaluator as ev
+    from app.tasks import alert_tasks as ev
 
     alert = types.SimpleNamespace(
         id=uuid.uuid4(), alert_type="PRICE_ABOVE", threshold=100, is_active=True

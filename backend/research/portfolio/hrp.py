@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.cluster.hierarchy import linkage
+from scipy.cluster.hierarchy import leaves_list, linkage
 
 
 def _corr_distance(corr: np.ndarray) -> np.ndarray:
@@ -55,8 +55,7 @@ def hrp_weights(returns: np.ndarray) -> np.ndarray:
 
     tri = dist[np.triu_indices(dist.shape[0], k=1)]
     z = linkage(tri, method="ward")
-    sort_ix = np.array(list(map(int, z[:, :2].flatten())))
-    sort_ix = np.unique(sort_ix[sort_ix < cov.shape[0]])
+    sort_ix = np.asarray(leaves_list(z), dtype=int)
 
     if len(sort_ix) < cov.shape[0]:
         missing = np.setdiff1d(np.arange(cov.shape[0]), sort_ix)

@@ -225,12 +225,13 @@ def run_walk_forward(
         sharpe = compute_signal_sharpe(preds, ret_test)
         mdd = compute_max_drawdown(preds, ret_test)
 
+        # Use aligned timestamps from x.index (NOT raw df.index which shifts after dropna)
         fold_result = WalkForwardFold(
             fold=i + 1,
-            train_start=str(df.index[train_idx[0]].date()),
-            train_end=str(df.index[combined_train[-1]].date()),
-            test_start=str(df.index[test_idx[0]].date()),
-            test_end=str(df.index[test_idx[-1]].date()),
+            train_start=str(pd.Timestamp(x.index[train_idx[0]]).date()),
+            train_end=str(pd.Timestamp(x.index[combined_train[-1]]).date()),
+            test_start=str(pd.Timestamp(x.index[test_idx[0]]).date()),
+            test_end=str(pd.Timestamp(x.index[test_idx[-1]]).date()),
             accuracy=acc,
             precision=prec,
             recall=rec,
@@ -379,6 +380,8 @@ def main() -> None:
         from research.feature_engineering.api import build_features
 
         featured_df = build_features(df, mode="backtest")
+        # Compute forward 1-day returns BEFORE dropping deadzone/invalid target rows
+        all_rets = featured_df["close"].pct_change().shift(-1)
         target = build_target(featured_df)
 
         valid_mask = target.notna()
@@ -405,7 +408,13 @@ def main() -> None:
         x_all = x_all[features]
 
         y_all = target.copy()
-        rets = featured_df["close"].pct_change().shift(-1).loc[x_all.index]
+        rets = all_rets.loc[x_all.index]
+
+        # Enforce strict causality: assert indices remain monotonically ordered
+        if not x_all.index.is_monotonic_increasing:
+            x_all = x_all.sort_index()
+            y_all = y_all.loc[x_all.index]
+            rets = rets.loc[x_all.index]
 
         valid = x_all.notna().all(axis=1) & y_all.notna() & rets.notna()
         x_all = x_all[valid]

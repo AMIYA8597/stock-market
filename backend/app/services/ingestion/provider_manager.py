@@ -9,7 +9,7 @@ from typing import Any
 from app.core.background import spawn_once
 from app.core.config import get_settings
 from app.core.metrics import record_provider_call
-from app.core.resilience import CircuitOpenError, circuit_breakers
+from app.core.circuit_breaker import CircuitOpenError, circuit_breakers
 from app.database.redis_client import cache_get, cache_set, get_redis_client
 from app.services.ingestion.base import (
     DataUnavailableError,

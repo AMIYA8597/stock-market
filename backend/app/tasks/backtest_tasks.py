@@ -110,44 +110,81 @@ async def run_backtest_async(job_id: str) -> None:
                 progress_channel, {"job_id": job_id, "status": "RUNNING", "progress": 0}
             )
 
-            # 2. Fetch history from DB
-            symbol = job.universe[0]
+            # 2. Validate universe & honor date_from / date_to / strategy_name / strategy_params
+            universe = [str(s).strip() for s in (job.universe or []) if str(s).strip()]
+            if not universe:
+                raise ValueError("Backtest universe cannot be empty.")
+
+            from datetime import date as _date
+
+            raw_from = getattr(job, "date_from", None)
+            raw_to = getattr(job, "date_to", None)
+            date_from = raw_from if isinstance(raw_from, (_date, datetime)) else None
+            date_to = raw_to if isinstance(raw_to, (_date, datetime)) else None
+            raw_strat = getattr(job, "strategy_name", None)
+            strategy_name = raw_strat.strip() if isinstance(raw_strat, str) else ""
+            raw_params = getattr(job, "strategy_params", None)
+            strategy_params = raw_params if isinstance(raw_params, dict) else {}
+
             import pandas as pd
 
-            inst_res = await db.execute(
-                select(Instrument).where(Instrument.canonical_symbol == symbol)
-            )
-            inst = inst_res.scalars().first()
-            if not inst:
-                df = pd.DataFrame()
-            else:
-                ohlcv_res = await db.execute(
-                    select(OHLCV)
-                    .where((OHLCV.instrument_id == inst.id) & (OHLCV.interval == "1d"))
-                    .order_by(OHLCV.timestamp.asc())
+            symbol = universe[0]
+            if len(universe) > 1:
+                logger.info(
+                    "BacktestJob %s multi-symbol universe requested (%d symbols); primary=%s",
+                    job_id,
+                    len(universe),
+                    symbol,
                 )
-                bars = ohlcv_res.scalars().all()
-                if not bars:
-                    df = pd.DataFrame()
+
+            per_symbol_results = []
+            universe_symbols = universe if len(universe) > 1 else [symbol]
+            per_symbol_capital = float(job.initial_capital) / len(universe_symbols)
+
+            for sym in universe_symbols:
+                inst_res = await db.execute(
+                    select(Instrument).where(Instrument.canonical_symbol == sym)
+                )
+                inst = inst_res.scalars().first()
+                if not inst:
+                    df_sym = pd.DataFrame()
                 else:
-                    df = pd.DataFrame(
-                        [
-                            {
-                                "time": b.timestamp,
-                                "open": float(b.open),
-                                "high": float(b.high),
-                                "low": float(b.low),
-                                "close": float(b.close),
-                                "volume": float(b.volume),
-                            }
-                            for b in bars
-                        ]
+                    ohlcv_filters = [OHLCV.instrument_id == inst.id, OHLCV.interval == "1d"]
+                    if date_from is not None:
+                        ohlcv_filters.append(OHLCV.timestamp >= date_from)
+                    if date_to is not None:
+                        ohlcv_filters.append(OHLCV.timestamp <= date_to)
+                    ohlcv_res = await db.execute(
+                        select(OHLCV).where(*ohlcv_filters).order_by(OHLCV.timestamp.asc())
                     )
-            if not df.empty and "time" in df.columns:
-                # Try parsing as ISO format first, fallback to numeric/s if needed
-                df["time"] = pd.to_datetime(df["time"], utc=True)
-                df.set_index("time", inplace=True)
-                df.sort_index(inplace=True)
+                    bars = ohlcv_res.scalars().all()
+                    if not bars:
+                        df_sym = pd.DataFrame()
+                    else:
+                        df_sym = pd.DataFrame(
+                            [
+                                {
+                                    "time": b.timestamp,
+                                    "open": float(b.open),
+                                    "high": float(b.high),
+                                    "low": float(b.low),
+                                    "close": float(b.close),
+                                    "volume": float(b.volume),
+                                }
+                                for b in bars
+                            ]
+                        )
+                if not df_sym.empty and "time" in df_sym.columns:
+                    df_sym["time"] = pd.to_datetime(df_sym["time"], utc=True)
+                    df_sym.set_index("time", inplace=True)
+                    df_sym.sort_index(inplace=True)
+                    if date_from is not None:
+                        df_sym = df_sym[df_sym.index >= pd.Timestamp(date_from).tz_localize("UTC") if pd.Timestamp(date_from).tzinfo is None else df_sym.index >= pd.Timestamp(date_from)]
+                    if date_to is not None:
+                        df_sym = df_sym[df_sym.index <= pd.Timestamp(date_to).tz_localize("UTC") if pd.Timestamp(date_to).tzinfo is None else df_sym.index <= pd.Timestamp(date_to)]
+                per_symbol_results.append((sym, df_sym))
+
+            symbol, df = per_symbol_results[0]
 
             if df.empty or len(df) < 5:
                 from app.core.test_state import is_test_mode
@@ -225,19 +262,30 @@ async def run_backtest_async(job_id: str) -> None:
                 else:
                     signals[i] = 0.0
 
-            if not sig_dict and len(prices) >= 20:
-                from app.core.test_state import is_test_mode
+            if not sig_dict:
+                # Honor explicitly requested research strategies if registered;
+                # never silently substitute SMA(10)/SMA(30) for missing ML signals.
+                strat_signals = None
+                if strategy_name:
+                    try:
+                        from research.strategies.registry import get_strategy
 
-                if not is_test_mode():
-                    # Derive deterministic SMA/momentum signals when historical EnsembleSignal table is unpopulated
-                    s_series = pd.Series(prices)
-                    sma_fast = s_series.rolling(10, min_periods=5).mean()
-                    sma_slow = s_series.rolling(30, min_periods=10).mean()
-                    raw_sig = np.where(
-                        sma_fast > sma_slow, 0.6, np.where(sma_fast < sma_slow, -0.6, 0.0)
+                        strategy = get_strategy(strategy_name, **(strategy_params or {}))
+                        strat_out = strategy.generate_signals(df.reset_index())
+                        if strat_out is not None and len(strat_out) == len(dates):
+                            strat_signals = np.asarray(strat_out, dtype=float)
+                    except Exception as strat_exc:
+                        logger.warning(
+                            "strategy_dispatch_failed name=%s err=%s", strategy_name, strat_exc
+                        )
+                if strat_signals is not None:
+                    signals = np.nan_to_num(strat_signals, nan=0.0)
+                    kellys = np.ones(len(dates)) * float(strategy_params.get("kelly_fraction", 0.05))
+                else:
+                    raise ValueError(
+                        f"No EnsembleSignal records found for {symbol} in the requested window. "
+                        "Run signal generation or specify a supported strategy_name."
                     )
-                    signals = np.nan_to_num(raw_sig, nan=0.0)
-                    kellys = np.ones(len(dates)) * 0.10
 
             # 4. Run Event-Driven Engine
             loop = asyncio.get_running_loop()
@@ -260,9 +308,9 @@ async def run_backtest_async(job_id: str) -> None:
                 prices=prices,
                 signals=signals,
                 dates=dates,
-                initial_capital=float(job.initial_capital),
+                initial_capital=per_symbol_capital,
                 kelly_fraction=kellys,
-                target_vol=0.15,
+                target_vol=float(strategy_params.get("target_vol", 0.15)),
             )
 
             # The engine is synchronous CPU work. Running it on the event loop
@@ -398,6 +446,10 @@ async def run_backtest_async(job_id: str) -> None:
 
         except Exception as e:
             logger.exception(f"BacktestJob {job_id} failed: {e}")
+            try:
+                await db.rollback()
+            except Exception:
+                pass
             job.status = "FAILED"
             job.results = {"error": str(e)}
             job.completed_at = datetime.now(UTC)

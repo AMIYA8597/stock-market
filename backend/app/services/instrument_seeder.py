@@ -320,6 +320,117 @@ async def seed_all_exchanges(force: bool = False) -> dict:
             "BSE": bse if not isinstance(bse, Exception) else str(bse)}
 
 
+async def upsert_instruments_from_rows(
+    session,
+    *,
+    exchange_code: str = "NSE",
+    items: list[dict],
+    create_missing: bool = True,
+) -> dict:
+    """Canonical batched upsert for Upstox instrument/alias rows (shared by Celery & seeder)."""
+    from sqlalchemy import select
+
+    from app.models.market import Exchange, Instrument, InstrumentAlias
+
+    result = await session.execute(select(Exchange).where(Exchange.code == exchange_code))
+    exchange = result.scalar_one_or_none()
+    if not exchange:
+        meta = _EXCHANGE_META.get(
+            exchange_code, {"name": exchange_code, "country": "IN", "timezone": "Asia/Kolkata"}
+        )
+        exchange = Exchange(
+            code=exchange_code,
+            name=meta["name"],
+            country=meta["country"],
+            timezone=meta["timezone"],
+            is_active=True,
+        )
+        session.add(exchange)
+        await session.flush()
+
+    symbols = {
+        (item.get("trading_symbol") or item.get("tradingsymbol") or "").strip()
+        for item in items
+        if (item.get("trading_symbol") or item.get("tradingsymbol") or "").strip()
+    }
+    keys = {
+        (item.get("instrument_key") or "").strip()
+        for item in items
+        if (item.get("instrument_key") or "").strip()
+    }
+
+    existing_instruments: dict[str, Instrument] = {}
+    if symbols:
+        inst_rows = await session.execute(
+            select(Instrument).where(Instrument.canonical_symbol.in_(symbols))
+        )
+        existing_instruments = {inst.canonical_symbol: inst for inst in inst_rows.scalars().all()}
+
+    existing_alias_keys: set[str] = set()
+    if keys:
+        alias_rows = await session.execute(
+            select(InstrumentAlias.provider_symbol).where(
+                InstrumentAlias.provider == "upstox",
+                InstrumentAlias.provider_symbol.in_(keys),
+            )
+        )
+        existing_alias_keys = set(alias_rows.scalars().all())
+
+    matched = 0
+    already_aliased = 0
+    created_instruments = 0
+    skipped_no_instrument = 0
+
+    for item in items:
+        trading_symbol = (item.get("trading_symbol") or item.get("tradingsymbol") or "").strip()
+        instrument_key = (item.get("instrument_key") or "").strip()
+        if not trading_symbol or not instrument_key:
+            continue
+
+        instrument = existing_instruments.get(trading_symbol)
+        if not instrument:
+            if not create_missing:
+                skipped_no_instrument += 1
+                continue
+            instrument = Instrument(
+                canonical_symbol=trading_symbol,
+                display_name=item.get("name") or trading_symbol,
+                exchange_id=exchange.id,
+                market_segment="EQ",
+                asset_class="equity",
+                isin=item.get("isin"),
+                is_active=True,
+            )
+            session.add(instrument)
+            await session.flush()
+            existing_instruments[trading_symbol] = instrument
+            created_instruments += 1
+
+        if instrument_key in existing_alias_keys:
+            already_aliased += 1
+            continue
+
+        session.add(
+            InstrumentAlias(
+                instrument_id=instrument.id,
+                provider="upstox",
+                alias_type="instrument_key",
+                provider_symbol=instrument_key,
+                is_primary=True,
+            )
+        )
+        existing_alias_keys.add(instrument_key)
+        matched += 1
+
+    return {
+        "total_upstox_equities": len(items),
+        "new_aliases_created": matched,
+        "already_aliased": already_aliased,
+        "new_instruments_created": created_instruments,
+        "skipped_no_instrument": skipped_no_instrument,
+    }
+
+
 async def ensure_seeded() -> None:
     """Run once at startup: seed if the instruments table is nearly empty."""
     try:

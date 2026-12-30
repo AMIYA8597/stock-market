@@ -462,8 +462,12 @@ class Settings(BaseSettings):
     )
 
     # ─── ML & Model Settings ──────────────────────────────────────────────
+    MODEL_DIR: str = Field(
+        default="",
+        description="Optional override for the canonical model directory (defaults to backend/data/models)",
+    )
     MODEL_CHECKPOINT_DIR: str = Field(
-        default="./data/models", description="Directory for storing trained model checkpoints"
+        default="./data/models", description="Legacy alias for MODEL_DIR"
     )
     ENABLE_GPU: bool = Field(default=True, description="Enable GPU acceleration for PyTorch models")
     INFERENCE_BATCH_SIZE: int = Field(default=32, description="Batch size for model inference")

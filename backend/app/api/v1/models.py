@@ -26,8 +26,8 @@ from app.schemas.monitor import (
     WeightsHistoryResponse,
 )
 
-# Directory where model artefacts and optional back‑test metrics live
-MODEL_DIR = Path(__file__).resolve().parents[4] / "data" / "models"
+# Canonical model directory from artifact_store
+from app.core.artifact_store import MODEL_DIR
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/monitor", tags=["monitoring"])
@@ -46,14 +46,7 @@ def get_dynamic_ensemble_weights() -> dict[str, float]:
             raise ValueError("No coefficients found")
     except Exception as exc:
         logger.warning("Failed to load EnsembleMetaLearner: %s", exc)
-        return {
-            "xgboost": 0.25,
-            "hmm_garch": 0.15,
-            "tft": 0.20,
-            "lstm_attn": 0.20,
-            "gnn": 0.10,
-            "pattern": 0.10,
-        }
+        return {}
 
     raw = {
         "xgboost": coefs.get("xgboost", 0.0),
@@ -115,9 +108,9 @@ def _compute_model_metrics_from_rows(
     if total == 0:
         return None
     hit_rate = Decimal(str(round((tp + tn) / total, 4)))
-    precision = tp / (tp + fp) if (tp + fp) else 0.5
-    recall = tp / (tp + fn) if (tp + fn) else 0.5
-    f1 = (2 * precision * recall) / (precision + recall) if (precision + recall) else 0.5
+    precision = tp / (tp + fp) if (tp + fp) else 0.0
+    recall = tp / (tp + fn) if (tp + fn) else 0.0
+    f1 = (2 * precision * recall) / (precision + recall) if (precision + recall) else 0.0
     rmse = float(np.sqrt(np.mean(sq_err)))
     return ModelAccuracyMetrics(
         model_name=model_name,
@@ -337,11 +330,21 @@ async def get_drift_detection(db: AsyncSession = Depends(get_db)) -> DriftRespon
     else:
         return DriftResponse(models=[], overall_drift_detected=False, generated_at=now)
 
-    # Last retraining timestamp derived from XGBoost artefact
-    xgb_path = MODEL_DIR / "xgboost_RELIANCE.NS.pkl"
-    if xgb_path.is_file():
+    # Last retraining timestamp derived from the most recently trained XGBoost artefact
+    xgb_candidates = sorted(
+        MODEL_DIR.glob("xgboost_*.pkl"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not xgb_candidates:
+        xgb_candidates = sorted(
+            MODEL_DIR.glob("xgboost_*.ubj"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    if xgb_candidates:
         try:
-            last_retrain = datetime.fromtimestamp(xgb_path.stat().st_mtime, UTC)
+            last_retrain = datetime.fromtimestamp(xgb_candidates[0].stat().st_mtime, UTC)
         except Exception:
             last_retrain = now
     else:

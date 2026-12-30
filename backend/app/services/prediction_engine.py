@@ -21,9 +21,9 @@ import numpy as np
 import pandas as pd
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
-logger = logging.getLogger(__name__)
+from app.core.artifact_store import MODEL_DIR
 
-MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Shared in-flight prediction tasks
@@ -310,18 +310,25 @@ def compute_kelly_fraction(symbol: str, signal: float, confidence: float) -> flo
       b = payoff ratio (avg win / avg loss)
       q = 1 - p
     """
-    # Load measured walk-forward backtest statistics for Kelly calculation
-    p, b = 0.54, 1.05  # Safe conservative defaults
+    # Load measured walk-forward backtest statistics for Kelly calculation.
+    # Never fabricate a positive-edge default (e.g., p=0.54, b=1.05) when unmeasured.
     stats_path = MODEL_DIR / f"xgboost_backtest_{symbol.upper()}.json"
+    if not stats_path.exists():
+        return 0.0
 
-    if stats_path.exists():
-        try:
-            with open(stats_path) as f:
-                stats = json.load(f)
-            p = stats.get("win_rate", p)
-            b = stats.get("payoff_ratio", b)
-        except Exception as e:
-            logger.warning(f"Failed to load backtest metrics for Kelly: {e}")
+    try:
+        with open(stats_path) as f:
+            stats = json.load(f)
+        p = stats.get("win_rate")
+        b = stats.get("payoff_ratio")
+    except Exception as e:
+        logger.warning(f"Failed to load backtest metrics for Kelly: {e}")
+        return 0.0
+
+    if p is None or b is None or float(b) <= 0:
+        return 0.0
+    p = float(p)
+    b = float(b)
 
     q = 1.0 - p
     # Kelly sizing formula
@@ -426,25 +433,19 @@ def build_ensemble_signal_sync(
         )
         regime_info = {
             "regime": "SIDEWAYS",
-            "bull_prob": 0.33,
-            "bear_prob": 0.33,
-            "regime_confidence": 0.33,
+            "bull_prob": None,
+            "bear_prob": None,
+            "regime_confidence": 0.0,
             "hmm_used": False,
-            "conditional_vol": 0.015,
-            "vol_forecast_5d": 0.015,
-            "vol_forecast_21d": 0.05,
-            "regime_variance": 0.0,
+            "conditional_vol": None,
+            "vol_forecast_5d": None,
+            "vol_forecast_21d": None,
+            "regime_variance": None,
             "transition_matrix": None,
         }
-    regime_state = 0
-    if regime_info["regime"] == "BULL":
-        regime_state = 0
-    elif regime_info["regime"] == "BEAR":
-        regime_state = 1
-    elif regime_info["regime"] == "SIDEWAYS":
-        regime_state = 2
-    elif regime_info["regime"] == "CRISIS":
-        regime_state = 3
+    from app.core.regime import regime_index_from_label
+
+    regime_state = regime_index_from_label(regime_info.get("regime"), default=0)
 
     # Define model lists
     model_names = ["tft", "hmm_garch", "gnn", "lstm_attention", "xgboost"]
@@ -837,7 +838,7 @@ def build_ensemble_signal_sync(
             "bull_prob": regime_info["bull_prob"],
             "bear_prob": regime_info["bear_prob"],
             "regime_confidence": regime_info["regime_confidence"],
-            "hmm_used": True,
+            "hmm_used": bool(regime_info.get("hmm_used", False)),
             "conditional_vol": garch_vol,
             "vol_forecast_5d": garch_vol_5d,
             "vol_forecast_21d": regime_info["vol_forecast_21d"],
@@ -873,8 +874,12 @@ def build_ensemble_signal_sync(
             "status": lstm_status,
         },
         "gnn": {
-            "spillover_risk": gnn_confidence,
-            "embedding_norm": 1.0,
+            "spillover_risk": (
+                float(gnn_res["contagion_score"])
+                if gnn_res is not None and "contagion_score" in gnn_res
+                else None
+            ),
+            "embedding_norm": None,
             "top_correlated_assets": gnn_top_correlated,
             "status": gnn_status,
             "actual_model": "ContagionRiskAnalyzer (formula-based)",  # Not a trained GNN — see gnn/model.py for the real architecture
@@ -1418,7 +1423,7 @@ async def get_full_prediction(
         "message": reasoning_msg,
         "model_version": model_version or "latest",
         "model_versions": _build_model_versions(ensemble),
-        "data_source": "yfinance",
+        "data_source": core.get("data_source", "unknown"),
         **_load_artifact_metadata(symbol),
     }
 

@@ -46,23 +46,24 @@ class QuantileLGBForecaster:
     def save(self) -> None:
         """Save models to disk."""
         os.makedirs(MODEL_DIR, exist_ok=True)
+        from app.core.artifact_integrity import safe_pickle_dump
+
         for q, model in self.models.items():
             path = MODEL_DIR / f"quantile_lgb_q{int(q * 100)}.pkl"
-            with open(path, "wb") as f:
-                pickle.dump(model, f)
+            safe_pickle_dump(model, path)
         logger.info(f"QuantileLGBForecaster models saved to {MODEL_DIR}")
 
     @classmethod
     def load(cls) -> QuantileLGBForecaster:
-        """Load models from disk."""
+        """Load models from disk after verifying SHA-256 manifests."""
+        from app.core.artifact_integrity import safe_pickle_load
+
         forecaster = cls()
         loaded = 0
         for q in forecaster.quantiles:
             path = MODEL_DIR / f"quantile_lgb_q{int(q * 100)}.pkl"
             if os.path.exists(path):
-                with open(path, "rb") as f:
-                    # Trusted local model checkpoint only
-                    forecaster.models[q] = pickle.load(f)  # nosec B301
+                forecaster.models[q] = safe_pickle_load(path)
                 loaded += 1
         if loaded == len(forecaster.quantiles):
             logger.info("QuantileLGBForecaster models loaded successfully.")
@@ -208,16 +209,9 @@ class QuantileLGBForecaster:
         preds = {}
         for q in self.quantiles:
             model = self.models.get(q)
-            if model is not None:
-                preds[q] = float(model.predict(row)[0])
-            else:
-                # Fallbacks if model not fitted
-                if q == 0.1:
-                    preds[q] = -0.015
-                elif q == 0.5:
-                    preds[q] = 0.002
-                else:
-                    preds[q] = 0.015
+            if model is None:
+                raise RuntimeError(f"Quantile model for q={q} is not fitted.")
+            preds[q] = float(model.predict(row)[0])
 
         # Enforce monotonic constraint (p10 <= p50 <= p90)
         p10 = preds[0.1]

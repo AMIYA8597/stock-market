@@ -41,7 +41,9 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
 
         # 1. Fetch OHLCV data
         result = await session.execute(
-            select(OHLCV).where(OHLCV.instrument_id == instrument.id).order_by(OHLCV.timestamp.asc())
+            select(OHLCV)
+            .where(OHLCV.instrument_id == instrument.id, OHLCV.interval == "1d")
+            .order_by(OHLCV.timestamp.asc())
         )
         ohlcv_records = result.scalars().all()
 

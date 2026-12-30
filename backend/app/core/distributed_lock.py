@@ -185,5 +185,5 @@ async def try_pg_advisory_xact_lock(session: Any, name: str) -> bool:
         )
         return bool(res.scalar())
     except Exception as exc:
-        logger.debug("pg_advisory_xact_lock_skipped name=%s err=%s", name, str(exc))
-        return True
+        logger.warning("pg_advisory_xact_lock_failed_closed name=%s err=%s", name, str(exc))
+        return False

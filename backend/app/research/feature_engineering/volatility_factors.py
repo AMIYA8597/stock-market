@@ -50,22 +50,20 @@ class VolatilityFactorsBuilder:
         data["BBP_20_2.0"] = data["BBP_20_2.0"].fillna(0.5)
 
         # 4. GARCH(1,1) Conditional Volatility Forecast
-        # We fit GARCH(1,1) on all returns up to the current point, or fit once for speed.
-        # Fitting once for the entire series is fast and stable.
+        # Fit GARCH strictly on an initial prefix (never the full future series)
+        # and filter forward causally using training-window variance initialization.
         try:
             returns_np = log_ret_filled.values
-            params = fit_garch_11(returns_np)
-            cond_var = garch_conditional_variance(returns_np, params)
+            fit_end = max(30, min(len(returns_np), max(60, int(len(returns_np) * 0.6))))
+            train_slice = returns_np[:fit_end]
+            params = fit_garch_11(train_slice)
+            init_var = float(np.var(train_slice)) if len(train_slice) > 1 else None
+            cond_var = garch_conditional_variance(returns_np, params, init_var=init_var)
             data["garch_vol"] = np.sqrt(cond_var)
 
-            # 1-day ahead conditional volatility forecast for each point:
-            # sigma_{t+1}^2 = omega + alpha * eps_t^2 + beta * sigma_t^2
-            # eps_t is the log return at t.
-            # sigma_t^2 is the conditional variance at t.
             forecast_var = params.omega + params.alpha * (returns_np**2) + params.beta * cond_var
             data["garch_vol_forecast_1d"] = np.sqrt(forecast_var)
         except Exception:
-            # Fallback to rolling standard deviation if GARCH fit fails
             data["garch_vol"] = log_ret_filled.rolling(20).std()
             data["garch_vol_forecast_1d"] = data["garch_vol"]
 

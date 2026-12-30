@@ -97,18 +97,20 @@ class LSTMAttentionClassifier:
 
         X_clean = df[self.features].fillna(0)
         y_clean = y.loc[X_clean.index].values
-        X_scaled = self.scaler.fit_transform(X_clean)
 
-        if len(X_scaled) <= self.seq_len:
+        if len(X_clean) <= self.seq_len:
             logger.warning("Insufficient samples to train LSTM")
             return self
 
-        X_seq, y_seq = self._create_sequences(X_scaled, y_clean)
+        # Fit StandardScaler on the training split ONLY (prevent val distribution leakage)
+        n_seq_total = len(X_clean) - self.seq_len
+        val_size = max(1, int(n_seq_total * 0.15))
+        train_seq_count = max(1, n_seq_total - val_size)
+        scaler_fit_end = min(len(X_clean), train_seq_count + self.seq_len)
+        self.scaler.fit(X_clean.iloc[:scaler_fit_end])
+        X_scaled = self.scaler.transform(X_clean)
 
-        # 15% validation split for early stopping
-        val_size = int(len(X_seq) * 0.15)
-        if val_size == 0:
-            val_size = 1
+        X_seq, y_seq = self._create_sequences(X_scaled, y_clean)
 
         train_size = len(X_seq) - val_size
         X_train, y_train = X_seq[:train_size], y_seq[:train_size]
@@ -144,8 +146,10 @@ class LSTMAttentionClassifier:
                 val_loss = criterion(val_outputs, y_val_tensor).item()
 
             if val_loss < best_val_loss:
+                import copy
+
                 best_val_loss = val_loss
-                best_state = self.model.state_dict()
+                best_state = copy.deepcopy(self.model.state_dict())
                 patience_counter = 0
             else:
                 patience_counter += 1
@@ -211,7 +215,9 @@ class LSTMAttentionClassifier:
         return pd.Series(probs, index=df.index)
 
     def save(self, path: Path | str) -> None:
-        """Save model state dict and settings."""
+        """Save model state dict and settings with SHA-256 manifest."""
+        from app.core.artifact_integrity import safe_pickle_dump
+
         os.makedirs(os.path.dirname(path), exist_ok=True)
         state = {
             "scaler": self.scaler,
@@ -219,18 +225,17 @@ class LSTMAttentionClassifier:
             "seq_len": self.seq_len,
             "model_state_dict": self.model.state_dict() if self.model is not None else None,
         }
-        with open(path, "wb") as f:
-            pickle.dump(state, f)
+        safe_pickle_dump(state, path)
 
     @classmethod
     def load(cls, path: Path | str) -> LSTMAttentionClassifier | None:
-        """Load model state and rebuild LSTMAttentionNet."""
+        """Load model state and rebuild LSTMAttentionNet after SHA-256 verification."""
+        from app.core.artifact_integrity import safe_pickle_load
+
         if not os.path.exists(path):
             return None
         try:
-            with open(path, "rb") as f:
-                # Trusted local model checkpoint only
-                state = pickle.load(f)  # nosec B301
+            state = safe_pickle_load(path)
             inst = cls(seq_len=state["seq_len"])
             inst.scaler = state["scaler"]
             inst.features = state["features"]

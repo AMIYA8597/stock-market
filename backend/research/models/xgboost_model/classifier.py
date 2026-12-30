@@ -180,7 +180,9 @@ class XGBoostDirectionalClassifier:
             return self.get_feature_importances(), 0.5
 
     def save(self, path: Path | str) -> None:
-        """Save model and scaler to a file."""
+        """Save model and scaler to a file with SHA-256 manifest."""
+        from app.core.artifact_integrity import safe_pickle_dump
+
         os.makedirs(os.path.dirname(path), exist_ok=True)
         state = {
             "scaler": self.scaler,
@@ -188,18 +190,17 @@ class XGBoostDirectionalClassifier:
             "model": self.model,
             "base_model": self.base_model,
         }
-        with open(path, "wb") as f:
-            pickle.dump(state, f)
+        safe_pickle_dump(state, path)
 
     @classmethod
     def load(cls, path: Path | str) -> XGBoostDirectionalClassifier | None:
-        """Load model and scaler from a file."""
+        """Load model and scaler from a file after SHA-256 verification."""
+        from app.core.artifact_integrity import safe_pickle_load
+
         if not os.path.exists(path):
             return None
         try:
-            with open(path, "rb") as f:
-                # Trusted local model checkpoint only
-                state = pickle.load(f)  # nosec B301
+            state = safe_pickle_load(path)
 
             inst = cls()
             if isinstance(state, dict) and "model" in state:

@@ -281,8 +281,9 @@ class StrategyBacktester:
         exit_cost = self._compute_cost(
             lots, exit_with_slip, "SELL" if direction == TradeDirection.LONG else "BUY"
         )
+        # Include both entry_cost and exit_cost in net PnL
         total_cost = pos["entry_cost"] + exit_cost
-        pnl_net = pnl_gross - exit_cost
+        pnl_net = pnl_gross - total_cost
 
         # R-multiple
         sl_dist = abs(pos["entry_price"] - pos["stop_loss"])
@@ -395,8 +396,8 @@ class StrategyBacktester:
         sharpe = float(np.mean(excess) / sigma * np.sqrt(252.0)) if sigma > 0 else 0.0
 
         downside = np.minimum(excess, 0.0)
-        downside_std = float(np.std(downside, ddof=1))
-        sortino = float(np.mean(excess) / downside_std * np.sqrt(252.0)) if downside_std > 0 else 0.0
+        downside_dev = float(np.sqrt(np.mean(np.square(downside)))) if len(downside) > 0 else 0.0
+        sortino = float(np.mean(excess) / downside_dev * np.sqrt(252.0)) if downside_dev > 0 else 0.0
 
         return StrategyBacktestResult(
             strategy_name=self.strategy.name,

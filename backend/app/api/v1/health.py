@@ -109,14 +109,11 @@ async def system_audit(
     from app.core.dependencies import require_platform_admin
 
     require_platform_admin(ctx)
-    from pathlib import Path
-
+    from app.core.artifact_store import ARTIFACT_DIR, MODEL_DIR
     from app.core.config import get_settings
     from app.database.redis_client import get_redis_client
 
     settings = get_settings()
-    MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
-    ARTIFACT_DIR = Path(__file__).parent.parent.parent / "data" / "artifacts"
 
     redis_type = "unknown"
     try:

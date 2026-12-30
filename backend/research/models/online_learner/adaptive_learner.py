@@ -54,20 +54,21 @@ class OnlineAdaptiveLearner:
         return float(res.get(True, 0.5))
 
     def save(self, path: Path | str) -> None:
-        """Save the online learner to disk."""
+        """Save the online learner to disk with SHA-256 manifest."""
+        from app.core.artifact_integrity import safe_pickle_dump
+
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            pickle.dump(self, f)
+        safe_pickle_dump(self, path)
 
     @classmethod
     def load(cls, path: Path | str) -> OnlineAdaptiveLearner:
-        """Load the online learner from disk, or return a new instance if missing."""
+        """Load the online learner from disk after SHA-256 verification."""
+        from app.core.artifact_integrity import safe_pickle_load
+
         if not os.path.exists(path):
             return cls()
         try:
-            with open(path, "rb") as f:
-                # Trusted local model checkpoint only
-                return pickle.load(f)  # nosec B301
+            return safe_pickle_load(path)
         except Exception as e:
             logger.error(f"Failed to load OnlineAdaptiveLearner from {path}: {e}")
             return cls()

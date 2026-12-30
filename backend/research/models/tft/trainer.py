@@ -115,12 +115,8 @@ def train_tft(
         epoch_loss = 0.0
         n_batches = 0
 
-        # Shuffle data for better generalization
-        perm = torch.randperm(
-            n, device=device if device.startswith("cuda") else torch.device("cpu")
-        )
-        if device.startswith("cuda"):
-            perm = perm.to(device)
+        # Keep index tensor on the same device as x_hist/x_fut/y before slicing
+        perm = torch.randperm(n, device=x_hist.device)
 
         for start in range(0, n, cfg.batch_size):
             end = min(start + cfg.batch_size, n)

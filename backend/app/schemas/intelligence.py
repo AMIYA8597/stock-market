@@ -113,8 +113,12 @@ class RegimeHistoryPoint(BaseModel):
 class RegimeStatisticsItem(BaseModel):
     state: Literal["BULL", "BEAR", "SIDEWAYS", "CRISIS"]
     avg_duration: float
-    avg_return: float
+    avg_return: float | None = None
     avg_vol: float
+    min_vol: float | None = None
+    max_vol: float | None = None
+    best_return: float | None = None
+    worst_return: float | None = None
     freq: float
 
 

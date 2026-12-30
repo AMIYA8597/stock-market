@@ -1,15 +1,15 @@
-"""Thread-safe circuit breaker, graceful-degradation helpers & jittered backoff.
+"""Unified thread-safe & async-safe circuit breaker, registry, and retry helpers.
 
-Prevents retry storms and cascading worker saturation when upstream market
-data, auth, email, payment, news, or LLM APIs degrade or return 429/5xx errors.
-
-All breakers registered here emit Prometheus state/transition/rejection metrics,
-log structured state transitions, and are included alongside resilience.py
-breakers in ``all_breaker_snapshots()`` for ``/health``.
+Single canonical circuit breaker implementation used by HTTP providers,
+``ProviderManager``, auth, email, payment, news, and LLM integrations.
+All breakers share ONE process-wide registry so health probes and metrics
+never see split-brain state.
 """
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 import random
 import threading
@@ -39,11 +39,7 @@ class CircuitOpenError(RuntimeError):
 
 
 def is_trip_worthy_http_status(status_code: int) -> bool:
-    """Return True when an HTTP status signals upstream trouble (429 or 5xx).
-
-    Client errors such as 400/401/403/404/409/422 are excluded by default so
-    invalid user input or missing symbols do not trip a shared breaker.
-    """
+    """Return True when an HTTP status signals upstream trouble (429 or 5xx)."""
     return status_code == 429 or status_code >= 500
 
 
@@ -79,23 +75,34 @@ def _settings_defaults() -> tuple[int, float]:
 
 
 class CircuitBreaker:
-    """Thread-safe three-state circuit breaker for outbound service calls."""
+    """Three-state circuit breaker supporting both sync and async callers."""
 
     def __init__(
         self,
         name: str,
         *,
         failure_threshold: int = 5,
-        recovery_timeout_seconds: float = 30.0,
+        recovery_timeout_seconds: float | None = None,
+        recovery_timeout: float | None = None,
         half_open_max_calls: int = 1,
+        expected_exceptions: tuple[type[BaseException], ...] = (Exception,),
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        resolved_recovery = (
+            recovery_timeout_seconds
+            if recovery_timeout_seconds is not None
+            else (recovery_timeout if recovery_timeout is not None else 30.0)
+        )
         self.name = name
         self.failure_threshold = max(1, failure_threshold)
-        self.recovery_timeout_seconds = max(0.1, recovery_timeout_seconds)
+        self.recovery_timeout_seconds = max(0.1, float(resolved_recovery))
+        self.recovery_timeout = self.recovery_timeout_seconds
         self.half_open_max_calls = max(1, half_open_max_calls)
+        self.expected_exceptions = expected_exceptions
         self._clock = clock
         self._lock = threading.Lock()
+        self._async_reset_lock: asyncio.Lock | None = None
+        self._async_reset_loop: asyncio.AbstractEventLoop | None = None
         self._state = CircuitState.CLOSED
         self._failure_count = 0
         self._success_count = 0
@@ -105,6 +112,13 @@ class CircuitBreaker:
         self._last_error: str | None = None
         self._half_open_in_flight = 0
         _update_metric(self.name, self._state.value, transitioned=False)
+
+    def _get_async_reset_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._async_reset_lock is None or self._async_reset_loop is not loop:
+            self._async_reset_lock = asyncio.Lock()
+            self._async_reset_loop = loop
+        return self._async_reset_lock
 
     @property
     def state(self) -> CircuitState:
@@ -181,6 +195,20 @@ class CircuitBreaker:
             _record_rejection(self.name)
             raise CircuitOpenError(self.name, remaining)
 
+    async def call[T](self, fn: Callable[[], Awaitable[T]]) -> T:
+        """Execute an async callable under circuit breaker protection."""
+        self.ensure_allowed()
+        try:
+            result = await fn()
+        except BaseException as exc:
+            if isinstance(exc, self.expected_exceptions):
+                self.record_failure(exc)
+            else:
+                self.release_probe()
+            raise
+        self.record_success()
+        return result
+
     def record_success(self) -> None:
         now = self._clock()
         with self._lock:
@@ -211,19 +239,21 @@ class CircuitBreaker:
                 )
 
     def release_probe(self) -> None:
-        """Release a HALF_OPEN probe slot without recording success or failure.
-
-        Used when a call raises a non-trip-worthy exception (e.g. HTTP 404).
-        """
+        """Release a HALF_OPEN probe slot without recording success or failure."""
         with self._lock:
             if self._half_open_in_flight > 0:
                 self._half_open_in_flight -= 1
 
     def reset(self) -> None:
-        """Manually close the breaker and clear failure counters."""
+        """Thread-safely close the breaker and clear failure counters."""
         with self._lock:
             self._transition_locked(CircuitState.CLOSED, now=self._clock(), reason="manual_reset")
             self._last_error = None
+
+    async def areset(self) -> None:
+        """Async-safe reset guarded by a per-loop ``asyncio.Lock`` and thread lock."""
+        async with self._get_async_reset_lock():
+            self.reset()
 
     def snapshot(self) -> dict[str, Any]:
         """Return JSON-serializable state snapshot for ``/health`` and diagnostics."""
@@ -249,25 +279,20 @@ class CircuitBreaker:
 _REGISTRY_LOCK = threading.Lock()
 _REGISTRY: dict[str, CircuitBreaker] = {}
 
-_STATE_SEVERITY = {
-    CircuitState.CLOSED.value: 0,
-    CircuitState.HALF_OPEN.value: 1,
-    CircuitState.OPEN.value: 2,
-}
-
 
 def get_circuit_breaker(
     name: str,
     *,
     failure_threshold: int | None = None,
     recovery_timeout_seconds: float | None = None,
+    recovery_timeout: float | None = None,
+    half_open_max_calls: int = 1,
+    expected_exceptions: tuple[type[BaseException], ...] = (Exception,),
 ) -> CircuitBreaker:
-    """Get or create a named process-wide circuit breaker.
-
-    When thresholds are omitted, defaults come from
-    ``Settings.CIRCUIT_BREAKER_FAILURE_THRESHOLD`` and
-    ``Settings.CIRCUIT_BREAKER_RECOVERY_SECONDS``.
-    """
+    """Get or create a named process-wide circuit breaker in the single canonical registry."""
+    resolved_recovery = (
+        recovery_timeout_seconds if recovery_timeout_seconds is not None else recovery_timeout
+    )
     with _REGISTRY_LOCK:
         breaker = _REGISTRY.get(name)
         if breaker is None:
@@ -278,11 +303,54 @@ def get_circuit_breaker(
                 if failure_threshold is None
                 else failure_threshold,
                 recovery_timeout_seconds=default_recovery
-                if recovery_timeout_seconds is None
-                else recovery_timeout_seconds,
+                if resolved_recovery is None
+                else resolved_recovery,
+                half_open_max_calls=half_open_max_calls,
+                expected_exceptions=expected_exceptions,
             )
             _REGISTRY[name] = breaker
         return breaker
+
+
+class CircuitBreakerRegistry:
+    """Compatibility facade backed by the single canonical module registry."""
+
+    def get_or_create(
+        self,
+        name: str,
+        *,
+        failure_threshold: int | None = None,
+        recovery_timeout: float | None = None,
+        recovery_timeout_seconds: float | None = None,
+        half_open_max_calls: int = 1,
+        expected_exceptions: tuple[type[BaseException], ...] = (Exception,),
+    ) -> CircuitBreaker:
+        return get_circuit_breaker(
+            name,
+            failure_threshold=failure_threshold,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            recovery_timeout=recovery_timeout,
+            half_open_max_calls=half_open_max_calls,
+            expected_exceptions=expected_exceptions,
+        )
+
+    def snapshots(self) -> dict[str, dict[str, Any]]:
+        return breaker_snapshots()
+
+    def reset_all(self) -> None:
+        reset_all_breakers()
+
+    async def areset_all(self) -> None:
+        with _REGISTRY_LOCK:
+            breakers = list(_REGISTRY.values())
+        for breaker in breakers:
+            await breaker.areset()
+
+    def clear(self) -> None:
+        clear_breakers()
+
+
+circuit_breakers = CircuitBreakerRegistry()
 
 
 def call_with_breaker[T](
@@ -330,8 +398,6 @@ async def async_call_with_breaker[T](
     expected_exceptions: tuple[type[BaseException], ...] = (Exception,),
 ) -> T:
     """Execute an async callable under a named circuit breaker with optional fallback."""
-    import inspect
-
     breaker = get_circuit_breaker(
         name,
         failure_threshold=failure_threshold,
@@ -360,47 +426,19 @@ async def async_call_with_breaker[T](
 
 
 def breaker_snapshots() -> dict[str, dict[str, Any]]:
-    """Return snapshots of all breakers registered in this module."""
+    """Return snapshots of all breakers registered in the canonical registry."""
     with _REGISTRY_LOCK:
         items = list(_REGISTRY.items())
     return {name: breaker.snapshot() for name, breaker in sorted(items)}
 
 
 def all_breaker_snapshots() -> dict[str, dict[str, Any]]:
-    """Return a unified snapshot across both circuit_breaker and resilience registries.
-
-    When the same breaker name appears in both registries (e.g. a provider
-    tracked by both ``ProviderManager`` and its HTTP source), the entry with the
-    more severe state (``open`` > ``half_open`` > ``closed``) wins and failure
-    / rejection totals are preserved.
-    """
-    merged = breaker_snapshots()
-    try:
-        from app.core.resilience import circuit_breakers as resilience_registry
-
-        for name, snap in resilience_registry.snapshots().items():
-            existing = merged.get(name)
-            if existing is None:
-                merged[name] = snap
-                continue
-            existing_sev = _STATE_SEVERITY.get(existing.get("state", "closed"), 0)
-            snap_sev = _STATE_SEVERITY.get(snap.get("state", "closed"), 0)
-            winner = dict(snap if snap_sev >= existing_sev else existing)
-            other = existing if snap_sev >= existing_sev else snap
-            winner["total_failures"] = max(
-                int(winner.get("total_failures", 0)), int(other.get("total_failures", 0))
-            )
-            winner["total_rejections"] = max(
-                int(winner.get("total_rejections", 0)), int(other.get("total_rejections", 0))
-            )
-            merged[name] = winner
-    except Exception:
-        pass
-    return dict(sorted(merged.items()))
+    """Return snapshots of all breakers from the single canonical registry."""
+    return breaker_snapshots()
 
 
 def reset_all_breakers() -> None:
-    """Reset all breakers in this module."""
+    """Reset all breakers in the canonical registry."""
     with _REGISTRY_LOCK:
         breakers = list(_REGISTRY.values())
     for breaker in breakers:
@@ -408,7 +446,7 @@ def reset_all_breakers() -> None:
 
 
 def clear_breakers() -> None:
-    """Remove all breakers from this module (intended for tests)."""
+    """Remove all breakers from the canonical registry (intended for tests)."""
     with _REGISTRY_LOCK:
         _REGISTRY.clear()
 
@@ -422,3 +460,34 @@ def exponential_backoff_with_jitter(
     """Full-jitter exponential backoff delay (seconds) to avoid synchronized retry waves."""
     raw = min(cap_seconds, base_seconds * (2 ** max(0, attempt)))
     return random.uniform(raw * 0.25, raw)
+
+
+async def retry_async[T](
+    fn: Callable[[], Awaitable[T]],
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 0.25,
+    max_delay: float = 4.0,
+    jitter: float = 0.25,
+    retryable: Callable[[BaseException], bool] | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> T:
+    """Run an async operation with bounded exponential backoff and jitter."""
+    attempts = max(1, max_attempts)
+    last_exc: BaseException | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return await fn()
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            last_exc = exc
+            can_retry = attempt < attempts and (retryable(exc) if retryable else True)
+            if not can_retry:
+                raise
+            delay = min(max_delay, base_delay * (2 ** (attempt - 1)))
+            if jitter > 0:
+                delay += random.uniform(0.0, delay * jitter)
+            await sleep(delay)
+    assert last_exc is not None
+    raise last_exc

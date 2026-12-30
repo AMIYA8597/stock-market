@@ -38,7 +38,7 @@ def tft_infer(
 
     **Example:**
         >>> model = TemporalFusionTransformer(n_features=5, feature_dim=8, horizon=21)
-        >>> model.load_state_dict(torch.load('best_model.pt'))
+        >>> model.load_state_dict(torch.load('best_model.pt', weights_only=True))
         >>> x_h = torch.randn(32, 60, 5, 8)
         >>> x_f = torch.randn(32, 21, 5, 8)
         >>> pred, attn = tft_infer(model, x_h, x_f, device='cuda')

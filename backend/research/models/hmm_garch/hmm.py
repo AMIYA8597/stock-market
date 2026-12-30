@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import gammaln, psi
+from scipy.special import gammaln, polygamma, psi
 
 _EPS = 1e-12
 
@@ -94,8 +94,9 @@ class StudentTHMM:
     def _forward(
         self, log_b: np.ndarray, b: np.ndarray | None = None
     ) -> tuple[np.ndarray, np.ndarray, float]:
+        row_max = np.max(log_b, axis=1)
         if b is None:
-            b = self._scaled_emissions(log_b)
+            b = np.exp(log_b - row_max[:, None])
         t_steps, k_states = b.shape
         alpha_hat = np.zeros((t_steps, k_states))
         c = np.zeros(t_steps)
@@ -111,7 +112,8 @@ class StudentTHMM:
             c[t] = ct
             alpha_hat[t] = alpha / ct
 
-        log_likelihood = float(np.sum(np.log(c + _EPS)))
+        # Add back the per-step row_max removed during scaling so EM log-likelihood is exact
+        log_likelihood = float(np.sum(np.log(c + _EPS) + row_max))
         return alpha_hat, c, log_likelihood
 
     def _backward(
@@ -155,20 +157,27 @@ class StudentTHMM:
     def _update_nu_newton(
         self, returns: np.ndarray, gamma_k: np.ndarray, mu: float, sigma2: float, nu0: float
     ) -> float:
-        """Update Student-t degrees of freedom via Newton steps."""
+        """Update Student-t degrees of freedom via Newton-Raphson with exact trigamma Hessian."""
         nu = max(float(nu0), 2.1)
         z2 = ((returns - mu) ** 2) / max(float(sigma2), _EPS)
-        w_sum = np.sum(gamma_k) + _EPS
+        w_sum = float(np.sum(gamma_k)) + _EPS
 
         for _ in range(10):
             term = np.log1p(z2 / nu) - (z2 / (nu + z2))
+            # First derivative of Q(nu)
             g = (
-                0.5 * (np.log(nu / 2.0) + 1.0 - psi(nu / 2.0))
-                - 0.5 * np.sum(gamma_k * term) / w_sum
+                0.5 * (np.log(nu / 2.0) + 1.0 - float(psi(nu / 2.0)))
+                - 0.5 * float(np.sum(gamma_k * term)) / w_sum
             )
-            h = 0.5 / nu - 0.25 * float(psi((nu + 1e-8) / 2.0) - psi(nu / 2.0))
-            step = g / (h if abs(h) > 1e-8 else np.sign(h) * 1e-8 + 1e-8)
+            # Second derivative using exact trigamma polygamma(1, nu/2)
+            # d/dnu [log(nu/2) - psi(nu/2)] = 1/nu - 0.5 * psi_1(nu/2)
+            h = 0.5 / nu - 0.25 * float(polygamma(1, nu / 2.0))
+            if abs(h) < 1e-8:
+                break
+            step = float(np.clip(g / h, -10.0, 10.0))
             nu = float(np.clip(nu - step, 2.1, 200.0))
+            if abs(step) < 1e-4:
+                break
 
         return nu
 

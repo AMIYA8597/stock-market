@@ -96,9 +96,11 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
                 )
                 continue
 
+            norm_symbol = MarketDataService._normalize_symbol(symbol)
             pos_res = await db.execute(
                 select(PaperPosition).where(
-                    PaperPosition.user_id == setting.user_id, PaperPosition.symbol == symbol
+                    PaperPosition.user_id == setting.user_id,
+                    PaperPosition.symbol.in_({symbol, norm_symbol}),
                 )
             )
             existing = pos_res.scalar_one_or_none()
@@ -144,7 +146,11 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
                     if price <= 0:
                         skipped.append({"symbol": symbol, "reason": "invalid quote price"})
                         continue
-                    risk_amount = float(wallet.balance) * float(setting.risk_per_trade_pct)
+                    available_cash = max(
+                        0.0,
+                        float(wallet.balance) - float(getattr(wallet, "locked_margin", 0.0) or 0.0),
+                    )
+                    risk_amount = available_cash * float(setting.risk_per_trade_pct)
                     quantity = math.floor(risk_amount / price)
                     if quantity < 1:
                         skipped.append({"symbol": symbol, "reason": "sized quantity below 1 share"})

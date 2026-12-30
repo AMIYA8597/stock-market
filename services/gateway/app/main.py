@@ -654,7 +654,16 @@ async def readiness():
 
 
 @app.get("/metrics", include_in_schema=False)
-async def metrics() -> Response:
+async def metrics(request: Request) -> Response:
+    token = (os.getenv("METRICS_TOKEN") or "").strip()
+    env = (os.getenv("ENVIRONMENT") or "development").strip().lower()
+    if env == "production" and not token:
+        return JSONResponse(status_code=503, content={"detail": "Metrics token not configured"})
+    if token:
+        auth = request.headers.get("authorization", "")
+        candidate = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-metrics-token", "").strip()
+        if not candidate or not secrets.compare_digest(candidate, token):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     return Response(content=_render_gateway_metrics(), media_type="text/plain; version=0.0.4")
 
 

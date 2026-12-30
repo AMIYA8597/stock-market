@@ -29,8 +29,24 @@ logger = get_logger(__name__)
 # Single canonical local fallback directory: <repo>/backend/data
 BACKEND_ROOT: Final[Path] = Path(__file__).resolve().parent.parent.parent
 CANONICAL_DATA_DIR: Final[Path] = BACKEND_ROOT / "data"
-CANONICAL_MODEL_DIR: Final[Path] = CANONICAL_DATA_DIR / "models"
+
+
+def get_model_dir() -> Path:
+    """Return the single canonical model directory, honoring ``settings.MODEL_DIR``."""
+    try:
+        configured = (get_settings().MODEL_DIR or "").strip()
+    except Exception:
+        configured = ""
+    if configured:
+        candidate = Path(configured)
+        return candidate.resolve() if candidate.is_absolute() else (BACKEND_ROOT / candidate).resolve()
+    return CANONICAL_DATA_DIR / "models"
+
+
+MODEL_DIR: Path = get_model_dir()
+CANONICAL_MODEL_DIR: Final[Path] = MODEL_DIR
 CANONICAL_ARTIFACT_DIR: Final[Path] = CANONICAL_DATA_DIR / "artifacts"
+ARTIFACT_DIR: Final[Path] = CANONICAL_ARTIFACT_DIR
 
 DEFAULT_ARTIFACT_BUCKET: Final[str] = os.getenv("ARTIFACT_STORAGE_BUCKET", "ml-artifacts")
 ONLINE_STATE_TTL_SECONDS: Final[int] = 7 * 86400  # 7 days

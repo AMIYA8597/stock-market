@@ -63,8 +63,8 @@ def compute_loss(out, y, z_I, z_S, alpha, aux_weight=0.1, entropy_weight=0.01):
     # (assuming we have linear layers for them, omitted for brevity, so mock loss here)
     aux_loss = 0 # F.binary_cross_entropy(...)
     
-    # Gate entropy to encourage diversity
+    # Gate entropy: subtract entropy to MAXIMIZE diversity (encourage non-degenerate weighting)
     h_ent = -torch.mean(torch.sum(alpha * torch.log(alpha + 1e-8), dim=1))
-    
-    return bce + aux_weight * aux_loss + entropy_weight * h_ent
+
+    return bce + aux_weight * aux_loss - entropy_weight * h_ent
 

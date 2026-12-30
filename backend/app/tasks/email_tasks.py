@@ -114,11 +114,15 @@ def send_email_task(
     try:
         return asyncio.run(_deliver_email_job(job_id, to_email, template, payload, attempt=attempt))
     except Exception as exc:
-        is_final = attempt > int(self.max_retries or 0)
+        from app.tasks.base import TRANSIENT_EXCEPTIONS
+
+        is_transient = isinstance(exc, TRANSIENT_EXCEPTIONS)
+        is_final = (not is_transient) or attempt > int(self.max_retries or 0)
+        next_status = ("failed" if not is_transient else "dead_letter") if is_final else "retrying"
         asyncio.run(
             _update_job_record(
                 job_id,
-                status="dead_letter" if is_final else "retrying",
+                status=next_status,
                 last_error=f"{type(exc).__name__}: {exc}"[:1000],
                 attempts=attempt,
                 redact_payload=is_final,

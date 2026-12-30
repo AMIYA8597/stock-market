@@ -52,102 +52,22 @@ def _is_nse_equity(item: dict) -> bool:
 
 
 async def _sync_upstox_instruments_async(create_missing: bool = True) -> dict:
+    from app.services.instrument_seeder import upsert_instruments_from_rows
+
     instruments = await _fetch_upstox_nse_instruments()
     equities = [item for item in instruments if _is_nse_equity(item)]
 
-    matched = 0
-    skipped_no_instrument = 0
-    already_aliased = 0
-    created_instruments = 0
-
     async for session in get_db():
-        result = await session.execute(select(Exchange).where(Exchange.code == "NSE"))
-        exchange = result.scalar_one_or_none()
-        if not exchange:
-            exchange = Exchange(
-                code="NSE", name="National Stock Exchange", country="IN", timezone="Asia/Kolkata"
-            )
-            session.add(exchange)
-            await session.flush()
-
-        # Batch-load existing instruments and Upstox aliases once to avoid 2N+1 queries.
-        symbols = {
-            item.get("trading_symbol") or item.get("tradingsymbol")
-            for item in equities
-            if item.get("trading_symbol") or item.get("tradingsymbol")
-        }
-        keys = {item.get("instrument_key") for item in equities if item.get("instrument_key")}
-
-        existing_instruments: dict[str, Instrument] = {}
-        if symbols:
-            inst_rows = await session.execute(
-                select(Instrument).where(Instrument.canonical_symbol.in_(symbols))
-            )
-            existing_instruments = {inst.canonical_symbol: inst for inst in inst_rows.scalars().all()}
-
-        existing_alias_keys: set[str] = set()
-        if keys:
-            alias_rows = await session.execute(
-                select(InstrumentAlias.provider_symbol).where(
-                    InstrumentAlias.provider == "upstox",
-                    InstrumentAlias.provider_symbol.in_(keys),
-                )
-            )
-            existing_alias_keys = set(alias_rows.scalars().all())
-
-        for item in equities:
-            trading_symbol = item.get("trading_symbol") or item.get("tradingsymbol")
-            instrument_key = item.get("instrument_key")
-            if not trading_symbol or not instrument_key:
-                continue
-
-            instrument = existing_instruments.get(trading_symbol)
-
-            if not instrument:
-                if not create_missing:
-                    skipped_no_instrument += 1
-                    continue
-                instrument = Instrument(
-                    canonical_symbol=trading_symbol,
-                    display_name=item.get("name") or trading_symbol,
-                    exchange_id=exchange.id,
-                    market_segment="EQ",
-                    asset_class="equity",
-                    isin=item.get("isin"),
-                    is_active=True,
-                )
-                session.add(instrument)
-                await session.flush()
-                existing_instruments[trading_symbol] = instrument
-                created_instruments += 1
-
-            if instrument_key in existing_alias_keys:
-                already_aliased += 1
-                continue
-
-            session.add(
-                InstrumentAlias(
-                    instrument_id=instrument.id,
-                    provider="upstox",
-                    alias_type="instrument_key",
-                    provider_symbol=instrument_key,
-                    is_primary=True,
-                )
-            )
-            existing_alias_keys.add(instrument_key)
-            matched += 1
-
+        summary = await upsert_instruments_from_rows(
+            session,
+            exchange_code="NSE",
+            items=equities,
+            create_missing=create_missing,
+        )
         await session.commit()
 
-    result = {
-        "total_upstox_equities": len(equities),
-        "new_aliases_created": matched,
-        "already_aliased": already_aliased,
-        "new_instruments_created": created_instruments,
-        "skipped_no_instrument": skipped_no_instrument,
-    }
-    logger.info(f"upstox_instrument_sync_complete {result}")
-    return result
+    logger.info(f"upstox_instrument_sync_complete {summary}")
+    return summary
 
 
 @shared_task(name="market_data.sync_upstox_instruments")

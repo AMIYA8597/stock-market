@@ -89,16 +89,41 @@ def sharpe_inference(returns: np.ndarray, risk_free: float = 0.0) -> tuple[float
     return sr * np.sqrt(252), p_value, (ci_lower * np.sqrt(252), ci_upper * np.sqrt(252))
 
 
-def deflated_sharpe_ratio(sharpe: float, n_trials: int, variance_trials: float = 1.0) -> float:
-    """Deflated Sharpe Ratio adjusting for multiple testing."""
-    if n_trials <= 1:
-        return sharpe
+def deflated_sharpe_ratio(
+    sharpe: float,
+    n_trials: int,
+    variance_trials: float = 1.0,
+    *,
+    n_obs: int = 252,
+    skew: float = 0.0,
+    kurt: float = 3.0,
+) -> float:
+    """Probabilistic Deflated Sharpe Ratio (Bailey & López de Prado, 2014).
 
-    em = np.sqrt(2 * np.log(n_trials)) + (np.euler_gamma / np.sqrt(2 * np.log(n_trials)))
-    std_sr = np.sqrt(variance_trials)
-    expected_max = std_sr * em
+    Returns the probability in [0, 1] that the observed Sharpe ratio exceeds
+    the expected maximum Sharpe ratio under *n_trials* independent tests.
+    """
+    n_t = max(1, int(n_trials))
+    if n_t <= 1:
+        sr_star = 0.0
+    else:
+        log_n = max(np.log(n_t), 1e-12)
+        sr_star = float(
+            np.sqrt(max(variance_trials, 0.0))
+            * (
+                (1.0 - np.euler_gamma) * stats.norm.ppf(1.0 - 1.0 / n_t)
+                + np.euler_gamma * stats.norm.ppf(1.0 - 1.0 / (n_t * np.e))
+            )
+        )
+        if not np.isfinite(sr_star):
+            sr_star = float(
+                np.sqrt(max(variance_trials, 0.0))
+                * (np.sqrt(2.0 * log_n) + np.euler_gamma / np.sqrt(2.0 * log_n))
+            )
 
-    return sharpe - expected_max
+    denom_sq = max(1e-12, 1.0 - skew * sharpe + ((kurt - 1.0) / 4.0) * (sharpe**2))
+    z = (sharpe - sr_star) * np.sqrt(max(n_obs - 1, 1)) / np.sqrt(denom_sq)
+    return float(stats.norm.cdf(z))
 
 
 def min_backtest_length_days():

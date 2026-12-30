@@ -119,21 +119,53 @@ def _get_sync_engine():
     return _SYNC_ENGINE
 
 
+def _extract_prediction_fields(prediction: dict) -> tuple[float | None, float | None, float | None, str | None, str]:
+    """Read actual keys returned by ``prediction_engine.get_full_prediction``."""
+    ensemble = prediction.get("ensemble") if isinstance(prediction.get("ensemble"), dict) else {}
+    raw_sig = ensemble.get("raw_ensemble")
+    if raw_sig is None:
+        raw_sig = prediction.get("ensemble_signal")
+    confidence = ensemble.get("confidence")
+    if confidence is None:
+        confidence = prediction.get("confidence")
+    quantile = prediction.get("quantile") if isinstance(prediction.get("quantile"), dict) else {}
+    p50 = quantile.get("p50_return")
+    if p50 is None:
+        p50 = prediction.get("expected_return_pct")
+    regime = prediction.get("regime")
+    if isinstance(regime, dict):
+        regime = regime.get("regime") or regime.get("state")
+    source = str(prediction.get("data_source") or "unknown")
+    return (
+        float(raw_sig) if raw_sig is not None else None,
+        float(p50) if p50 is not None else None,
+        float(confidence) if confidence is not None else None,
+        str(regime) if regime is not None else None,
+        source,
+    )
+
+
 def _store_prediction(symbol: str, prediction: dict) -> None:
-    """Store prediction in the database using a reused pooled engine."""
+    """Store prediction in the database using actual ``MLPrediction`` ORM columns."""
+    from sqlalchemy import select
     from sqlalchemy.orm import Session
 
+    from app.models.instrument import Instrument
     from app.models.prediction import MLPrediction
 
+    raw_signal, p50_return, _conf, _regime, _source = _extract_prediction_fields(prediction)
     engine = _get_sync_engine()
 
     with Session(engine) as session:
+        inst = session.execute(
+            select(Instrument.id).where(Instrument.canonical_symbol == symbol.upper().strip())
+        ).scalar_one_or_none()
         record = MLPrediction(
-            symbol=symbol,
+            symbol_id=inst,
             model_name="ensemble_v1",
             time=datetime.now(UTC),
-            raw_signal=prediction.get("ensemble_signal", 0.0),
-            p50_return=prediction.get("expected_return_pct", 0.0),
+            raw_signal=raw_signal,
+            p50_return=p50_return,
         )
         session.add(record)
         session.commit()
@@ -146,15 +178,16 @@ def _broadcast_prediction(symbol: str, prediction: dict) -> None:
 
         from app.core.websocket_manager import ws_manager
 
+        raw_signal, _p50, confidence, regime, source = _extract_prediction_fields(prediction)
         payload = {
             "type": "prediction",
             "symbol": symbol,
             "data": {
-                "signal": prediction.get("ensemble_signal"),
-                "confidence": prediction.get("confidence"),
-                "regime": prediction.get("regime"),
+                "signal": raw_signal,
+                "confidence": confidence,
+                "regime": regime,
                 "timestamp": datetime.now(UTC).isoformat(),
-                "data_source": prediction.get("data_source", "yfinance"),
+                "data_source": source,
             },
         }
         asyncio.run(ws_manager.broadcast(f"market:{symbol}", payload))

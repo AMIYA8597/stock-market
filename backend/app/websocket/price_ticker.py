@@ -29,15 +29,7 @@ _LEADER_LOCK: RedisDistributedLock | None = None
 _MAX_SYMBOLS_PER_CYCLE = 250
 
 
-def is_market_hours() -> bool:
-    """Check if Indian stock market is open (9:15 AM - 3:30 PM IST, Mon-Fri)."""
-    ist = timezone(timedelta(hours=5, minutes=30))
-    now = datetime.now(ist)
-    if now.weekday() >= 5:
-        return False
-    market_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
-    market_close = now.replace(hour=15, minute=30, second=0, microsecond=0)
-    return market_open <= now <= market_close
+from app.services.market_status import is_market_hours
 
 
 def _compute_indicators_sync(

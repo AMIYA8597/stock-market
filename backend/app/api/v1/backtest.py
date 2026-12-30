@@ -140,19 +140,18 @@ async def post_backtest_run(
         db.add(new_job)
         await db.commit()
 
-        # Trigger Celery task, or run as background async task if Celery broker is unreachable
+        # Dispatch to the dedicated Celery backtest queue (never run in-process
+        # via asyncio.create_task where a heavy run could OOM the API pod).
         try:
             run_backtest_job_task.delay(str(job_id))
-        except Exception:
-            import asyncio
-
-            from app.tasks.backtest_tasks import run_backtest_async
-
-            # Keep a strong reference: the event loop only holds weak references
-            # to tasks, so an unreferenced task can be garbage-collected mid-run.
-            task = asyncio.create_task(run_backtest_async(str(job_id)))
-            _BACKGROUND_TASKS.add(task)
-            task.add_done_callback(_BACKGROUND_TASKS.discard)
+        except Exception as broker_exc:
+            new_job.status = "FAILED"
+            new_job.results = {"error": f"Backtest queue unavailable: {broker_exc}"}
+            await db.commit()
+            raise HTTPException(
+                status_code=503,
+                detail="Backtest worker queue is temporarily unavailable. Please retry shortly.",
+            ) from broker_exc
 
         days = max((request.date_to - request.date_from).days, 1)
         estimate = min(3600, 30 + len(request.universe) * days // 20)

@@ -325,6 +325,10 @@ class ConnectionManager:
 
         if dead:
             for ws in dead:
+                try:
+                    await ws.close(code=1008)
+                except Exception:
+                    pass
                 await self.disconnect(ws)
 
     async def send_personal(self, websocket: WebSocket, data: Any) -> None:

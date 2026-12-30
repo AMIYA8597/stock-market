@@ -163,7 +163,7 @@ async def startup_events() -> dict[str, Any]:
             # reasoning as price_ticker above; production-only.
             if run_workers:
                 try:
-                    from app.workers.alert_evaluator import evaluator as alert_evaluator
+                    from app.tasks.alert_tasks import evaluator as alert_evaluator
 
                     await alert_evaluator.start()
                     if alert_evaluator._task:

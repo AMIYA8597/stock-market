@@ -66,6 +66,15 @@ async def process_payment_event_by_id(event_id: str) -> dict[str, Any]:
             sub = sub_res.scalar_one_or_none()
             if sub is not None:
                 sub.status = target_status
+                if event_type in ("subscription.activated", "subscription.charged"):
+                    current_end_ts = sub_entity.get("current_end") if isinstance(sub_entity, dict) else None
+                    if current_end_ts:
+                        sub.current_period_end = datetime.fromtimestamp(float(current_end_ts), tz=UTC)
+                    else:
+                        now_utc = datetime.now(UTC)
+                        base = getattr(sub, "current_period_end", None)
+                        base = base if isinstance(base, datetime) and base > now_utc else now_utc
+                        sub.current_period_end = base + timedelta(days=30)
                 invalidated_org_id = str(sub.organization_id)
                 audit.processing_status = "processed"
                 audit.error_message = None
@@ -118,11 +127,15 @@ def process_payment_webhook_event(self: RetryingDLQTask, event_id: str) -> dict[
     try:
         return asyncio.run(process_payment_event_by_id(event_id))
     except Exception as exc:
-        is_final = attempt > int(self.max_retries or 0)
+        from app.tasks.base import TRANSIENT_EXCEPTIONS
+
+        is_transient = isinstance(exc, TRANSIENT_EXCEPTIONS)
+        is_final = (not is_transient) or attempt > int(self.max_retries or 0)
+        next_status = ("failed" if not is_transient else "dead_letter") if is_final else "pending"
         asyncio.run(
             _mark_payment_event_status(
                 event_id,
-                "dead_letter" if is_final else "pending",
+                next_status,
                 f"{type(exc).__name__}: {exc}",
             )
         )

@@ -33,25 +33,26 @@ class EnsembleMetaLearner:
         self.coefficients: dict[str, float] | None = None
 
     def save(self, path: Path | str | None = None) -> None:
-        """Serialize meta-learner instance to disk."""
+        """Serialize meta-learner instance to disk with SHA-256 manifest."""
+        from app.core.artifact_integrity import safe_pickle_dump
+
         os.makedirs(MODEL_DIR, exist_ok=True)
         target_path = path or (MODEL_DIR / "ensemble_meta_learner.pkl")
-        with open(target_path, "wb") as f:
-            pickle.dump(self, f)
+        safe_pickle_dump(self, target_path)
         logger.info(f"EnsembleMetaLearner saved to {target_path}")
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> EnsembleMetaLearner:
-        """Load meta-learner instance from disk."""
+        """Load meta-learner instance from disk after verifying SHA-256 manifest."""
+        from app.core.artifact_integrity import safe_pickle_load
+
         target_path = path or (MODEL_DIR / "ensemble_meta_learner.pkl")
         if not os.path.exists(target_path):
             logger.warning(
                 f"Meta-learner checkpoint not found at {target_path}, returning default instance."
             )
             return cls()
-        with open(target_path, "rb") as f:
-            # Trusted local model checkpoint only
-            obj = pickle.load(f)  # nosec B301
+        obj = safe_pickle_load(target_path)
         logger.info(f"EnsembleMetaLearner loaded from {target_path}")
         return obj
 
@@ -261,13 +262,13 @@ class EnsembleMetaLearner:
                 sharpe_proxy = ret_63d / (ann_vol + 1e-6)
                 reg_val = 1.0 if sharpe_proxy > 0.5 else (-1.0 if sharpe_proxy < -0.5 else 0.0)
 
-                # Lookahead-free simulated sentiment score based on past 5-day return and deterministic noise
-                ret_5d = float(df_slice["ret_5d"].iloc[-1]) if "ret_5d" in df_slice.columns else 0.0
-                dt_str = str(df["time"].iloc[idx])
-                noise_val = (
-                    ((sum(ord(c) for c in dt_str) + sum(ord(c) for c in symbol)) % 100) / 500.0
-                ) - 0.1
-                sentiment_score = float(np.clip(1.5 * ret_5d + noise_val, -1.0, 1.0))
+                # Use real observed sentiment only — never synthesize from return + hash noise
+                sentiment_score = (
+                    float(df_slice["sentiment_score"].iloc[-1])
+                    if "sentiment_score" in df_slice.columns
+                    and pd.notna(df_slice["sentiment_score"].iloc[-1])
+                    else 0.0
+                )
 
                 X_list.append(
                     {
@@ -286,14 +287,16 @@ class EnsembleMetaLearner:
         return pd.DataFrame(X_list), pd.Series(y_list)
 
     def train(self, X: pd.DataFrame, y: pd.Series) -> dict[str, Any]:
-        """Train models using TimeSeriesSplit and CalibratedClassifierCV."""
-        tscv = TimeSeriesSplit(n_splits=5)
+        """Train models using purged date-based TimeSeriesSplit and holdout calibration."""
+        n_samples = len(X)
+        gap = max(1, min(5, n_samples // 20))
+        tscv = TimeSeriesSplit(n_splits=5, gap=gap)
 
         lr_briers = []
         lgb_briers = []
         old_briers = []
 
-        # Iterate splits for validation
+        # Iterate splits for out-of-sample validation with separate fit & calibration windows
         for train_idx, test_idx in tscv.split(X):
             X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
             y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
@@ -301,8 +304,21 @@ class EnsembleMetaLearner:
             X_train_feat = X_train[self.feature_names]
             X_test_feat = X_test[self.feature_names]
 
+            # Dedicated chronological calibration split inside train window (never in-sample)
+            cal_split = max(1, int(len(X_train_feat) * 0.75))
+            use_holdout_cal = (
+                len(X_train_feat) - cal_split >= 10
+                and y_train.iloc[:cal_split].nunique() >= 2
+                and y_train.iloc[cal_split:].nunique() >= 2
+            )
+            if use_holdout_cal:
+                X_fit, y_fit = X_train_feat.iloc[:cal_split], y_train.iloc[:cal_split]
+                X_cal, y_cal = X_train_feat.iloc[cal_split:], y_train.iloc[cal_split:]
+            else:
+                X_fit, y_fit = X_train_feat, y_train
+                X_cal, y_cal = None, None
+
             # 1. Old fixed weight prediction probability proxy
-            # fixed weights: tech:0.3, patt:0.15, mom:0.2, reg:0.1, xgb:0.25
             old_signal = (
                 X_test_feat["technical"] * 0.30
                 + X_test_feat["pattern"] * 0.15
@@ -314,33 +330,40 @@ class EnsembleMetaLearner:
             old_brier = brier_score_loss(y_test, old_prob)
             old_briers.append(old_brier)
 
-            # 2. Logistic Regression
+            # 2. Logistic Regression (fit on X_fit, calibrate on chronological holdout X_cal)
             lr = LogisticRegression(random_state=42)
-            lr.fit(X_train_feat, y_train)
-            cal_lr = CalibratedClassifierCV(estimator=FrozenEstimator(lr), method="sigmoid")
-            cal_lr.fit(X_train_feat, y_train)  # Platt scaling
-            lr_prob = cal_lr.predict_proba(X_test_feat)[:, 1]
+            lr.fit(X_fit, y_fit)
+            if X_cal is not None and y_cal is not None:
+                cal_lr = CalibratedClassifierCV(estimator=FrozenEstimator(lr), method="sigmoid")
+                cal_lr.fit(X_cal, y_cal)
+                lr_prob = cal_lr.predict_proba(X_test_feat)[:, 1]
+            else:
+                lr_prob = lr.predict_proba(X_test_feat)[:, 1]
             lr_briers.append(brier_score_loss(y_test, lr_prob))
 
-            # 3. LightGBM
+            # 3. LightGBM (fit on X_fit, calibrate on chronological holdout X_cal)
             lgb_clf = lgb.LGBMClassifier(
                 n_estimators=30, max_depth=3, learning_rate=0.05, random_state=42, verbose=-1
             )
-            lgb_clf.fit(X_train_feat, y_train)
-            cal_lgb = CalibratedClassifierCV(estimator=FrozenEstimator(lgb_clf), method="isotonic")
-            cal_lgb.fit(X_train_feat, y_train)
-            lgb_prob = cal_lgb.predict_proba(X_test_feat)[:, 1]
+            lgb_clf.fit(X_fit, y_fit)
+            if X_cal is not None and y_cal is not None:
+                cal_lgb = CalibratedClassifierCV(estimator=FrozenEstimator(lgb_clf), method="isotonic")
+                cal_lgb.fit(X_cal, y_cal)
+                lgb_prob = cal_lgb.predict_proba(X_test_feat)[:, 1]
+            else:
+                lgb_prob = lgb_clf.predict_proba(X_test_feat)[:, 1]
             lgb_briers.append(brier_score_loss(y_test, lgb_prob))
 
-        # Train final models on entire dataset
+        # Train final models with purged chronological TimeSeriesSplit CV (never shuffled cv=5)
+        final_splits = list(TimeSeriesSplit(n_splits=5, gap=gap).split(X))
         lr_final = LogisticRegression(random_state=42)
-        self.lr_model = CalibratedClassifierCV(estimator=lr_final, method="sigmoid", cv=5)
+        self.lr_model = CalibratedClassifierCV(estimator=lr_final, method="sigmoid", cv=final_splits)
         self.lr_model.fit(X[self.feature_names], y)
 
         lgb_final = lgb.LGBMClassifier(
             n_estimators=30, max_depth=3, learning_rate=0.05, random_state=42, verbose=-1
         )
-        self.lgb_model = CalibratedClassifierCV(estimator=lgb_final, method="isotonic", cv=5)
+        self.lgb_model = CalibratedClassifierCV(estimator=lgb_final, method="isotonic", cv=final_splits)
         self.lgb_model.fit(X[self.feature_names], y)
 
         # Log coefficients and feature importances

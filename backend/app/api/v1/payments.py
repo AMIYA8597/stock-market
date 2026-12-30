@@ -3,7 +3,7 @@ import hmac
 import json
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -64,8 +64,21 @@ async def get_payment_methods():
 @router.get("/balance")
 async def get_wallet_balance(
     ctx: RequestContext = Depends(require_permission(Permission.BILLING_READ, require_org=True)),
+    db: AsyncSession = Depends(get_db),
 ):
-    return {"currency": "INR", "wallet_balance": 0, "updated_at": datetime.now(UTC).isoformat()}
+    from app.models.paper_trading import PaperWallet
+
+    uid = uuid.UUID(ctx.user_id)
+    res = await db.execute(select(PaperWallet).where(PaperWallet.user_id == uid))
+    wallet = res.scalars().first()
+    if wallet is None:
+        return {"currency": "INR", "wallet_balance": None, "updated_at": datetime.now(UTC).isoformat()}
+    available = float(wallet.balance) - float(getattr(wallet, "locked_margin", 0.0) or 0.0)
+    return {
+        "currency": "INR",
+        "wallet_balance": round(max(0.0, available), 2),
+        "updated_at": (wallet.updated_at or datetime.now(UTC)).isoformat(),
+    }
 
 
 @router.get("/history")
@@ -198,12 +211,14 @@ async def cancel_subscription(
     async def _op() -> dict:
         org_id = uuid.UUID(ctx.organization_id)
         result = await db.execute(
-            select(OrganizationSubscription).where(
+            select(OrganizationSubscription)
+            .where(
                 OrganizationSubscription.organization_id == org_id,
                 OrganizationSubscription.status == "active",
             )
+            .order_by(OrganizationSubscription.created_at.desc())
         )
-        sub = result.scalar_one_or_none()
+        sub = result.scalars().first()
         if sub is None:
             raise HTTPException(status_code=404, detail="No active subscription to cancel")
 
@@ -275,10 +290,14 @@ async def _activate_intent(db: AsyncSession, intent: PaymentEvent, razorpay_paym
     if not plan_id or not organization_id:
         return
     org_id = uuid.UUID(str(organization_id))
+    now_utc = datetime.now(UTC)
+    new_period_end = now_utc + timedelta(days=30)
     sub_result = await db.execute(
-        select(OrganizationSubscription).where(OrganizationSubscription.organization_id == org_id)
+        select(OrganizationSubscription)
+        .where(OrganizationSubscription.organization_id == org_id)
+        .order_by(OrganizationSubscription.created_at.desc())
     )
-    sub = sub_result.scalar_one_or_none()
+    sub = sub_result.scalars().first()
     if sub is None:
         db.add(
             OrganizationSubscription(
@@ -287,11 +306,15 @@ async def _activate_intent(db: AsyncSession, intent: PaymentEvent, razorpay_paym
                 status="active",
                 provider="razorpay",
                 provider_subscription_id=payload.get("provider_order_id") or None,
+                current_period_end=new_period_end,
             )
         )
     else:
         sub.plan_id = uuid.UUID(str(plan_id))
         sub.status = "active"
+        sub.cancel_at_period_end = False
+        base_end = sub.current_period_end if sub.current_period_end and sub.current_period_end > now_utc else now_utc
+        sub.current_period_end = base_end + timedelta(days=30)
 
 
 async def _apply_paid_order_event(db: AsyncSession, audit: PaymentEvent, inner: dict[str, Any]) -> None:
@@ -384,18 +407,28 @@ async def _apply_subscription_event(
     This integration creates one-time orders, not Razorpay subscriptions, so
     these arrive only if Razorpay Subscriptions are adopted later.
     """
-    sub_id = _entity(inner, "subscription").get("id")
+    sub_entity = _entity(inner, "subscription")
+    sub_id = sub_entity.get("id")
     if not sub_id:
         _mark(audit, "ignored", "Event has no subscription id")
         return
     sub_result = await db.execute(
-        select(OrganizationSubscription).where(OrganizationSubscription.provider_subscription_id == str(sub_id))
+        select(OrganizationSubscription)
+        .where(OrganizationSubscription.provider_subscription_id == str(sub_id))
+        .order_by(OrganizationSubscription.created_at.desc())
     )
-    sub = sub_result.scalar_one_or_none()
+    sub = sub_result.scalars().first()
     if sub is None:
         _mark(audit, "ignored", f"Subscription {sub_id} not found")
         return
     sub.status = "active" if event_type in ("subscription.activated", "subscription.charged") else "cancelled"
+    if event_type in ("subscription.activated", "subscription.charged"):
+        current_end_ts = sub_entity.get("current_end")
+        if current_end_ts:
+            sub.current_period_end = datetime.fromtimestamp(float(current_end_ts), tz=UTC)
+        else:
+            base = sub.current_period_end if sub.current_period_end and sub.current_period_end > datetime.now(UTC) else datetime.now(UTC)
+            sub.current_period_end = base + timedelta(days=30)
     _mark(audit, "processed")
 
 
