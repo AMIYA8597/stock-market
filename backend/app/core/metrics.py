@@ -259,8 +259,8 @@ def render_metrics() -> bytes:
     if _multiprocess_dir() is not None:
         mp_registry = CollectorRegistry(auto_describe=True)
         _prom_multiprocess.MultiProcessCollector(mp_registry)
-        return generate_latest(mp_registry)
-    return generate_latest(METRICS_REGISTRY)
+        return bytes(generate_latest(mp_registry))
+    return bytes(generate_latest(METRICS_REGISTRY))
 
 
 def verify_metrics_token(

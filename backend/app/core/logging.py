@@ -264,12 +264,15 @@ class ProdJsonFormatter(logging.Formatter):
             log_record["request_id"] = req_id
         if corr_id and corr_id != "-":
             log_record["correlation_id"] = corr_id
-        if getattr(record, "user_id", None):
-            log_record["user_id"] = record.user_id
-        if getattr(record, "trace_id", ""):
-            log_record["trace_id"] = record.trace_id
-        if getattr(record, "span_id", ""):
-            log_record["span_id"] = record.span_id
+        uid = getattr(record, "user_id", None)
+        if uid:
+            log_record["user_id"] = uid
+        trace_id = getattr(record, "trace_id", "")
+        if trace_id:
+            log_record["trace_id"] = trace_id
+        span_id = getattr(record, "span_id", "")
+        if span_id:
+            log_record["span_id"] = span_id
 
         if hasattr(record, "duration_ms"):
             log_record["duration_ms"] = record.duration_ms
