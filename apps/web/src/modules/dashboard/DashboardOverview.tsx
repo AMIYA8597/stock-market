@@ -50,6 +50,17 @@ function formatRatio(value: number | null | undefined): string {
   return Number(value).toFixed(2);
 }
 
+function getSignalBadgeVariant(direction: string | undefined): "bull" | "bear" | "sideways" {
+  const normalized = (direction ?? "NEUTRAL").toUpperCase();
+  if (normalized.includes("BUY")) {
+    return "bull";
+  }
+  if (normalized.includes("SELL")) {
+    return "bear";
+  }
+  return "sideways";
+}
+
 
 type PerformancePointView = { date: string; value: number; benchmark: number | null };
 
@@ -213,25 +224,57 @@ export function DashboardOverview(): JSX.Element {
       return [];
     }
 
+    const regimeProbs = signal.regime?.probs;
+
     return Object.entries(signal.models)
       .filter(([key]) => key !== "technical" && key !== "regime")
-      .map(([key, model]) => {
-        const value =
-          typeof model === "object" && model !== null
-            ? Number(
-                (model as { raw_signal?: number; regime_signal?: number; spillover_risk?: number }).raw_signal ??
-                  (model as { regime_signal?: number }).regime_signal ??
-                  (model as { spillover_risk?: number }).spillover_risk ??
-                  0,
-              )
-            : 0;
+      .flatMap(([key, model]) => {
+        if (typeof model !== "object" || model === null) {
+          return [];
+        }
+        const record = model as Record<string, unknown>;
+        let value: number | null = null;
 
-        return {
-          label: key,
-          confidence: value * 100, // convert to percentage scale
-        };
+        if (key === "hmm_garch") {
+          const stateKey = String(record.regime_signal ?? signal.regime?.state ?? "").toLowerCase();
+          if (
+            regimeProbs &&
+            (stateKey === "bull" || stateKey === "bear" || stateKey === "sideways" || stateKey === "crisis")
+          ) {
+            const prob = regimeProbs[stateKey];
+            if (typeof prob === "number" && Number.isFinite(prob)) {
+              value = prob;
+            }
+          }
+          if (value === null && typeof record.vol_forecast_21d === "number" && Number.isFinite(record.vol_forecast_21d)) {
+            value = record.vol_forecast_21d;
+          } else if (value === null && typeof record.vol_forecast_1d === "number" && Number.isFinite(record.vol_forecast_1d)) {
+            value = record.vol_forecast_1d;
+          }
+        } else if (typeof record.xgb_confidence === "number" && Number.isFinite(record.xgb_confidence)) {
+          value = record.xgb_confidence;
+        } else if (typeof record.raw_signal === "number" && Number.isFinite(record.raw_signal)) {
+          value = record.raw_signal;
+        } else if (typeof record.spillover_risk === "number" && Number.isFinite(record.spillover_risk)) {
+          value = record.spillover_risk;
+        } else if (typeof record.pattern_score === "number" && Number.isFinite(record.pattern_score)) {
+          value = record.pattern_score;
+        } else if (typeof record.momentum_score === "number" && Number.isFinite(record.momentum_score)) {
+          value = record.momentum_score;
+        }
+
+        if (value === null) {
+          return [];
+        }
+
+        return [
+          {
+            label: key,
+            confidence: value * 100, // convert to percentage scale
+          },
+        ];
       });
-  }, [signal?.models]);
+  }, [signal?.models, signal?.regime?.probs, signal?.regime?.state]);
 
   if (isLoading) {
     return <SkeletonDashboard statCount={4} withChart withTable label="Loading dashboard data" />;
@@ -276,12 +319,14 @@ export function DashboardOverview(): JSX.Element {
     },
   ];
 
-  const regimeProbabilities = signal?.regime?.probs ?? {};
+  const regimeProbabilities = signal?.regime?.probs as
+    | Partial<Record<"bull" | "bear" | "sideways" | "crisis", number>>
+    | undefined;
   const regimeCards = [
-    { label: "Bull", value: Number(regimeProbabilities.bull ?? 0), color: "#00E676" },
-    { label: "Bear", value: Number(regimeProbabilities.bear ?? 0), color: "#FF5B5C" },
-    { label: "Sideways", value: Number(regimeProbabilities.sideways ?? 0), color: "#F7C948" },
-    { label: "Crisis", value: Number(regimeProbabilities.crisis ?? 0), color: "#DC2626" },
+    { label: "Bull", value: Number(regimeProbabilities?.bull ?? 0), color: "#00E676" },
+    { label: "Bear", value: Number(regimeProbabilities?.bear ?? 0), color: "#FF5B5C" },
+    { label: "Sideways", value: Number(regimeProbabilities?.sideways ?? 0), color: "#F7C948" },
+    { label: "Crisis", value: Number(regimeProbabilities?.crisis ?? 0), color: "#DC2626" },
   ];
 
   return (
@@ -381,7 +426,9 @@ export function DashboardOverview(): JSX.Element {
                 <CardTitle>Market Regime</CardTitle>
                 <CardDescription>Model probabilities from the current signal snapshot.</CardDescription>
               </div>
-              <Badge variant="bull">{signal?.ensemble?.signal ?? "NEUTRAL"}</Badge>
+              <Badge variant={getSignalBadgeVariant(signal?.ensemble?.signal)} data-testid="dashboard-signal-badge">
+                {signal?.ensemble?.signal ?? "NEUTRAL"}
+              </Badge>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">

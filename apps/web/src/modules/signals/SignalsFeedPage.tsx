@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Brain, TrendingUp, AlertTriangle } from "lucide-react";
-import { Card, CardHeader, CardTitle, Badge, Button, DashboardEmptyState, SkeletonCard, createLogger } from "@neuroquant/ui";
+import { Card, CardHeader, CardTitle, Badge, Button, DashboardEmptyState, PaginationControls, SkeletonCard, createLogger } from "@neuroquant/ui";
 
 const log = createLogger("SignalsFeedPage");
 import { useSignalFeed } from "@/hooks/useSignalFeed";
@@ -14,6 +14,8 @@ import { cn } from "@neuroquant/ui";
 export function SignalsFeedPage() {
   const [symbols, setSymbols] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(12);
 
   // Subscribe to signals for the loaded symbols
   const { signals, status } = useSignalFeed(symbols);
@@ -36,6 +38,7 @@ export function SignalsFeedPage() {
   }, []);
 
   const signalList = Array.from(signals.values()).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  const paginatedSignals = signalList.slice((page - 1) * pageSize, page * pageSize);
 
   return (
     <div className="space-y-6">
@@ -79,7 +82,7 @@ export function SignalsFeedPage() {
             />
           </div>
         ) : (
-          signalList.map((sig) => (
+          paginatedSignals.map((sig) => (
             <Card key={sig.symbol} className="hover:border-nq-accent/50 transition-colors">
               <CardHeader className="pb-3 flex flex-row items-start justify-between">
                 <div>
@@ -115,6 +118,23 @@ export function SignalsFeedPage() {
           ))
         )}
       </div>
+
+      {!loading && signalList.length > 0 ? (
+        <PaginationControls
+          page={page}
+          pageSize={pageSize}
+          pageSizeOptions={[12, 24, 48]}
+          totalItems={signalList.length}
+          currentItemCount={paginatedSignals.length}
+          itemLabel="signals"
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          className="rounded-lg border border-nq-border bg-nq-bg-card"
+        />
+      ) : null}
     </div>
   );
 }

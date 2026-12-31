@@ -40,7 +40,7 @@ test('authenticated dashboard renders live portfolio KPIs and regime overview', 
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          symbol: 'RELIANCE',
+          symbol: 'NIFTY50',
           ensemble: { signal: 'BUY', direction: 'BUY', confidence: 0.78, kelly_fraction: 0.1 },
           regime: { state: 'BULL', probs: { bull: 0.65, bear: 0.1, sideways: 0.2, crisis: 0.05 } },
         }),
@@ -58,6 +58,6 @@ test('authenticated dashboard renders live portfolio KPIs and regime overview', 
   await expect(page.getByText('Unrealized P&L', { exact: true })).toBeVisible();
   await expect(page.getByText('Realized P&L', { exact: true })).toBeVisible();
   await expect(page.getByText('Signal Bias', { exact: true })).toBeVisible();
-  await expect(page.getByText('BUY', { exact: true }).first()).toBeVisible();
+  await expect(page.getByTestId('dashboard-signal-badge')).toHaveText('BUY');
   await expect(page.getByText('78% confidence')).toBeVisible();
 });

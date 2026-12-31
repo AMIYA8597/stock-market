@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Search, Download, Star, BookmarkPlus } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 import {
-  Card, CardHeader, CardTitle, Button, Badge, Input, SearchEmptyState, Skeleton, SkeletonTable,
+  Card, CardHeader, CardTitle, Button, Badge, Input, PaginationControls, SearchEmptyState, Skeleton, SkeletonTable,
   cn, formatPrice, formatPercent, formatCompact, getPriceColor, getDirectionArrow,
 } from "@neuroquant/ui";
 import { screenerApi } from "@/lib/api-client";
@@ -23,6 +23,8 @@ export function ScreenerContent() {
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<ScreenerResponse["results"]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [filters, setFilters] = useState<Partial<ScreenerFilter>>({
     exchange: "NSE",
     rsi_min: 0,
@@ -44,6 +46,7 @@ export function ScreenerContent() {
       const response = await screenerApi.search(nextFilters);
       setResults(response.results);
       setTotal(response.total);
+      setPage(1);
     } catch (fetchError) {
       const message =
         fetchError instanceof Error ? fetchError.message : "Failed to run screener.";
@@ -97,6 +100,11 @@ export function ScreenerContent() {
   const updateFilter = (key: keyof ScreenerFilter, value: number | boolean | string | undefined): void => {
     setFilters((prev) => ({ ...prev, [key]: value }));
   };
+
+  const paginatedResults = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return results.slice(start, start + pageSize);
+  }, [results, page, pageSize]);
 
   const handleExportCsv = () => {
     if (results.length === 0) return;
@@ -294,7 +302,7 @@ export function ScreenerContent() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-nq-border">
-                  {results.map((r) => (
+                  {paginatedResults.map((r) => (
                     <tr key={r.symbol} className="hover:bg-nq-bg-card/50 transition-colors cursor-pointer">
                       <td className="px-3 py-2.5">
                         <div>
@@ -333,7 +341,7 @@ export function ScreenerContent() {
 
             {/* Mobile Card View */}
             <div className="md:hidden divide-y divide-nq-border">
-              {results.map((r) => (
+              {paginatedResults.map((r) => (
                   <div key={r.symbol} className="p-4 hover:bg-nq-bg-card/50 transition-colors">
                     <div className="flex justify-between items-start mb-3">
                       <div>
@@ -372,6 +380,18 @@ export function ScreenerContent() {
                   </div>
               ))}
             </div>
+            <PaginationControls
+              page={page}
+              pageSize={pageSize}
+              totalItems={results.length}
+              currentItemCount={paginatedResults.length}
+              itemLabel="stocks"
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+            />
             </>
             )}
           </Card>

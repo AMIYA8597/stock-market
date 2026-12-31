@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, LazyInView, Skeleton } from "@neuroquant/ui";
-import { contractsApi, type RegimeCurrentResponse, type RegimeHistoryPoint, type RegimeStatisticsItem } from "@/lib/contracts-api";
+import { contractsApi, type RegimeCurrentResponse, type RegimeHistoryPoint, type RegimeProbabilities, type RegimeStatisticsItem } from "@/lib/contracts-api";
 import { ChartCard, SimpleLineAreaChart, type LineAreaPoint, SimpleHeatGrid, type HeatCell } from "@/components/charts";
 
 const STATE_ORDER = ["BULL", "BEAR", "SIDEWAYS", "CRISIS"] as const;
@@ -77,7 +77,7 @@ export default function RegimeAnalysisPage(): JSX.Element {
     if (!current) {
       return undefined;
     }
-    return current.probs[current.state];
+    return current.probs[current.state.toLowerCase() as keyof RegimeProbabilities];
   }, [current]);
 
   const transitionCells = useMemo<HeatCell[]>(() => {

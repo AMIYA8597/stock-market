@@ -512,13 +512,14 @@ export default function TopBar({
           <CreditCard className="h-3.5 w-3.5" />
         </Link>
 
-        <button
-          type="button"
+        <Link
+          href="/settings"
           className="hidden terminal:inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 text-[var(--text-secondary)] transition hover:border-[var(--border-muted)] hover:text-[var(--text-primary)]"
           aria-label="Terminal settings"
+          title="Terminal settings"
         >
           <Settings2 className="h-3.5 w-3.5" />
-        </button>
+        </Link>
 
         <span className="hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 font-mono text-[10px] text-[var(--text-secondary)] xl:inline-flex">
           {mounted ? clock : "--:--:--"}

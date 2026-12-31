@@ -1,10 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { BellRing, Check, MessagesSquare } from "lucide-react";
 import {
   Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle,
-  DashboardEmptyState, ListEmptyState, Tabs, TabsContent, TabsList, TabsTrigger, cn,
+  DashboardEmptyState, ListEmptyState, PaginationControls, Tabs, TabsContent, TabsList, TabsTrigger, cn,
 } from "@neuroquant/ui";
 import { Link } from "@/i18n/navigation";
 import { useMarkNotificationReadMutation, useNotificationsQuery } from "@/hooks/queries/useNotifications";
@@ -16,6 +16,9 @@ export function NotificationCenterPage(): JSX.Element {
   const markReadMutation = useMarkNotificationReadMutation();
   const pushToast = useToastStore((state) => state.pushToast);
   const { alerts } = useSignalAlerts();
+  const [page, setPage] = useState(1);
+  const [alertsPage, setAlertsPage] = useState(1);
+  const PAGE_SIZE = 10;
 
   const rows = useMemo(() => {
     if (!data?.items) return [];
@@ -35,6 +38,14 @@ export function NotificationCenterPage(): JSX.Element {
   }, [data]);
 
   const unreadCount = useMemo(() => rows.filter((r) => !r.isRead).length, [rows]);
+  const paginatedRows = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return rows.slice(start, start + PAGE_SIZE);
+  }, [rows, page]);
+  const paginatedAlerts = useMemo(() => {
+    const start = (alertsPage - 1) * PAGE_SIZE;
+    return alerts.slice(start, start + PAGE_SIZE);
+  }, [alerts, alertsPage]);
 
   const handleMarkRead = (id: string) => {
     markReadMutation.mutate(id, {
@@ -89,7 +100,7 @@ export function NotificationCenterPage(): JSX.Element {
                 }
               />
             ) : null}
-            {rows.map((item) => (
+            {paginatedRows.map((item) => (
               <div
                 key={item.id}
                 className={cn(
@@ -136,6 +147,15 @@ export function NotificationCenterPage(): JSX.Element {
                 </div>
               </div>
             ))}
+            <PaginationControls
+              page={page}
+              pageSize={PAGE_SIZE}
+              totalItems={rows.length}
+              currentItemCount={paginatedRows.length}
+              itemLabel="notifications"
+              onPageChange={setPage}
+              className="mt-2 px-0"
+            />
           </TabsContent>
           <TabsContent
             value="alerts"
@@ -156,7 +176,7 @@ export function NotificationCenterPage(): JSX.Element {
                 }
               />
             ) : null}
-            {alerts.map((alert, i) => (
+            {paginatedAlerts.map((alert, i) => (
               <div
                 key={`${alert.timestamp}-${i}`}
                 className="flex items-start justify-between gap-3 rounded-[var(--ds-radius-lg)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] p-3"
@@ -180,6 +200,15 @@ export function NotificationCenterPage(): JSX.Element {
                 </div>
               </div>
             ))}
+            <PaginationControls
+              page={alertsPage}
+              pageSize={PAGE_SIZE}
+              totalItems={alerts.length}
+              currentItemCount={paginatedAlerts.length}
+              itemLabel="signal alerts"
+              onPageChange={setAlertsPage}
+              className="mt-2 px-0"
+            />
           </TabsContent>
           <TabsContent value="messages" className="mt-4">
             <div className="rounded-[var(--ds-radius-lg)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] p-5 text-sm text-[var(--ds-text-secondary)] inline-flex items-center gap-2">

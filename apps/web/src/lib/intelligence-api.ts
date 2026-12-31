@@ -68,10 +68,10 @@ function normalizeRegime(raw: unknown): SignalResponse["regime"] {
       }
     : probsValue && typeof probsValue === "object"
       ? {
-          bull: asNumber((probsValue as UnknownRecord).bull),
-          bear: asNumber((probsValue as UnknownRecord).bear),
-          sideways: asNumber((probsValue as UnknownRecord).sideways),
-          crisis: asNumber((probsValue as UnknownRecord).crisis),
+          bull: asNumber((probsValue as UnknownRecord).bull ?? (probsValue as UnknownRecord).BULL),
+          bear: asNumber((probsValue as UnknownRecord).bear ?? (probsValue as UnknownRecord).BEAR),
+          sideways: asNumber((probsValue as UnknownRecord).sideways ?? (probsValue as UnknownRecord).SIDEWAYS),
+          crisis: asNumber((probsValue as UnknownRecord).crisis ?? (probsValue as UnknownRecord).CRISIS),
         }
       : { bull: 0, bear: 0, sideways: 0, crisis: 0 };
 
@@ -84,10 +84,10 @@ function normalizeRegime(raw: unknown): SignalResponse["regime"] {
       }
     : transitionValue && typeof transitionValue === "object"
       ? {
-          bull: asNumber((transitionValue as UnknownRecord).bull),
-          bear: asNumber((transitionValue as UnknownRecord).bear),
-          sideways: asNumber((transitionValue as UnknownRecord).sideways),
-          crisis: asNumber((transitionValue as UnknownRecord).crisis),
+          bull: asNumber((transitionValue as UnknownRecord).bull ?? (transitionValue as UnknownRecord).BULL),
+          bear: asNumber((transitionValue as UnknownRecord).bear ?? (transitionValue as UnknownRecord).BEAR),
+          sideways: asNumber((transitionValue as UnknownRecord).sideways ?? (transitionValue as UnknownRecord).SIDEWAYS),
+          crisis: asNumber((transitionValue as UnknownRecord).crisis ?? (transitionValue as UnknownRecord).CRISIS),
         }
       : { bull: 0, bear: 0, sideways: 0, crisis: 0 };
 

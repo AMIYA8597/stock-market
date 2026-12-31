@@ -19,28 +19,30 @@ export default function LeakageLabPage() {
         </div>
       )}
 
-      <div className="bg-[var(--nq-bg-card)] p-4 rounded-lg shadow border border-[var(--nq-border)] h-[500px]">
+      <div className="bg-[var(--nq-bg-card)] p-4 rounded-lg shadow border border-[var(--nq-border)]">
         <h2 className="text-lg font-semibold mb-4">Predicted vs Actual Returns</h2>
-        <ResponsiveContainer width="100%" height="80%">
-          <ScatterChart
-            margin={{
-              top: 20,
-              right: 20,
-              bottom: 20,
-              left: 20,
-            }}
-          >
-            <CartesianGrid />
-            <XAxis type="number" dataKey="predicted" name="Predicted Return" tickFormatter={(val) => `${(val * 100).toFixed(1)}%`}>
-              <Label value="Predicted Return" offset={-10} position="insideBottom" />
-            </XAxis>
-            <YAxis type="number" dataKey="actual" name="Actual Return" tickFormatter={(val) => `${(val * 100).toFixed(1)}%`}>
-              <Label value="Actual Return" angle={-90} position="insideLeft" style={{ textAnchor: 'middle' }} />
-            </YAxis>
-            <Tooltip cursor={{ strokeDasharray: '3 3' }} formatter={(value: number) => `${(value * 100).toFixed(2)}%`} />
-            <Scatter name="Returns" data={PLACEHOLDER_DATA} fill="#3b82f6" />
-          </ScatterChart>
-        </ResponsiveContainer>
+        <div className="h-[400px] w-full">
+          <ResponsiveContainer width="100%" height={400}>
+            <ScatterChart
+              margin={{
+                top: 20,
+                right: 20,
+                bottom: 20,
+                left: 20,
+              }}
+            >
+              <CartesianGrid />
+              <XAxis type="number" dataKey="predicted" name="Predicted Return" tickFormatter={(val) => `${(val * 100).toFixed(1)}%`}>
+                <Label value="Predicted Return" offset={-10} position="insideBottom" />
+              </XAxis>
+              <YAxis type="number" dataKey="actual" name="Actual Return" tickFormatter={(val) => `${(val * 100).toFixed(1)}%`}>
+                <Label value="Actual Return" angle={-90} position="insideLeft" style={{ textAnchor: 'middle' }} />
+              </YAxis>
+              <Tooltip cursor={{ strokeDasharray: '3 3' }} formatter={(value: number) => `${(value * 100).toFixed(2)}%`} />
+              <Scatter name="Returns" data={PLACEHOLDER_DATA} fill="#3b82f6" />
+            </ScatterChart>
+          </ResponsiveContainer>
+        </div>
       </div>
     </div>
   );

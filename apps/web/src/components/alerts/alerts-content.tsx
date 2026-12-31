@@ -4,7 +4,7 @@ import { Link } from "@/i18n/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Bell, Pause, Trash2, Edit, AlertTriangle, Brain, TrendingUp, Newspaper } from "lucide-react";
 import {
-  Card, CardHeader, CardTitle, Button, Badge, Modal, Input, Select, ListEmptyState, Skeleton, SkeletonList,
+  Card, CardHeader, CardTitle, Button, Badge, Modal, Input, Select, ListEmptyState, PaginationControls, Skeleton, SkeletonList,
   createOptimisticId, isOptimisticId, optimisticPrepend, optimisticRemoveById, optimisticUpdateById, runOptimistic,
 } from "@neuroquant/ui";
 import type { AlertType, AlertSeverity } from "@neuroquant/types";
@@ -57,6 +57,10 @@ function formatRelativeTime(input: string | null): string {
 export function AlertsContent() {
   const [alerts, setAlerts] = useState<ActiveAlert[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [alertsPage, setAlertsPage] = useState(1);
+  const [historyPage, setHistoryPage] = useState(1);
+  const ALERTS_PAGE_SIZE = 10;
+  const HISTORY_PAGE_SIZE = 10;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,6 +121,16 @@ export function AlertsContent() {
     () => alerts.filter((item) => item.status === "active").length,
     [alerts]
   );
+
+  const paginatedAlerts = useMemo(() => {
+    const start = (alertsPage - 1) * ALERTS_PAGE_SIZE;
+    return alerts.slice(start, start + ALERTS_PAGE_SIZE);
+  }, [alerts, alertsPage]);
+
+  const paginatedHistory = useMemo(() => {
+    const start = (historyPage - 1) * HISTORY_PAGE_SIZE;
+    return history.slice(start, start + HISTORY_PAGE_SIZE);
+  }, [history, historyPage]);
 
   const submitAlert = async (): Promise<void> => {
     const threshold = Number(formData.threshold);
@@ -273,8 +287,9 @@ export function AlertsContent() {
                 <SkeletonList rows={4} withAvatar label="Loading active alerts" />
               </div>
             ) : (
+            <>
             <div className="divide-y divide-nq-border">
-              {alerts.map((alert) => {
+              {paginatedAlerts.map((alert) => {
                 const Icon = typeIcons[alert.type];
                 return (
                   <div key={alert.id} className="flex items-center gap-3 px-4 py-3 hover:bg-nq-bg-card/50 transition-colors">
@@ -332,6 +347,15 @@ export function AlertsContent() {
                 </div>
               ) : null}
             </div>
+            <PaginationControls
+              page={alertsPage}
+              pageSize={ALERTS_PAGE_SIZE}
+              totalItems={alerts.length}
+              currentItemCount={paginatedAlerts.length}
+              itemLabel="alerts"
+              onPageChange={setAlertsPage}
+            />
+            </>
             )}
           </Card>
         </div>
@@ -348,8 +372,9 @@ export function AlertsContent() {
                 <SkeletonList rows={4} withTrailing={false} label="Loading alert history" />
               </div>
             ) : (
+            <>
             <div className="divide-y divide-nq-border max-h-[500px] overflow-y-auto">
-              {history.map((item) => {
+              {paginatedHistory.map((item) => {
                 const Icon = typeIcons[item.type];
                 const severityVar = `severity${item.severity}` as "severity1" | "severity2" | "severity3" | "severity4" | "severity5";
                 return (
@@ -373,6 +398,15 @@ export function AlertsContent() {
                 </div>
               ) : null}
             </div>
+            <PaginationControls
+              page={historyPage}
+              pageSize={HISTORY_PAGE_SIZE}
+              totalItems={history.length}
+              currentItemCount={paginatedHistory.length}
+              itemLabel="events"
+              onPageChange={setHistoryPage}
+            />
+            </>
             )}
           </Card>
         </div>

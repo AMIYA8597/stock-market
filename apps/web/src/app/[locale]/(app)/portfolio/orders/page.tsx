@@ -1,12 +1,15 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { PaginationControls } from "@neuroquant/ui";
 
 import { useOrderHistory } from "@/hooks/use-order-history";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 
 export default function PortfolioOrdersPage(): JSX.Element {
   const { orders, clearOrders } = useOrderHistory();
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const stats = useMemo(() => {
     const buys = orders.filter((item) => item.type === "BUY").length;
@@ -14,6 +17,11 @@ export default function PortfolioOrdersPage(): JSX.Element {
     const turnover = orders.reduce((sum, item) => sum + Math.abs(item.net_amount), 0);
     return { buys, sells, turnover };
   }, [orders]);
+
+  const paginatedOrders = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return orders.slice(start, start + pageSize);
+  }, [orders, page, pageSize]);
 
   return (
     <AuthGuard>
@@ -62,7 +70,7 @@ export default function PortfolioOrdersPage(): JSX.Element {
               </tr>
             </thead>
             <tbody>
-              {orders.map((order) => (
+              {paginatedOrders.map((order) => (
                 <tr key={order.transaction_id} className="border-b border-[var(--nq-border)]/70">
                   <td className="px-2 py-2">{new Date(order.timestamp).toLocaleString()}</td>
                   <td className={`px-2 py-2 ${order.type === "BUY" ? "text-[#00E676]" : "text-[#FF3B5C]"}`}>{order.type}</td>
@@ -83,6 +91,18 @@ export default function PortfolioOrdersPage(): JSX.Element {
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          page={page}
+          pageSize={pageSize}
+          totalItems={orders.length}
+          currentItemCount={paginatedOrders.length}
+          itemLabel="orders"
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+        />
       </section>
     </main>
     </AuthGuard>

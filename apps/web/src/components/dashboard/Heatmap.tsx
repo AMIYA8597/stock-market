@@ -13,16 +13,13 @@ import { HeatmapData } from '@/types/market';
  * Design Spec from prompt.txt:
  * - NSE500 stocks as rectangles, sized by market cap
  * - Colored: deep red (-5%+) → neutral (#161B24) → deep green (+5%+)
- * - Hover: tooltip with OHLCV, prediction, news count
- * - Toggle: by sector, by index, by asset class
+ * - Hover: tooltip with volume and day change
+ * - Grouped by sector (movers endpoint does not expose index/asset-class metadata)
  * - Animation: smooth color transitions on price updates
  */
 
-type GroupBy = 'sector' | 'index' | 'asset-class';
-
 const SectorHeatmap = (): JSX.Element => {
   const router = useRouter();
-  const [groupBy, setGroupBy] = useState<GroupBy>('sector');
   const [hoveredSymbol, setHoveredSymbol] = useState<string | null>(null);
   const [movers, setMovers] = useState<MarketMover[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -107,18 +104,15 @@ const SectorHeatmap = (): JSX.Element => {
   const ageSeconds = lastUpdated ? Math.floor((Date.now() - lastUpdated) / 1000) : null;
   const freshness = error !== null ? 'degraded' : ageSeconds !== null && ageSeconds > 75 ? 'stale' : 'fresh';
 
-  // Group data based on selected grouping
+  // Group movers by inferred sector.
   const groupedData = useMemo(() => {
-    if (groupBy === 'sector') {
-      const grouped: Record<string, HeatmapData[]> = {};
-      heatmapData.forEach((item) => {
-        const bucket = grouped[item.sector] ?? (grouped[item.sector] = []);
-        bucket.push(item);
-      });
-      return grouped;
-    }
-    return { 'All': heatmapData };
-  }, [heatmapData, groupBy]);
+    const grouped: Record<string, HeatmapData[]> = {};
+    heatmapData.forEach((item) => {
+      const bucket = grouped[item.sector] ?? (grouped[item.sector] = []);
+      bucket.push(item);
+    });
+    return grouped;
+  }, [heatmapData]);
 
   // Get color based on change percentage
   const getColor = (changePct: number): string => {
@@ -154,21 +148,9 @@ const SectorHeatmap = (): JSX.Element => {
           {ageSeconds !== null ? ` ${ageSeconds}s` : ''}
         </span>
         {error ? <span className="text-xs text-[#FF3B3B]">{error}</span> : null}
-        <div className="flex gap-2">
-          {(['sector', 'index', 'asset-class'] as const).map((option) => (
-            <button
-              key={option}
-              onClick={() => setGroupBy(option)}
-              className={`px-3 py-1 rounded text-sm transition-colors ${
-                groupBy === option
-                  ? 'bg-[#00D4FF] text-[#0A0B0E] font-semibold'
-                  : 'bg-[#1E2532] text-[#8B9BB4] hover:bg-[#2A3040]'
-              }`}
-            >
-              {option === 'asset-class' ? 'Asset Class' : option.charAt(0).toUpperCase() + option.slice(1)}
-            </button>
-          ))}
-        </div>
+        <span className="rounded bg-[#1E2532] px-3 py-1 text-xs font-medium text-[#8B9BB4]">
+          Grouped by Sector
+        </span>
       </div>
 
       {/* Heatmap Grid */}

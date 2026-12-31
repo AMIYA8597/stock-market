@@ -241,9 +241,16 @@ export interface BacktestStatusResponse {
   };
 }
 
+export interface RegimeProbabilities {
+  bull: number;
+  bear: number;
+  sideways: number;
+  crisis: number;
+}
+
 export interface RegimeCurrentResponse {
   state: "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS";
-  probs: Record<string, number>;
+  probs: RegimeProbabilities;
   transition_matrix: number[][];
   cond_vol_1d: number;
   cond_vol_5d: number;
@@ -255,7 +262,7 @@ export interface RegimeCurrentResponse {
 export interface RegimeHistoryPoint {
   time: string;
   state: "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS";
-  probs: Record<string, number>;
+  probs: RegimeProbabilities;
   cond_vol: number;
 }
 
@@ -385,22 +392,22 @@ function toState(value: unknown): "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS" {
   return "SIDEWAYS";
 }
 
-function normalizeRegimeProbabilities(value: unknown): Record<string, number> {
+function normalizeRegimeProbabilities(value: unknown): RegimeProbabilities {
   if (Array.isArray(value)) {
     return {
-      BULL: toNumber(value[0]),
-      BEAR: toNumber(value[1]),
-      SIDEWAYS: toNumber(value[2]),
-      CRISIS: toNumber(value[3]),
+      bull: toNumber(value[0]),
+      bear: toNumber(value[1]),
+      sideways: toNumber(value[2]),
+      crisis: toNumber(value[3]),
     };
   }
 
   const source = value && typeof value === "object" ? (value as UnknownRecord) : {};
   return {
-    BULL: toNumber(source.BULL ?? source.bull),
-    BEAR: toNumber(source.BEAR ?? source.bear),
-    SIDEWAYS: toNumber(source.SIDEWAYS ?? source.sideways),
-    CRISIS: toNumber(source.CRISIS ?? source.crisis),
+    bull: toNumber(source.bull ?? source.BULL),
+    bear: toNumber(source.bear ?? source.BEAR),
+    sideways: toNumber(source.sideways ?? source.SIDEWAYS),
+    crisis: toNumber(source.crisis ?? source.CRISIS),
   };
 }
 

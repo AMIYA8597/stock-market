@@ -49,6 +49,10 @@ export {
   type PageTransitionProps,
   type ViewTransitionProps,
 } from "./components/page-transition";
+export {
+  PaginationControls,
+  type PaginationControlsProps,
+} from "./components/pagination-controls";
 export { RangeSlider, type RangeSliderProps } from "./components/range-slider";
 export { Select } from "./components/select";
 export {

@@ -189,6 +189,29 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     needs: [backend, web]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -213,9 +236,18 @@ jobs:
       - name: Install Playwright browsers
         run: pnpm --filter @neuroquant/web exec playwright install --with-deps chromium
 
+      - name: Run database migrations (Postgres 17)
+        env:
+          MIGRATIONS_DATABASE_URL: "postgresql+psycopg2://postgres:password@localhost:5432/testdb"
+          DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
+          REDIS_URL: "redis://localhost:6379/0"
+          ENVIRONMENT: test
+        run: cd backend && uv run alembic upgrade head
+
       - name: Run Playwright E2E tests
         env:
-          DATABASE_URL: "sqlite+aiosqlite:///./e2e_test.db"
+          DATABASE_URL: "postgresql+asyncpg://postgres:password@localhost:5432/testdb"
+          REDIS_URL: "redis://localhost:6379/0"
           ENVIRONMENT: test
           NEXT_PUBLIC_API_URL: "http://localhost:8000/api/v1"
           NEXT_PUBLIC_WS_URL: "ws://localhost:8000/ws"

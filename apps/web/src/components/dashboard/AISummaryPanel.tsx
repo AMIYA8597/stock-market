@@ -55,8 +55,8 @@ const AISummaryPanel = (): JSX.Element => {
             ? accuracy.reduce((sum: number, item: ModelAccuracyItem) => sum + item.directional_accuracy, 0) / accuracy.length
             : 0;
 
-        const bullProb = regime.probs.BULL ?? 0;
-        const bearProb = regime.probs.BEAR ?? 0;
+        const bullProb = regime.probs.bull ?? 0;
+        const bearProb = regime.probs.bear ?? 0;
         const confidence = Math.max(...Object.values(regime.probs)) * 100;
         const condVol = regime.cond_vol_21d * 100;
 

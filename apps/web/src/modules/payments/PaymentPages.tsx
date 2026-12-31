@@ -12,7 +12,7 @@ import {
   CardTitle,
   CardDescription,
 } from "@neuroquant/ui";
-import { ConfirmDialog, DashboardEmptyState, DataTable, SkeletonCard, type Column } from "@neuroquant/ui";
+import { ConfirmDialog, DashboardEmptyState, DataTable, PaginationControls, SkeletonCard, type Column } from "@neuroquant/ui";
 import { useToastStore } from "@/stores/toast-store";
 import { paymentsApi, paperTradingApi } from "@/lib/api-client";
 
@@ -390,6 +390,8 @@ export function CheckoutPage(): JSX.Element {
 
 export function TransactionsPage(): JSX.Element {
   const [rows, setRows] = useState<OrderHistoryItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   useEffect(() => {
     let mounted = true;
@@ -405,6 +407,8 @@ export function TransactionsPage(): JSX.Element {
       mounted = false;
     };
   }, []);
+
+  const paginatedRows = rows.slice((page - 1) * pageSize, page * pageSize);
 
   const columns: Column<OrderHistoryItem>[] = [
     { key: "id", label: "Order ID", render: (_, row) => row.id.slice(0, 8) },
@@ -433,7 +437,20 @@ export function TransactionsPage(): JSX.Element {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <DataTable columns={columns} data={rows} rowKey="id" />
+        <DataTable columns={columns} data={paginatedRows} rowKey="id" />
+        <PaginationControls
+          page={page}
+          pageSize={pageSize}
+          totalItems={rows.length}
+          currentItemCount={paginatedRows.length}
+          itemLabel="transactions"
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          className="mt-3 px-0"
+        />
       </CardContent>
     </Card>
   );

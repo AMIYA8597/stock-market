@@ -3,8 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from '@/i18n/navigation';
 import { Calendar, Tag } from 'lucide-react';
-import { Card, CardContent } from "@neuroquant/ui";
-import { Badge } from "@neuroquant/ui";
+import { Card, CardContent, Badge, PaginationControls } from "@neuroquant/ui";
 import { blogApi } from '@/lib/api-client';
 
 interface BlogCardPost {
@@ -37,19 +36,27 @@ function toBlogDateLabel(value: string | null | undefined): string {
 
 export function BlogIndexPage(): JSX.Element {
   const [posts, setPosts] = useState<BlogCardPost[]>(seedPosts);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [hasNextPage, setHasNextPage] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
+    setLoading(true);
+    const offset = (page - 1) * pageSize;
 
+    // Fetch one extra item to detect whether another page exists.
     blogApi
-      .listPosts(20)
+      .listPosts(pageSize + 1, offset)
       .then((response) => {
         if (!mounted) {
           return;
         }
 
+        setHasNextPage(response.items.length > pageSize);
         setPosts(
-          response.items.map((item) => ({
+          response.items.slice(0, pageSize).map((item) => ({
             slug: item.slug || 'untitled-post',
             title: item.title || 'Untitled post',
             excerpt: item.excerpt || 'No summary available yet.',
@@ -62,12 +69,17 @@ export function BlogIndexPage(): JSX.Element {
         if (!mounted) {
           return;
         }
+      })
+      .finally(() => {
+        if (mounted) {
+          setLoading(false);
+        }
       });
 
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [page, pageSize]);
 
   return (
     <section className="mx-auto grid max-w-7xl gap-6 px-4 py-10 sm:px-6 lg:grid-cols-[1.7fr_0.8fr] lg:px-8">
@@ -93,6 +105,20 @@ export function BlogIndexPage(): JSX.Element {
             </CardContent>
           </Card>
         ))}
+        <PaginationControls
+          page={page}
+          pageSize={pageSize}
+          currentItemCount={posts.length}
+          hasNextPage={hasNextPage}
+          isLoading={loading}
+          itemLabel="articles"
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          className="rounded-lg border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-1)]/90"
+        />
       </div>
       <aside className="space-y-4">
         <Card className="bg-[var(--ds-surface-1)]/90">
