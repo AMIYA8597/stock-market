@@ -75,9 +75,9 @@ def setup_mock_model(mock_class, has_predict_proba_batch=False, has_save=False):
 @pytest.mark.asyncio
 @patch("yfinance.Ticker")
 @patch("app.services.ml_engine.training_pipeline.FeaturePipeline")
-@patch("joblib.dump")
+@patch("app.core.artifact_integrity.safe_joblib_dump")
 async def test_training_pipeline_success(
-    mock_joblib_dump,
+    mock_safe_joblib_dump,
     mock_feature_pipeline_class,
     mock_ticker_class,
     mock_db_session,
@@ -176,9 +176,9 @@ async def test_training_pipeline_dropped_data(mock_feature_pipeline_class, mock_
 @pytest.mark.asyncio
 @patch("yfinance.Ticker")
 @patch("app.services.ml_engine.training_pipeline.FeaturePipeline")
-@patch("joblib.dump")
+@patch("app.core.artifact_integrity.safe_joblib_dump")
 async def test_training_pipeline_honesty_law(
-    mock_joblib_dump,
+    mock_safe_joblib_dump,
     mock_feature_pipeline_class,
     mock_ticker_class,
     mock_db_session,
