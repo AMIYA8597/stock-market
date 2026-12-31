@@ -90,11 +90,11 @@ async def test_unreachable_jwks_endpoint_is_not_hit_on_every_request(monkeypatch
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, url):
+        async def get(self, url, **kwargs):
             calls["n"] += 1
             raise httpx.ConnectError("no jwks here")
 
-    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(sec, "get_http_client", lambda **kwargs: FakeAsyncClient())
     for _ in range(5):
         assert await sec._fetch_jwks_async() is None
     assert calls["n"] == 1
@@ -123,11 +123,11 @@ async def test_successful_jwks_fetch_is_cached(monkeypatch, jwks_state):
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, url):
+        async def get(self, url, **kwargs):
             calls["n"] += 1
             return Resp()
 
-    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(sec, "get_http_client", lambda **kwargs: FakeAsyncClient())
     first = await sec._fetch_jwks_async()
     second = await sec._fetch_jwks_async()
     assert first is not None and second is not None

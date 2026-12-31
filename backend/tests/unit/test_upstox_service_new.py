@@ -59,7 +59,7 @@ def test_get_login_url_missing_key(mock_settings):
         UpstoxService.get_login_url()
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.post")
+@patch("httpx.AsyncClient.post")
 @patch("app.core.config.get_settings")
 @patch("app.services.upstox_service.UpstoxService.fetch_profile")
 @patch("app.services.upstox_service.UpstoxService.start_websocket_feed")
@@ -85,7 +85,7 @@ async def test_exchange_code_for_token(mock_start_ws, mock_fetch_profile, mock_s
     mock_start_ws.assert_called_once()
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.post")
+@patch("httpx.AsyncClient.post")
 @patch("app.core.config.get_settings")
 async def test_exchange_code_for_token_failure(mock_settings, mock_post):
     mock_settings.return_value.UPSTOX_API_KEY = "key"
@@ -98,7 +98,7 @@ async def test_exchange_code_for_token_failure(mock_settings, mock_post):
         await UpstoxService.exchange_code_for_token("test_code")
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.post")
+@patch("httpx.AsyncClient.post")
 @patch("app.core.config.get_settings")
 async def test_exchange_code_for_token_missing_token(mock_settings, mock_post):
     mock_settings.return_value.UPSTOX_API_KEY = "key"
@@ -111,7 +111,7 @@ async def test_exchange_code_for_token_missing_token(mock_settings, mock_post):
         await UpstoxService.exchange_code_for_token("test_code")
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_fetch_profile(mock_get):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_response = MagicMock()
@@ -123,7 +123,7 @@ async def test_fetch_profile(mock_get):
     assert profile == {"user_name": "Test"}
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_fetch_profile_failure(mock_get):
     mock_response = MagicMock()
     mock_response.status_code = 401
@@ -149,7 +149,7 @@ async def test_resolve_symbol_hardcoded_nifty100():
     assert await UpstoxService.resolve_symbol("INFY") == "NSE_EQ|INE009A01021"
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_resolve_symbol_api_search_exact_match(mock_get):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_response = MagicMock()
@@ -166,7 +166,7 @@ async def test_resolve_symbol_api_search_exact_match(mock_get):
     assert SYMBOL_TO_KEY["CUSTOMSTOCK"] == "custom_key"
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_resolve_symbol_api_search_partial_match(mock_get):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_response = MagicMock()
@@ -384,7 +384,7 @@ async def test_resolve_symbol_no_token():
 @pytest.mark.asyncio
 async def test_resolve_symbol_api_error():
     UpstoxService.ACCESS_TOKEN = 'token'
-    with patch('app.services.upstox_service.httpx.AsyncClient.get', side_effect=Exception('API Error')):
+    with patch('httpx.AsyncClient.get', side_effect=Exception('API Error')):
         assert await UpstoxService.resolve_symbol('UNKNOWN') is None
 
 @pytest.mark.asyncio
