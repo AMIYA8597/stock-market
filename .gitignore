@@ -174,6 +174,8 @@ _stray_migration_files_backup/
 # Added by P1.0
 **/llm-env*
 **/*KEYS*
+!backend/alembic/versions/*.py
+!backend/tests/**/*.py
 backend/datasets/
 *.parquet
 !tests/fixtures/**/*.parquet
