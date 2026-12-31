@@ -565,3 +565,163 @@ def test_k8s_network_policies_allow_ingress_and_prometheus_scrape():
     ]
     assert 9100 in prom_worker_ports
 
+
+@pytest.mark.asyncio
+async def test_backtest_strategy_dispatch_uses_registry_signature():
+    from app.tasks import backtest_tasks
+    from research.strategies.base import StrategySignal, TradeDirection
+
+    job = MagicMock()
+    job.id = uuid.uuid4()
+    job.user_id = uuid.uuid4()
+    job.status = "PENDING"
+    job.universe = ["SYM_A"]
+    job.initial_capital = 100000.0
+    job.date_from = datetime(2024, 1, 1, tzinfo=UTC)
+    job.date_to = datetime(2024, 1, 5, tzinfo=UTC)
+    job.strategy_name = "mock_strat"
+    job.strategy_params = {"adx_threshold": 25}
+
+    r_job = MagicMock()
+    r_job.scalar_one_or_none.return_value = job
+    r_claim = MagicMock()
+    r_claim.scalar_one_or_none.return_value = job.id
+    r_inst = MagicMock()
+    r_inst.scalars.return_value.first.return_value = SimpleNamespace(id=uuid.uuid4())
+    dates = pd.date_range("2024-01-01", periods=5, tz="UTC")
+    r_ohlcv = MagicMock()
+    r_ohlcv.scalars.return_value.all.return_value = [
+        SimpleNamespace(timestamp=d, open=100 + i, high=102 + i, low=99 + i, close=101 + i, volume=1000)
+        for i, d in enumerate(dates)
+    ]
+    r_sigs = MagicMock()
+    r_sigs.scalars.return_value.all.return_value = []
+
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=[r_job, r_claim, r_inst, r_ohlcv, r_sigs])
+    db_cm = AsyncMock()
+    db_cm.__aenter__.return_value = session
+    db_cm.__aexit__.return_value = False
+
+    captured_signals: list[float] = []
+    captured_params: dict = {}
+
+    class _FakeStrategy:
+        def reset(self) -> None:
+            return None
+
+        def compute_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
+            return df
+
+        def generate_signals(self, df: pd.DataFrame, bar_index: int) -> list[StrategySignal]:
+            if bar_index == 1:
+                return [
+                    StrategySignal(
+                        bar_index=1,
+                        direction=TradeDirection.LONG,
+                        entry_price=102.0,
+                        stop_loss=99.0,
+                        take_profit=108.0,
+                    )
+                ]
+            if bar_index == 3:
+                return [
+                    StrategySignal(
+                        bar_index=3,
+                        direction=TradeDirection.SHORT,
+                        entry_price=104.0,
+                        stop_loss=107.0,
+                        take_profit=98.0,
+                    )
+                ]
+            return []
+
+    def _fake_get_strategy(name: str, params: dict | None = None):
+        captured_params["name"] = name
+        captured_params["params"] = params
+        return _FakeStrategy()
+
+    class _FakeBT:
+        def __init__(self, *, prices, signals, dates, initial_capital, kelly_fraction, target_vol):
+            captured_signals.extend(float(x) for x in signals)
+            self._n = len(dates)
+            self._cap = float(initial_capital)
+
+        def run(self, progress_callback=None):
+            return SimpleNamespace(
+                equity_curve=np.full(self._n, self._cap),
+                pnl=np.zeros(self._n),
+                daily_returns=np.zeros(self._n),
+                positions=np.zeros(self._n),
+                trades_log=[],
+            )
+
+    with (
+        patch.object(backtest_tasks, "async_session_factory", return_value=db_cm),
+        patch.object(backtest_tasks, "EventDrivenBacktester", _FakeBT),
+        patch.object(backtest_tasks, "set_backtest_progress", AsyncMock()),
+        patch.object(backtest_tasks, "clear_backtest_progress", AsyncMock()),
+        patch.object(backtest_tasks.ws_manager, "broadcast", AsyncMock()),
+        patch("research.strategies.registry.get_strategy", _fake_get_strategy),
+    ):
+        await backtest_tasks.run_backtest_async(str(job.id))
+
+    assert job.status == "DONE"
+    assert captured_params == {"name": "mock_strat", "params": {"adx_threshold": 25}}
+    assert captured_signals == [0.0, 1.0, 0.0, -1.0, 0.0]
+
+
+@pytest.mark.asyncio
+async def test_feature_tasks_skips_null_sentiment_scores():
+    from app.tasks import feature_tasks
+
+    inst = SimpleNamespace(id=uuid.uuid4(), canonical_symbol="INFY.NS")
+    dates = pd.date_range("2024-01-01", periods=40, tz="UTC")
+    bars = [
+        SimpleNamespace(
+            timestamp=d.to_pydatetime(),
+            open=100 + i,
+            high=102 + i,
+            low=99 + i,
+            close=101 + i,
+            volume=1000,
+        )
+        for i, d in enumerate(dates)
+    ]
+    news = [
+        SimpleNamespace(
+            published_at=datetime(2024, 1, 2, 10, 0, tzinfo=UTC),
+            symbol_id=inst.id,
+            sentiment_score=None,
+        ),
+        SimpleNamespace(
+            published_at=datetime(2024, 1, 3, 10, 0, tzinfo=UTC),
+            symbol_id=inst.id,
+            sentiment_score=0.4,
+        ),
+    ]
+
+    r_inst = MagicMock()
+    r_inst.scalars.return_value.first.return_value = inst
+    r_ohlcv = MagicMock()
+    r_ohlcv.scalars.return_value.all.return_value = bars
+    r_news = MagicMock()
+    r_news.scalars.return_value.all.return_value = news
+    r_reg = MagicMock()
+    r_reg.scalars.return_value.all.return_value = []
+    r_exist = MagicMock()
+    r_exist.scalars.return_value.all.return_value = []
+
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=[r_inst, r_ohlcv, r_news, r_reg, r_exist])
+    session.add = MagicMock()
+    db_cm = AsyncMock()
+    db_cm.__aenter__.return_value = session
+    db_cm.__aexit__.return_value = False
+
+    with patch.object(feature_tasks, "async_session_factory", return_value=db_cm):
+        out = await feature_tasks._build_feature_vectors_async("INFY.NS")
+
+    assert out["status"] == "success"
+    assert out["count"] > 0
+

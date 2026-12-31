@@ -111,8 +111,10 @@ def send_email_task(
     """Deliver a queued templated email and track lifecycle on ``EmailJob``."""
     attempt = int(getattr(self.request, "retries", 0) or 0) + 1
     try:
-        return run_async_in_worker(
-            _deliver_email_job(job_id, to_email, template, payload, attempt=attempt)
+        return dict(
+            run_async_in_worker(
+                _deliver_email_job(job_id, to_email, template, payload, attempt=attempt)
+            )
         )
     except Exception as exc:
         from app.tasks.base import TRANSIENT_EXCEPTIONS
@@ -208,4 +210,4 @@ async def _sweep_stuck_email_jobs(max_age_minutes: int = 2, batch_size: int = 10
 )
 def sweep_stuck_email_jobs() -> int:
     """Periodic sweeper that replays ``EmailJob`` rows stuck in queued/pending/retrying/sending."""
-    return run_async_in_worker(_sweep_stuck_email_jobs())
+    return int(run_async_in_worker(_sweep_stuck_email_jobs()))

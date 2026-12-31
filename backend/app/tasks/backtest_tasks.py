@@ -306,12 +306,25 @@ async def run_backtest_async(job_id: str) -> None:
                     strat_signals = None
                     if strategy_name:
                         try:
+                            from research.strategies.base import TradeDirection
                             from research.strategies.registry import get_strategy
 
-                            strategy = get_strategy(strategy_name, **(strategy_params or {}))
-                            strat_out = strategy.generate_signals(df_sym.reset_index())
-                            if strat_out is not None and len(strat_out) == len(dates_sym):
-                                strat_signals = np.asarray(strat_out, dtype=float)
+                            strategy = get_strategy(
+                                strategy_name, params=strategy_params or None
+                            )
+                            strategy.reset()
+                            ind_df = strategy.compute_indicators(df_sym.reset_index())
+                            strat_arr = np.zeros(len(dates_sym), dtype=float)
+                            for bar_idx in range(len(ind_df)):
+                                bar_sigs = strategy.generate_signals(ind_df, bar_idx)
+                                if not bar_sigs:
+                                    continue
+                                last_sig = bar_sigs[-1]
+                                if last_sig.direction == TradeDirection.LONG:
+                                    strat_arr[bar_idx] = 1.0
+                                elif last_sig.direction == TradeDirection.SHORT:
+                                    strat_arr[bar_idx] = -1.0
+                            strat_signals = strat_arr
                         except Exception as strat_exc:
                             logger.warning(
                                 "strategy_dispatch_failed name=%s err=%s",

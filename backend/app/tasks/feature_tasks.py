@@ -77,13 +77,16 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
 
         sentiment_rows = []
         for n in news_records:
+            if n.sentiment_score is None:
+                continue
+            score = float(n.sentiment_score)
             sentiment_rows.append(
                 {
                     "time": n.published_at.date(),  # normalize to date
                     "is_market": n.symbol_id is None,
-                    "score": float(n.sentiment_score),
-                    "is_positive": 1 if float(n.sentiment_score) > 0.1 else 0,
-                    "is_negative": 1 if float(n.sentiment_score) < -0.1 else 0,
+                    "score": score,
+                    "is_positive": 1 if score > 0.1 else 0,
+                    "is_negative": 1 if score < -0.1 else 0,
                 }
             )
 

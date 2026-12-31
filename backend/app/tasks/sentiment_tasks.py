@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 @shared_task(name="update_news_sentiment", base=RetryingDLQTask, bind=True, max_retries=3)
 def update_news_sentiment(self: Any) -> dict[str, Any]:
     """Pull news from RSS, score with FinBERT, and save to database."""
-    return run_async_in_worker(_update_news_sentiment_async())
+    return dict(run_async_in_worker(_update_news_sentiment_async()))
 
 
 async def _update_news_sentiment_async() -> dict[str, Any]:

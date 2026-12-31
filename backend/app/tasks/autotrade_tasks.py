@@ -131,6 +131,9 @@ async def _scan_one_user(
 
             try:
                 if side == "SELL":
+                    if existing is None:
+                        skipped.append({"symbol": symbol, "reason": "no long position to exit"})
+                        continue
                     quantity = float(existing.quantity)
                 else:
                     wallet = await PaperTradingService.get_or_create_wallet(db, user_id)

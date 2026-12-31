@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
 from celery import shared_task
+from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
@@ -88,10 +90,10 @@ def _run_single_prediction(symbol: str) -> dict:
     }
 
 
-_SYNC_ENGINE = None
+_SYNC_ENGINE: Engine | None = None
 
 
-def _get_sync_engine():
+def _get_sync_engine() -> Engine:
     """Reuse a single pooled sync SQLAlchemy engine across prediction task runs."""
     global _SYNC_ENGINE
     if _SYNC_ENGINE is None:
@@ -119,16 +121,18 @@ def _get_sync_engine():
     return _SYNC_ENGINE
 
 
-def _extract_prediction_fields(prediction: dict) -> tuple[float | None, float | None, float | None, str | None, str]:
+def _extract_prediction_fields(prediction: dict[str, Any]) -> tuple[float | None, float | None, float | None, str | None, str]:
     """Read actual keys returned by ``prediction_engine.get_full_prediction``."""
-    ensemble = prediction.get("ensemble") if isinstance(prediction.get("ensemble"), dict) else {}
+    raw_ensemble = prediction.get("ensemble")
+    ensemble: dict[str, Any] = raw_ensemble if isinstance(raw_ensemble, dict) else {}
     raw_sig = ensemble.get("raw_ensemble")
     if raw_sig is None:
         raw_sig = prediction.get("ensemble_signal")
     confidence = ensemble.get("confidence")
     if confidence is None:
         confidence = prediction.get("confidence")
-    quantile = prediction.get("quantile") if isinstance(prediction.get("quantile"), dict) else {}
+    raw_quantile = prediction.get("quantile")
+    quantile: dict[str, Any] = raw_quantile if isinstance(raw_quantile, dict) else {}
     p50 = quantile.get("p50_return")
     if p50 is None:
         p50 = prediction.get("expected_return_pct")
