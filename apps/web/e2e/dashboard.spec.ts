@@ -54,10 +54,10 @@ test('authenticated dashboard renders live portfolio KPIs and regime overview', 
 
   await expect(page).not.toHaveURL(/\/login/);
   await expect(page.getByRole('heading', { name: 'Market Dashboard & Portfolio Overview' })).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText('Total Equity')).toBeVisible();
-  await expect(page.getByText('Unrealized P&L')).toBeVisible();
-  await expect(page.getByText('Realized P&L')).toBeVisible();
-  await expect(page.getByText('Signal Bias')).toBeVisible();
-  await expect(page.getByText('BUY')).toBeVisible();
+  await expect(page.getByText('Total Equity', { exact: true })).toBeVisible();
+  await expect(page.getByText('Unrealized P&L', { exact: true })).toBeVisible();
+  await expect(page.getByText('Realized P&L', { exact: true })).toBeVisible();
+  await expect(page.getByText('Signal Bias', { exact: true })).toBeVisible();
+  await expect(page.getByText('BUY', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('78% confidence')).toBeVisible();
 });
