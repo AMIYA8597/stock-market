@@ -143,7 +143,7 @@ async def get_ensemble_data(
         return {
             "symbol": norm_symbol,
             "consensus_direction": ens.get("direction", "NEUTRAL"),
-            "consensus_confidence": float(ens.get("confidence", 0.5)),
+            "consensus_confidence": float(ens.get("confidence", 0.0)),
             "models": models,
         }
     except Exception as e:

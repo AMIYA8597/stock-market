@@ -163,7 +163,10 @@ class StrategyBacktester:
 
                 if exit_price is not None:
                     trade = self._close_position(pos, bar_idx, exit_price, result)
-                    capital += trade.pnl_net
+                    # entry_cost was already deducted from capital on fill; add it back
+                    # so capital is adjusted only by (pnl_gross - exit_cost) and equals
+                    # initial_capital + sum(trade.pnl_net) after close.
+                    capital += trade.pnl_net + pos["entry_cost"]
                     trades.append(trade)
                     closed_positions.append(pos)
                     strategy.on_exit(bar_idx, exit_price, result)
@@ -251,7 +254,7 @@ class StrategyBacktester:
         last_close = float(df["close"].iloc[-1])
         for pos in open_positions:
             trade = self._close_position(pos, n - 1, last_close, "END")
-            capital += trade.pnl_net
+            capital += trade.pnl_net + pos["entry_cost"]
             trades.append(trade)
         equity_curve[-1] = capital
 

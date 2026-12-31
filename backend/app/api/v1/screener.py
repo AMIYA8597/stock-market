@@ -160,7 +160,7 @@ async def _run_screener_uncached(
                     regime_state = regime_label_from_index(latest_sig.regime_state)
                 else:
                     sig_dir = "NEUTRAL"
-                    sig_conf = 0.5
+                    sig_conf = 0.0
                     regime_state = "sideways"
 
                 results.append(
@@ -222,7 +222,11 @@ async def _run_screener_uncached(
                         if (rsi_val > 55 and momentum_21d > 0.02)
                         else ("SELL" if (rsi_val < 45 and momentum_21d < -0.02) else "NEUTRAL")
                     )
-                    sig_conf = min(0.9, max(0.5, 0.5 + abs(momentum_21d) * 2.5))
+                    sig_conf = (
+                        0.0
+                        if sig_dir == "NEUTRAL"
+                        else min(0.9, max(0.0, abs(momentum_21d) * 2.5))
+                    )
                     regime_st = (
                         "bull"
                         if momentum_21d > 0.01

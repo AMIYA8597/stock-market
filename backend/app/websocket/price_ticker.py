@@ -216,16 +216,16 @@ async def run_price_ticker(redis: Redis) -> None:
                                 macd_str = f"{macd_val:.2f}" if macd_val is not None else "N/A"
                                 ema9_str = f"{ema9_val:.2f}" if ema9_val is not None else "N/A"
                                 rationale = (
-                                    f"RSI is {rsi_str}. MACD is {macd_str}. Price is ₹{price:,.2f} "
-                                    f"vs EMA9 ₹{ema9_str}. Ensemble suggests {ens.get('direction')} "
-                                    f"(Conf: {ens.get('confidence', 0.5) * 100:.1f}%)."
+                                    f"RSI is {rsi_str}. MACD is {macd_str}. Price is {price:,.2f} "
+                                    f"vs EMA9 {ema9_str}. Ensemble suggests {ens.get('direction')} "
+                                    f"(Conf: {float(ens.get('confidence', 0.0)) * 100:.1f}%)."
                                 )
                                 signal_msg = {
                                     "type": "signal",
                                     "symbol": normalized_symbol,
                                     "payload": {
                                         "direction": ens.get("direction", "NEUTRAL"),
-                                        "confidence": float(ens.get("confidence", 0.5)),
+                                        "confidence": float(ens.get("confidence", 0.0)),
                                         "raw_ensemble": float(ens.get("raw_ensemble", 0.0)),
                                         "stop_loss": float(ens.get("stop_loss", price)),
                                         "take_profit": float(ens.get("take_profit", price)),

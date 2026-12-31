@@ -62,10 +62,10 @@ class XGBoostDirectionalClassifier:
             "news_volume",
             "sentiment_pos_neg_ratio",
             "market_sentiment_index",
-            "sentiment_momentum_3d",
+            "sentiment_mom_3",
             # Phase A2 features
             "regime_state",
-            "garch_vol",
+            "ewma_garch_vol",
         ]
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> XGBoostDirectionalClassifier:
@@ -97,10 +97,12 @@ class XGBoostDirectionalClassifier:
             verbosity=0,
         )
 
-        # Calibrate probabilities
+        # Calibrate probabilities with purged/embargoed chronological CV
         if self.calibration:
             from sklearn.model_selection import TimeSeriesSplit
-            tscv = TimeSeriesSplit(n_splits=3)
+            n_splits = 3
+            gap = max(0, min(5, max(0, len(X_clean) // (n_splits + 2) - 1)))
+            tscv = TimeSeriesSplit(n_splits=n_splits, gap=gap)
             self.model = CalibratedClassifierCV(
                 estimator=self.base_model, method=self.calibration, cv=tscv
             )

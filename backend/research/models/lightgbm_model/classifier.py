@@ -44,7 +44,9 @@ class LightGBMDirectionalClassifier:
 
         if self.calibration:
             from sklearn.model_selection import TimeSeriesSplit
-            tscv = TimeSeriesSplit(n_splits=3)
+            n_splits = 3
+            gap = max(0, min(5, max(0, len(X) // (n_splits + 2) - 1)))
+            tscv = TimeSeriesSplit(n_splits=n_splits, gap=gap)
             self.model = CalibratedClassifierCV(self.base_model, method=self.calibration, cv=tscv)
             self.model.fit(X, y)
             # Also fit base_model to get feature importances
@@ -88,6 +90,7 @@ class LightGBMDirectionalClassifier:
 
         state = {
             "model": self.model,
+            "base_model": self.base_model,
             "features": self.features,
             "max_depth": self.max_depth,
             "learning_rate": self.learning_rate,
@@ -108,5 +111,7 @@ class LightGBMDirectionalClassifier:
             calibration=state["calibration"],
         )
         instance.model = state["model"]
+        if "base_model" in state and state["base_model"] is not None:
+            instance.base_model = state["base_model"]
         instance.features = state["features"]
         return instance

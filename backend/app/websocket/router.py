@@ -53,7 +53,6 @@ async def _check_ws_origin_or_close(websocket: WebSocket) -> bool:
 async def _increment_active_symbol(redis_client, sym: str) -> None:
     try:
         count = await redis_client.hincrby("active_symbol_counts", sym, 1)
-        await redis_client.setex(f"active_symbol_hb:{sym}", _ACTIVE_SYMBOLS_TTL_SECONDS, "1")
         if hasattr(redis_client, "expire"):
             await redis_client.expire("active_symbol_counts", _ACTIVE_SYMBOLS_TTL_SECONDS * 2)
         if count == 1:
@@ -68,7 +67,6 @@ async def _decrement_active_symbol(redis_client, sym: str) -> None:
         if count <= 0:
             await redis_client.srem("active_symbols", sym)
             await redis_client.hdel("active_symbol_counts", sym)
-            await redis_client.delete(f"active_symbol_hb:{sym}")
     except Exception:
         pass
 
@@ -275,7 +273,6 @@ async def ws_alerts(websocket: WebSocket, ticket: str = ""):
     manager = get_connection_manager()
     await manager.connect(websocket)
     await manager.subscribe(websocket, f"alerts:{user_id}")
-    await manager.subscribe(websocket, "signals:alerts")
     try:
         while True:
             await websocket.receive_text()
@@ -406,7 +403,6 @@ async def ws_stream(websocket: WebSocket, ticket: str = ""):
 
     if user_id != "anonymous":
         await manager.subscribe(websocket, f"alerts:{user_id}")
-        await manager.subscribe(websocket, "signals:alerts")
 
     # Ticks fan out from ConnectionManager's single shared Redis Pub/Sub listener
     # via "market:{SYMBOL}" channels (zero per-client Redis connections).

@@ -271,6 +271,8 @@ class EnsembleMetaLearner:
 
                 X_list.append(
                     {
+                        "date": pd.Timestamp(df["time"].iloc[idx]),
+                        "symbol": symbol,
                         "technical": tech["score"],
                         "pattern": patt["pattern_score"],
                         "momentum": mom["momentum_score"],
@@ -283,20 +285,64 @@ class EnsembleMetaLearner:
                 )
                 y_list.append(df["label"].iloc[idx])
 
-        return pd.DataFrame(X_list), pd.Series(y_list)
+        X_df = pd.DataFrame(X_list)
+        y_ser = pd.Series(y_list)
+        if not X_df.empty and "date" in X_df.columns:
+            order = np.argsort(pd.to_datetime(X_df["date"]).to_numpy(), kind="mergesort")
+            X_df = X_df.iloc[order].reset_index(drop=True)
+            y_ser = y_ser.iloc[order].reset_index(drop=True)
+        return X_df, y_ser
+
+    @staticmethod
+    def _build_date_purged_splits(
+        X: pd.DataFrame, n_splits: int = 5, gap_dates: int = 5
+    ) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Build chronological splits grouped strictly by date with purge/embargo gap.
+
+        Guarantees no future date of stock A ever enters training for past/same date of stock B.
+        """
+        if "date" not in X.columns:
+            n_samples = len(X)
+            gap = max(1, min(gap_dates, n_samples // 20))
+            return list(TimeSeriesSplit(n_splits=n_splits, gap=gap).split(X))
+
+        dates = pd.to_datetime(X["date"]).to_numpy()
+        unique_dates = np.sort(np.unique(dates))
+        n_dates = len(unique_dates)
+        if n_dates < n_splits + 2:
+            gap = max(1, min(gap_dates, len(X) // 20))
+            return list(TimeSeriesSplit(n_splits=n_splits, gap=gap).split(X))
+
+        effective_gap = max(0, min(gap_dates, max(0, n_dates // (n_splits + 1) - 1)))
+        date_tscv = TimeSeriesSplit(n_splits=n_splits, gap=effective_gap)
+        splits: list[tuple[np.ndarray, np.ndarray]] = []
+        for tr_d_idx, te_d_idx in date_tscv.split(unique_dates):
+            tr_dates = unique_dates[tr_d_idx]
+            te_dates = unique_dates[te_d_idx]
+            train_idx = np.flatnonzero(np.isin(dates, tr_dates))
+            test_idx = np.flatnonzero(np.isin(dates, te_dates))
+            if len(train_idx) > 0 and len(test_idx) > 0:
+                splits.append((train_idx, test_idx))
+        if not splits:
+            gap = max(1, min(gap_dates, len(X) // 20))
+            return list(TimeSeriesSplit(n_splits=n_splits, gap=gap).split(X))
+        return splits
 
     def train(self, X: pd.DataFrame, y: pd.Series) -> dict[str, Any]:
         """Train models using purged date-based TimeSeriesSplit and holdout calibration."""
-        n_samples = len(X)
-        gap = max(1, min(5, n_samples // 20))
-        tscv = TimeSeriesSplit(n_splits=5, gap=gap)
+        if "date" in X.columns:
+            order = np.argsort(pd.to_datetime(X["date"]).to_numpy(), kind="mergesort")
+            X = X.iloc[order].reset_index(drop=True)
+            y = y.iloc[order].reset_index(drop=True)
+
+        cv_splits = self._build_date_purged_splits(X, n_splits=5, gap_dates=5)
 
         lr_briers = []
         lgb_briers = []
         old_briers = []
 
         # Iterate splits for out-of-sample validation with separate fit & calibration windows
-        for train_idx, test_idx in tscv.split(X):
+        for train_idx, test_idx in cv_splits:
             X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
             y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
 
@@ -353,8 +399,8 @@ class EnsembleMetaLearner:
                 lgb_prob = lgb_clf.predict_proba(X_test_feat)[:, 1]
             lgb_briers.append(brier_score_loss(y_test, lgb_prob))
 
-        # Train final models with purged chronological TimeSeriesSplit CV (never shuffled cv=5)
-        final_splits = list(TimeSeriesSplit(n_splits=5, gap=gap).split(X))
+        # Train final models with purged chronological date-level CV (never shuffled cv=5)
+        final_splits = cv_splits
         lr_final = LogisticRegression(random_state=42)
         self.lr_model = CalibratedClassifierCV(estimator=lr_final, method="sigmoid", cv=final_splits)
         self.lr_model.fit(X[self.feature_names], y)

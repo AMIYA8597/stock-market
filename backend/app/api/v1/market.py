@@ -490,7 +490,7 @@ async def get_movers(
                             change_pct=Decimal(str(r.change_pct or 0)),
                             volume=Decimal(str(r.volume or 0)),
                             signal_direction="neutral",
-                            signal_confidence=0.5,
+                            signal_confidence=0.0,
                             rank=len(assets) + 1,
                         )
                     )
