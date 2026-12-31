@@ -13,6 +13,7 @@ from app.tasks.backtest_tasks import run_backtest_async, run_backtest_job_task
 def mock_job():
     job = MagicMock()
     job.id = uuid4()
+    job.user_id = uuid4()
     job.status = "PENDING"
     job.universe = ["AAPL"]
     job.initial_capital = 100000.0
@@ -111,25 +112,32 @@ async def test_run_backtest_async_not_enough_data(
     mock_res_job = MagicMock()
     mock_res_job.scalar_one_or_none.return_value = mock_job
 
-    # run_backtest_async issues, in order: select(BacktestJob), then
-    # select(Instrument), then select(OHLCV) - which here returns no bars,
-    # triggering the "Not enough historical data" failure before any signal
-    # query is reached.
+    mock_res_claim = MagicMock()
+    mock_res_claim.scalar_one_or_none.return_value = mock_job.id
+
+    # run_backtest_async issues, in order: select(BacktestJob), atomic UPDATE
+    # claim returning job.id, select(Instrument), then select(OHLCV) - which
+    # here returns no bars, triggering the "Not enough historical data" failure.
     mock_session.execute = AsyncMock(
-        side_effect=[mock_res_job, mock_instrument_result, mock_ohlcv_result_empty]
+        side_effect=[mock_res_job, mock_res_claim, mock_instrument_result, mock_ohlcv_result_empty]
     )
 
     job_id = str(mock_job.id)
-    await run_backtest_async(job_id)
+    with (
+        patch("app.tasks.backtest_tasks.set_backtest_progress", new_callable=AsyncMock),
+        patch("app.tasks.backtest_tasks.clear_backtest_progress", new_callable=AsyncMock),
+    ):
+        await run_backtest_async(job_id)
 
     assert mock_job.status == "FAILED"
+    assert mock_job.results == {"error": "Not enough historical data for AAPL."}
     mock_ws_manager.assert_called_with(
-        "signals:backtest-progress",
+        f"backtest:{mock_job.user_id}",
         {
             "job_id": job_id,
             "status": "FAILED",
             "progress": 100,
-            "error": "Not enough historical data for AAPL.",
+            "error": "Backtest execution failed.",
         },
     )
 
@@ -162,13 +170,26 @@ async def test_run_backtest_async_success(
     mock_signal2.kelly_fraction = None
     mock_res_sig.scalars.return_value.all.return_value = [mock_signal, mock_signal2]
 
-    # run_backtest_async issues 4 queries in order: BacktestJob, Instrument,
-    # OHLCV (5 bars, passes the minimum-history check), then EnsembleSignal.
+    mock_res_claim = MagicMock()
+    mock_res_claim.scalar_one_or_none.return_value = mock_job.id
+
+    # run_backtest_async issues 5 queries in order: BacktestJob, atomic UPDATE
+    # claim, Instrument, OHLCV (5 bars), then EnsembleSignal.
     mock_session.execute = AsyncMock(
-        side_effect=[mock_res_job, mock_instrument_result, mock_ohlcv_result_5_bars, mock_res_sig]
+        side_effect=[
+            mock_res_job,
+            mock_res_claim,
+            mock_instrument_result,
+            mock_ohlcv_result_5_bars,
+            mock_res_sig,
+        ]
     )
 
-    with patch("app.tasks.backtest_tasks.EventDrivenBacktester") as MockBacktester:
+    with (
+        patch("app.tasks.backtest_tasks.EventDrivenBacktester") as MockBacktester,
+        patch("app.tasks.backtest_tasks.set_backtest_progress", new_callable=AsyncMock),
+        patch("app.tasks.backtest_tasks.clear_backtest_progress", new_callable=AsyncMock),
+    ):
         mock_backtester_inst = MockBacktester.return_value
 
         mock_result = MagicMock()
@@ -192,7 +213,7 @@ async def test_run_backtest_async_success(
         assert "trade_log" in mock_job.results
 
         mock_ws_manager.assert_called_with(
-            "signals:backtest-progress",
+            f"backtest:{mock_job.user_id}",
             {
                 "job_id": job_id,
                 "status": "DONE",
@@ -205,7 +226,7 @@ async def test_run_backtest_async_success(
         progress_cb(50)
         await asyncio.sleep(0)
         mock_ws_manager.assert_any_call(
-            "signals:backtest-progress", {"job_id": job_id, "status": "RUNNING", "progress": 50}
+            f"backtest:{mock_job.user_id}", {"job_id": job_id, "status": "RUNNING", "progress": 50}
         )
 
 

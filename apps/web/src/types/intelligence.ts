@@ -12,10 +12,17 @@ export interface EnsembleSignal {
   kelly_fraction: number;
 }
 
+export interface RegimeProbabilities {
+  bull: number;
+  bear: number;
+  sideways: number;
+  crisis: number;
+}
+
 export interface RegimeDetails {
   state: "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS";
-  probs: Record<string, number>;
-  transition_probs: Record<string, number>;
+  probs: RegimeProbabilities;
+  transition_probs: RegimeProbabilities;
 }
 
 export interface TFTSignal {

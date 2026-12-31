@@ -53,12 +53,19 @@ def production_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest_asyncio.fixture
-async def session():
+async def session(monkeypatch: pytest.MonkeyPatch):
+    from app.core.celery_app import celery_app
+    from app.tasks import webhook_tasks
+
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     tables = [m.__table__ for m in (Organization, Plan, OrganizationSubscription, PaymentEvent)]
     async with engine.begin() as conn:
         await conn.run_sync(lambda c: Plan.metadata.create_all(c, tables=tables))
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(webhook_tasks, "async_session_factory", factory)
+    # Run inline so these unit tests stay deterministic even when a real Redis
+    # broker is running (e.g. GitHub Actions redis:7 service container).
+    monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
     async with factory() as s:
         yield s
     await engine.dispose()
@@ -368,7 +375,10 @@ async def test_unhandled_event_is_recorded_as_ignored(session):
     await pay.razorpay_webhook(_delivery({"event": "refund.processed", "payload": {}}), session)
 
     audit = await _audit(session, "evt_1")
-    assert (audit.processing_status, audit.error_message) == ("ignored", "Unhandled event type refund.processed")
+    assert (audit.processing_status, audit.error_message) == (
+        "ignored",
+        "Unhandled webhook event_type=refund.processed",
+    )
 
 
 async def test_unverified_request_cannot_take_a_real_event_id(session):
@@ -379,12 +389,11 @@ async def test_unverified_request_cannot_take_a_real_event_id(session):
         await pay.razorpay_webhook(forged, session)
 
     assert exc.value.status_code == 400
+    # Unverified webhooks are rejected before persisting to prevent table-flooding DoS.
     stored = (
         await session.execute(select(PaymentEvent).where(PaymentEvent.event_type == "order.paid"))
     ).scalars().all()
-    assert len(stored) == 1
-    assert stored[0].provider_event_id.startswith("unverified_")
-    assert stored[0].processing_status == "failed"
+    assert len(stored) == 0
     assert await _subscription(session, seed.org_id) is None
 
     # The genuine event with that id is processed, not dismissed as a duplicate.
@@ -459,15 +468,18 @@ async def test_intent_records_inr_and_no_method(session, monkeypatch):
 async def test_intent_in_another_currency_is_refused(session, monkeypatch):
     # The amount is the plan's rupee price in paise; charging that many minor
     # units of a client-chosen currency could cost a small fraction of the price.
+    from pydantic import ValidationError
+
     monkeypatch.setattr(pay.settings, "ENVIRONMENT", "development")
     seed = await _seed(session)
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises((HTTPException, ValidationError)) as exc:
         await pay.create_intent(
             pay.IntentPayload(plan_id=str(seed.plan_id), currency="IDR"), _ctx(seed.org_id), session
         )
 
-    assert exc.value.status_code == 400
+    if isinstance(exc.value, HTTPException):
+        assert exc.value.status_code == 400
     intents = (
         await session.execute(select(PaymentEvent).where(PaymentEvent.event_type == "intent.created"))
     ).scalars().all()

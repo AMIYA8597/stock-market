@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { Skeleton, SkeletonText } from '@neuroquant/ui';
 import { contractsApi, type DriftItem, type ModelAccuracyItem, type RegimeCurrentResponse } from '@/lib/contracts-api';
 
 interface AIAnalysis {
@@ -13,9 +14,8 @@ interface AIAnalysis {
     confidence: number;
   };
   catalysts: Array<{ title: string; impact: 'high' | 'medium' | 'low'; timestamp: string }>;
-  fearGreedIndex: number;
-  vixLevel: number;
-  vixZScore: number;
+  condVol5dPct: number | null;
+  condVol21dPct: number | null;
 }
 
 function toRegimeType(state: RegimeCurrentResponse['state']): 'bull' | 'bear' | 'sideways' | 'crisis' {
@@ -55,8 +55,8 @@ const AISummaryPanel = (): JSX.Element => {
             ? accuracy.reduce((sum: number, item: ModelAccuracyItem) => sum + item.directional_accuracy, 0) / accuracy.length
             : 0;
 
-        const bullProb = regime.probs.BULL ?? 0;
-        const bearProb = regime.probs.BEAR ?? 0;
+        const bullProb = regime.probs.bull ?? 0;
+        const bearProb = regime.probs.bear ?? 0;
         const confidence = Math.max(...Object.values(regime.probs)) * 100;
         const condVol = regime.cond_vol_21d * 100;
 
@@ -87,9 +87,8 @@ const AISummaryPanel = (): JSX.Element => {
             { title: `${driftDetected} drift alerts active`, impact: driftDetected > 0 ? 'high' : 'low', timestamp: 'Live' },
             { title: 'Model accuracy monitor synced', impact: 'medium', timestamp: 'Live' },
           ],
-          fearGreedIndex: Math.round(confidence),
-          vixLevel: Number((10 + condVol * 2.5).toFixed(2)),
-          vixZScore: Number(((regime.cond_vol_5d - regime.cond_vol_21d) / Math.max(regime.cond_vol_21d, 0.0001)).toFixed(2)),
+          condVol5dPct: Number.isFinite(regime.cond_vol_5d) ? Number((regime.cond_vol_5d * 100).toFixed(2)) : null,
+          condVol21dPct: Number.isFinite(regime.cond_vol_21d) ? Number((regime.cond_vol_21d * 100).toFixed(2)) : null,
         });
         setLastUpdated(Date.now());
       } catch (fetchError) {
@@ -135,43 +134,23 @@ const AISummaryPanel = (): JSX.Element => {
   const ageSeconds = lastUpdated ? Math.floor((Date.now() - lastUpdated) / 1000) : null;
   const freshness = error !== null ? 'degraded' : ageSeconds !== null && ageSeconds > 360 ? 'stale' : 'fresh';
 
-  const renderFearGreedGauge = (value: number): JSX.Element => {
-    const gaugeColor = value > 70 ? '#00E676' : value > 50 ? '#80CBC4' : value > 30 ? '#FFCC80' : '#FF3B3B';
-
-    return (
-      <div className="flex flex-col items-center gap-2">
-        <div className="relative h-20 w-20">
-          <svg className="h-full w-full -rotate-90 transform" viewBox="0 0 100 100">
-            <circle cx="50" cy="50" r="40" fill="none" stroke="#1E2532" strokeWidth="4" />
-            <circle
-              cx="50"
-              cy="50"
-              r="40"
-              fill="none"
-              stroke={gaugeColor}
-              strokeWidth="4"
-              strokeDasharray={`${(value / 100) * 251.2} 251.2`}
-              className="transition-all duration-700"
-            />
-            <text x="50" y="50" textAnchor="middle" dy="0.3em" className="fill-[#E8EAED] text-xs font-bold" fontSize="14">
-              {value}
-            </text>
-          </svg>
-        </div>
-        <span className="text-xs text-[#8B9BB4]">Fear & Greed</span>
-      </div>
-    );
-  };
-
   if (isLoading || !aiAnalysis) {
     return (
-      <div className="rounded-lg border border-[#1E2532] bg-[#0A0B0E] p-6">
-        <div className="flex h-64 items-center justify-center">
-          <div className="text-center">
-            <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-[#1E2532] border-t-[#00D4FF]" />
-            <p className="text-sm text-[#8B9BB4]">Analyzing market dynamics...</p>
-          </div>
+      <div
+        role="status"
+        aria-label="Analyzing market dynamics"
+        className="space-y-4 rounded-lg border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-1)] p-4 sm:space-y-5 sm:p-6"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <Skeleton className="h-6 w-56" />
+          <Skeleton className="h-5 w-16 rounded-full" />
         </div>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+        <SkeletonText lines={4} />
       </div>
     );
   }
@@ -257,22 +236,22 @@ const AISummaryPanel = (): JSX.Element => {
       </div>
 
       <div className="grid grid-cols-1 gap-4 border-t border-[#1E2532] pt-4 sm:grid-cols-2">
-        <div className="flex justify-center">{renderFearGreedGauge(aiAnalysis.fearGreedIndex)}</div>
-
-        <div className="flex flex-col justify-center space-y-3">
-          <div>
-            <p className="text-xs uppercase text-[#8B9BB4]">VIX Level</p>
-            <p className="font-jbmono text-lg font-bold text-[#00D4FF]">{aiAnalysis.vixLevel.toFixed(2)}</p>
-          </div>
-          <div>
-            <p className="text-xs uppercase text-[#8B9BB4]">Z-Score</p>
-            <p className={`font-jbmono text-lg font-bold ${aiAnalysis.vixZScore > 0 ? 'text-[#FF3B3B]' : 'text-[#00E676]'}`}>
-              {aiAnalysis.vixZScore > 0 ? '+' : ''}
-              {aiAnalysis.vixZScore.toFixed(2)}
-            </p>
-          </div>
+        <div className="rounded border border-[#1E2532] bg-[#161B24] p-3">
+          <p className="text-xs uppercase text-[#8B9BB4]">5d Cond. Volatility</p>
+          <p className="mt-1 font-jbmono text-lg font-bold text-[#00D4FF]">
+            {aiAnalysis.condVol5dPct !== null ? `${aiAnalysis.condVol5dPct.toFixed(2)}%` : '--'}
+          </p>
+        </div>
+        <div className="rounded border border-[#1E2532] bg-[#161B24] p-3">
+          <p className="text-xs uppercase text-[#8B9BB4]">21d Cond. Volatility</p>
+          <p className="mt-1 font-jbmono text-lg font-bold text-[#00D4FF]">
+            {aiAnalysis.condVol21dPct !== null ? `${aiAnalysis.condVol21dPct.toFixed(2)}%` : '--'}
+          </p>
         </div>
       </div>
+      <p className="text-[11px] text-[#8B9BB4]">
+        Fear &amp; Greed Index and India VIX feeds are currently unavailable from the backend and are not synthesized.
+      </p>
     </div>
   );
 };

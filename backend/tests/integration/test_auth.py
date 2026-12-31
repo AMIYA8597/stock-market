@@ -59,9 +59,8 @@ async def test_register_rejects_invalid_email(auth_client: AsyncClient):
         "/api/v1/auth/register",
         json={"email": "not-an-email", "password": STRONG_PASSWORD, "full_name": "X"},
     )
-    # This app's global RequestValidationError handler (app/core/errors.py)
-    # normalizes FastAPI's native 422 down to 400 with a structured envelope.
-    assert resp.status_code == 400
+    # RequestValidationError preserves HTTP 422 with our structured envelope.
+    assert resp.status_code == 422
 
 
 async def test_register_rejects_weak_password(auth_client: AsyncClient):
@@ -92,9 +91,9 @@ async def test_valid_registration_sends_otp_and_does_not_grant_immediate_access(
     email = _unique_email()
     await _register_and_capture_otp(auth_client, monkeypatch, email, STRONG_PASSWORD)
 
-    # Cannot log in until the OTP is verified.
+    # Cannot log in until the OTP is verified; returns uniform 401 to avoid account enumeration.
     login_resp = await auth_client.post("/api/v1/auth/login", json={"email": email, "password": STRONG_PASSWORD})
-    assert login_resp.status_code == 403
+    assert login_resp.status_code == 401
 
 
 async def test_registration_race_does_not_create_duplicate_accounts(auth_client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
@@ -231,12 +230,12 @@ async def test_resend_otp_issues_a_working_new_code(auth_client: AsyncClient, mo
 # ─── Login ───────────────────────────────────────────────────────────────
 
 
-async def test_login_with_unregistered_email_says_account_not_found(auth_client: AsyncClient):
+async def test_login_with_unregistered_email_returns_unified_401(auth_client: AsyncClient):
     resp = await auth_client.post(
         "/api/v1/auth/login", json={"email": _unique_email(), "password": "whatever123!A"}
     )
-    assert resp.status_code == 404
-    assert "register" in resp.json()["error"]["message"].lower()
+    assert resp.status_code == 401
+    assert "invalid email or password" in resp.json()["error"]["message"].lower()
 
 
 async def test_check_email_reports_existence_without_a_password(auth_client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
@@ -416,6 +415,10 @@ class _FakeSupabase:
         self.calls.append(("DELETE", url))
         return self._resp("DELETE", url, 200, {})
 
+    async def request(self, method: str, url: str, **kwargs):
+        handler = getattr(self, method.lower())
+        return await handler(url, **kwargs)
+
 
 def _use_production_register_path(monkeypatch: pytest.MonkeyPatch, fake: _FakeSupabase) -> None:
     import types
@@ -423,9 +426,13 @@ def _use_production_register_path(monkeypatch: pytest.MonkeyPatch, fake: _FakeSu
     import httpx
 
     import app.api.v1.auth as auth_module
+    import app.core.http_client as http_client_module
+    from app.core.circuit_breaker import get_circuit_breaker
 
+    get_circuit_breaker("auth:supabase").reset()
     monkeypatch.setattr(auth_module, "is_test_mode", lambda: False)
     monkeypatch.setattr(auth_module.settings, "SENDGRID_API_KEY", "", raising=False)
+    monkeypatch.setattr(http_client_module, "get_http_client", lambda **_kw: fake)
     monkeypatch.setattr(
         auth_module,
         "httpx",

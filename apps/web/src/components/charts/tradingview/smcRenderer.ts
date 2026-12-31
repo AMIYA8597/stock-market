@@ -1,6 +1,13 @@
-import { type IChartApi , LineSeries} from 'lightweight-charts';
+import { type IChartApi, type UTCTimestamp, LineSeries } from 'lightweight-charts';
 import { type IndicatorResult } from "@/utils/indicators";
 import { type PriceBar, toUtcTimestamp } from "@/utils/chartFormatters";
+
+function toBarTime(value: number | string): UTCTimestamp {
+  if (typeof value === "number") {
+    return (value > 1e12 ? Math.floor(value / 1000) : Math.floor(value)) as UTCTimestamp;
+  }
+  return toUtcTimestamp(value);
+}
 
 export function drawSMC(
   mainChart: IChartApi,
@@ -20,14 +27,18 @@ export function drawSMC(
     
     const lastBar = bars[bars.length - 1];
     if (lastBar) {
-      topSeries.setData([
-        { time: toUtcTimestamp(ob.startTime as string), value: ob.top },
-        { time: toUtcTimestamp(lastBar.timestamp), value: ob.top }
-      ]);
-      bottomSeries.setData([
-        { time: toUtcTimestamp(ob.startTime as string), value: ob.bottom },
-        { time: toUtcTimestamp(lastBar.timestamp), value: ob.bottom }
-      ]);
+      const startTime = toBarTime(ob.startTime);
+      const endTime = toUtcTimestamp(lastBar.timestamp);
+      if (startTime < endTime) {
+        topSeries.setData([
+          { time: startTime, value: ob.top },
+          { time: endTime, value: ob.top }
+        ]);
+        bottomSeries.setData([
+          { time: startTime, value: ob.bottom },
+          { time: endTime, value: ob.bottom }
+        ]);
+      }
     }
 
     addedSeries.push(topSeries);
@@ -43,14 +54,18 @@ export function drawSMC(
 
     const lastBar = bars[bars.length - 1];
     if (lastBar) {
-      topSeries.setData([
-        { time: toUtcTimestamp(fvg.time as string), value: fvg.top },
-        { time: toUtcTimestamp(lastBar.timestamp), value: fvg.top }
-      ]);
-      bottomSeries.setData([
-        { time: toUtcTimestamp(fvg.time as string), value: fvg.bottom },
-        { time: toUtcTimestamp(lastBar.timestamp), value: fvg.bottom }
-      ]);
+      const startTime = toBarTime(fvg.time);
+      const endTime = toUtcTimestamp(lastBar.timestamp);
+      if (startTime < endTime) {
+        topSeries.setData([
+          { time: startTime, value: fvg.top },
+          { time: endTime, value: fvg.top }
+        ]);
+        bottomSeries.setData([
+          { time: startTime, value: fvg.bottom },
+          { time: endTime, value: fvg.bottom }
+        ]);
+      }
     }
 
     addedSeries.push(topSeries);
@@ -73,10 +88,14 @@ export function drawSMC(
 
     const lastBar = bars[bars.length - 1];
     if (lastBar) {
-      lineSeries.setData([
-        { time: toUtcTimestamp(liq.time as string), value: liq.level },
-        { time: toUtcTimestamp(lastBar.timestamp), value: liq.level }
-      ]);
+      const startTime = toBarTime(liq.time);
+      const endTime = toUtcTimestamp(lastBar.timestamp);
+      if (startTime < endTime) {
+        lineSeries.setData([
+          { time: startTime, value: liq.level },
+          { time: endTime, value: liq.level }
+        ]);
+      }
     }
 
     addedSeries.push(lineSeries);

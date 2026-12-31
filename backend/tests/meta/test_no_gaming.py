@@ -35,6 +35,19 @@ def test_no_501_in_routes():
                     pytest.fail(f"Found 501 stub in {filepath}")
 
 def test_provider_health_computed():
-    """Assert provider health is computed, not hardcoded 'ok'."""
-    # Check if there is a literal "ok" returned in health endpoints
-    pass # Implementation details depends on actual health endpoint implementation.
+    """Assert /health computes provider status dynamically from circuit breakers."""
+    main_py = Path(__file__).parent.parent.parent / "app" / "main.py"
+    source = main_py.read_text(encoding="utf-8")
+
+    assert "all_breaker_snapshots" in source, "/health must inspect live circuit breaker snapshots"
+    assert 'health_status["providers"] = "degraded"' in source, (
+        "/health must report degraded providers when any circuit breaker is open"
+    )
+    assert 'b["state"] == "open"' in source, "/health must evaluate breaker open states dynamically"
+
+    from app.core.circuit_breaker import CircuitBreaker
+
+    cb = CircuitBreaker("test_provider_health_probe", failure_threshold=1, recovery_timeout_seconds=60.0)
+    assert cb.snapshot()["state"] == "closed"
+    cb.record_failure(RuntimeError("upstream down"))
+    assert cb.snapshot()["state"] == "open"

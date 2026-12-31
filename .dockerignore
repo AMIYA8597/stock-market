@@ -6,13 +6,29 @@
 # Secrets: all env files, except the committed templates.
 **/.env
 **/.env.*
+.env.local
+.env.cloudrun
+apps/web/prisma/.env
+prisma/.env
+backend/cloudrun-env.yaml
 !**/.env.example
 !**/.env.local.example
+**/cloudrun-env.yaml
+**/*.pem
+**/*.key
+**/keys
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*credentials*.json
+**/*service-account*.json
 
-# Local databases and exports.
+# Local databases, Redis dumps, and exports.
 **/*.db
 **/*.sqlite
 **/*.sqlite3
+**/*.rdb
+backend/data/
 
 # Dependency, cache and VCS state that the images rebuild themselves.
 .git

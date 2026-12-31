@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import DateTime, ForeignKey, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID
@@ -25,4 +25,4 @@ class MLPrediction(Base):
     raw_signal: Mapped[float | None] = mapped_column(Numeric(8, 6))
     p50_return: Mapped[float | None] = mapped_column(Numeric(10, 6))
     actual_return: Mapped[float | None] = mapped_column(Numeric(10, 6))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))

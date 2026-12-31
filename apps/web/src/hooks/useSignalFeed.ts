@@ -19,6 +19,11 @@ export interface UseSignalFeedState {
 const globalSignals = new Map<string, LiveSignalTick>();
 const subscribers = new Set<() => void>();
 
+export function clearSignalFeedCache(): void {
+  globalSignals.clear();
+  subscribers.forEach((cb) => cb());
+}
+
 let initialized = false;
 
 function initGlobalListener() {
@@ -55,16 +60,19 @@ export function useSignalFeed(symbols: string[]): UseSignalFeedState {
   const [localSignals, setLocalSignals] = useState(() => new Map<string, LiveSignalTick>());
   const [status, setStatus] = useState<ConnectionStatus>("disconnected");
 
+  const symbolsKey = JSON.stringify(symbols);
+
   useEffect(() => {
-    if (symbols.length > 0) {
-      realtime.subscribe(symbols);
+    const parsedSymbols = JSON.parse(symbolsKey) as string[];
+    if (parsedSymbols.length > 0) {
+      realtime.subscribe(parsedSymbols);
     }
     return () => {
-      if (symbols.length > 0) {
-        realtime.unsubscribe(symbols);
+      if (parsedSymbols.length > 0) {
+        realtime.unsubscribe(parsedSymbols);
       }
     };
-  }, [JSON.stringify(symbols)]);
+  }, [symbolsKey]);
 
   useEffect(() => {
     initGlobalListener();

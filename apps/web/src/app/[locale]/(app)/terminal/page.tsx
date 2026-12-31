@@ -1,26 +1,46 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { Skeleton, SkeletonCard, SkeletonChart, SkeletonList } from "@neuroquant/ui";
 import TopBar from "@/components/terminal/TopBar";
 import Watchlist from "@/components/terminal/Watchlist";
 import TerminalLayout from "@/components/terminal/TerminalLayout";
 
-const ChartSection = dynamic(() => import("@/components/terminal/ChartSection"), { 
-  ssr: false, 
-  loading: () => <div className="h-full w-full animate-pulse bg-nq-bg-base/50" /> 
-});
-const SignalPanel = dynamic(() => import("@/components/terminal/SignalPanel"), { 
+const ChartSection = dynamic(() => import("@/components/terminal/ChartSection"), {
   ssr: false,
-  loading: () => <div className="h-full w-full animate-pulse bg-[var(--nq-bg-surface)] opacity-50" />
+  loading: () => (
+    <div className="h-full w-full p-3">
+      <SkeletonChart height="100%" bars={16} label="Loading chart panel" className="h-full" />
+    </div>
+  ),
 });
-const PaperTradePanel = dynamic(() => import("@/components/terminal/panes/PaperTradePanel"), { 
+const SignalPanel = dynamic(() => import("@/components/terminal/SignalPanel"), {
   ssr: false,
-  loading: () => <div className="h-full w-full animate-pulse bg-[var(--nq-bg-surface)] opacity-50" />
+  loading: () => (
+    <div role="status" aria-label="Loading signal panel" className="space-y-3 p-3">
+      <SkeletonCard lines={3} />
+      <SkeletonList rows={4} withTrailing label="Loading model signals" />
+    </div>
+  ),
 });
-const AlertsManager = dynamic(() => import("@/components/terminal/panes/AlertsManager"), { 
+const PaperTradePanel = dynamic(() => import("@/components/terminal/panes/PaperTradePanel"), {
   ssr: false,
-  loading: () => <div className="h-full w-full animate-pulse bg-[var(--nq-bg-surface)] opacity-50" />
+  loading: () => (
+    <div role="status" aria-label="Loading paper trade panel" className="space-y-3 p-3">
+      <Skeleton className="h-9 w-full" />
+      <SkeletonCard lines={4} />
+    </div>
+  ),
 });
+const AlertsManager = dynamic(() => import("@/components/terminal/panes/AlertsManager"), {
+  ssr: false,
+  loading: () => (
+    <div role="status" aria-label="Loading alerts panel" className="p-3">
+      <SkeletonList rows={4} withTrailing={false} label="Loading alerts" />
+    </div>
+  ),
+});
+
 import { useTerminalData } from "@/hooks/useTerminalData";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 
@@ -53,9 +73,18 @@ export default function RootPage(): JSX.Element {
         alertsPanel={<AlertsManager />}
         overlay={
           loading && watchlistSignals.length === 0 ? (
-            <div className="flex h-full items-center justify-center bg-[rgba(7,9,15,0.45)]">
-              <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] px-4 py-2 text-sm text-[var(--nq-text-secondary)]">
-                Loading terminal feed...
+            <div
+              role="status"
+              aria-label="Loading terminal feed"
+              className="grid h-full w-full grid-cols-1 gap-4 bg-[var(--bg-base)]/80 p-4 backdrop-blur-[1px] terminal:grid-cols-[var(--terminal-sidebar-width)_minmax(0,1fr)_var(--terminal-signal-width)]"
+            >
+              <div className="hidden terminal:block">
+                <SkeletonList rows={8} withTrailing label="Loading watchlist" />
+              </div>
+              <SkeletonChart height="100%" bars={16} label="Loading terminal chart" className="h-full" />
+              <div className="hidden space-y-3 terminal:block">
+                <SkeletonCard lines={3} />
+                <SkeletonList rows={4} withTrailing label="Loading signals" />
               </div>
             </div>
           ) : undefined

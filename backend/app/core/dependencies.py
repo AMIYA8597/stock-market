@@ -50,12 +50,15 @@ async def get_current_user_or_none(
     db: AsyncSession = Depends(get_db),
 ) -> User | None:
     try:
+        from app.core.config import get_settings
         from app.core.security import api_key_header, oauth2_scheme
 
         token = await oauth2_scheme(request)
         api_key = await api_key_header(request)
         if not token and not api_key:
-            return None
+            cookie_token = request.cookies.get(get_settings().ACCESS_TOKEN_COOKIE_NAME)
+            if not cookie_token:
+                return None
         ctx = await get_current_context(request, token, api_key, db)
         if getattr(ctx, "user", None) is not None:
             return ctx.user
@@ -67,32 +70,52 @@ async def get_current_user_or_none(
         return None
 
 
+from app.core.rbac import (
+    ROLE_HIERARCHY,
+    Permission,
+    enforce_permission,
+    normalize_org_role,
+    require_any_permission,
+    require_permission,
+)
+
+__all__ = [
+    "Permission",
+    "enforce_permission",
+    "get_current_user",
+    "get_current_user_or_none",
+    "get_pagination",
+    "get_rate_limiter",
+    "get_redis",
+    "require_any_permission",
+    "require_billing_role",
+    "require_permission",
+    "require_platform_admin",
+    "require_role",
+]
+
+
 def require_role(required_role: str):
     """Dependency factory for organization role-based access control.
 
-    Roles: OWNER (5) > ADMIN (4) > RESEARCHER (3) > ANALYST (2) > TRADER (2) > VIEWER (1)
+    Delegates to the centralized ``ROLE_HIERARCHY`` in ``app.core.rbac`` so
+    isolated roles such as ``BILLING_ADMIN`` cannot escalate to ``ADMIN``.
+    Prefer ``require_permission(Permission.*)`` for new endpoints.
     """
 
     async def role_checker(ctx: RequestContext = Depends(get_current_context)) -> RequestContext:
-        role_hierarchy = {
-            "OWNER": 5,
-            "ADMIN": 4,
-            "BILLING_ADMIN": 4,
-            "RESEARCHER": 3,
-            "ANALYST": 2,
-            "TRADER": 2,
-            "VIEWER": 1,
-            "API_USER": 1,
-        }
-
-        user_role = ctx.organization_role
-        user_level = role_hierarchy.get(user_role, 0)
-        required_level = role_hierarchy.get(required_role, 99)
+        org_role = normalize_org_role(ctx.organization_role)
+        user_level = ROLE_HIERARCHY.get(org_role.value, 0) if org_role else 0
+        req_role = normalize_org_role(required_role)
+        required_level = ROLE_HIERARCHY.get(req_role.value, 99) if req_role else 99
 
         if user_level < required_level:
             logger.warning(
-                f"insufficient_permissions org_id={ctx.organization_id} "
-                f"user_id={ctx.user_id} role={user_role} required={required_role}"
+                "insufficient_permissions org_id=%s user_id=%s role=%s required=%s",
+                ctx.organization_id,
+                ctx.user_id,
+                ctx.organization_role,
+                required_role,
             )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -103,22 +126,46 @@ def require_role(required_role: str):
     return role_checker
 
 
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 200
+
+
 class PaginationParams:
-    def __init__(self, skip: int = 0, limit: int = 100):
+    def __init__(self, skip: int = 0, limit: int = DEFAULT_PAGE_SIZE):
         self.skip = max(0, skip)
-        self.limit = min(max(1, limit), 1000)
+        self.offset = self.skip
+        self.limit = min(max(1, limit), MAX_PAGE_SIZE)
 
 
-async def get_pagination(skip: int = 0, limit: int = 100) -> PaginationParams:
+async def get_pagination(
+    skip: int = 0,
+    limit: int = DEFAULT_PAGE_SIZE,
+) -> PaginationParams:
     return PaginationParams(skip=skip, limit=limit)
+
+
+def require_billing_role(ctx: RequestContext) -> RequestContext:
+    """Allow only organization roles authorized to manage subscriptions/payments."""
+    return enforce_permission(ctx, Permission.BILLING_MANAGE, require_org=True)
+
+
+def require_platform_admin(ctx: RequestContext) -> RequestContext:
+    """Fail-closed check for global, non-tenant-scoped administrative operations.
+
+    Never accepts OrgMember.role ('OWNER'/'ADMIN'), since every registered user
+    automatically owns a personal organization.
+    """
+    return enforce_permission(ctx, Permission.PLATFORM_AUDIT_READ)
 
 
 def get_rate_limiter(requests: int, window: int):
     async def _rate_limiter(request: Request):
-        from app.core.rate_limit import check_rate_limit
+        from app.core.rate_limit import check_rate_limit, get_client_ip
 
-        client_ip = request.client.host if request.client else "unknown"
-        key = f"route:{request.url.path}:{client_ip}"
+        client_ip = get_client_ip(request)
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None) or request.url.path
+        key = f"route:{route_path}:{client_ip}"
         await check_rate_limit(key, requests, window)
 
     return _rate_limiter

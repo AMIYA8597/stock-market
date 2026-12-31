@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { realtime, ConnectionStatus, isWsEnvelope } from "@/lib/realtime";
 
 export interface LivePriceTick {
@@ -17,10 +17,47 @@ export interface UsePriceFeedState {
   status: ConnectionStatus;
 }
 
+interface Subscriber {
+  symbols: Set<string>;
+  onUpdate: () => void;
+}
+
 const globalTicks = new Map<string, LivePriceTick>();
-const subscribers = new Set<() => void>();
+const subscribers = new Set<Subscriber>();
+const pendingSubscribers = new Set<Subscriber>();
+
+export function clearPriceFeedCache(): void {
+  globalTicks.clear();
+  pendingSubscribers.clear();
+  for (const sub of subscribers) {
+    sub.onUpdate();
+  }
+}
 
 let initialized = false;
+let rafId: number | null = null;
+let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+function flushUpdates() {
+  rafId = null;
+  timeoutId = null;
+  const toNotify = Array.from(pendingSubscribers);
+  pendingSubscribers.clear();
+  for (const sub of toNotify) {
+    if (subscribers.has(sub)) {
+      sub.onUpdate();
+    }
+  }
+}
+
+function scheduleFlush() {
+  if (rafId !== null || timeoutId !== null) return;
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    rafId = window.requestAnimationFrame(flushUpdates);
+  } else {
+    timeoutId = setTimeout(flushUpdates, 16);
+  }
+}
 
 function initGlobalListener() {
   if (initialized) return;
@@ -36,45 +73,92 @@ function initGlobalListener() {
       symbol,
       price: payload.price,
       change_pct: typeof payload.change_pct === "number" ? payload.change_pct : 0,
+      volume: typeof payload.volume === "number" ? payload.volume : undefined,
       timestamp: raw.ts,
       source: raw.source,
     });
 
-    subscribers.forEach((cb) => cb());
+    let queued = false;
+    for (const sub of subscribers) {
+      if (sub.symbols.has(symbol)) {
+        pendingSubscribers.add(sub);
+        queued = true;
+      }
+    }
+    if (queued) {
+      scheduleFlush();
+    }
   });
 }
 
+function buildSubscribedSnapshot(symbolSet: Set<string>): Map<string, LivePriceTick> {
+  const snapshot = new Map<string, LivePriceTick>();
+  for (const symbol of symbolSet) {
+    const tick = globalTicks.get(symbol);
+    if (tick) {
+      snapshot.set(symbol, tick);
+    }
+  }
+  return snapshot;
+}
+
 export function usePriceFeed(symbols: string[]): UsePriceFeedState {
-  const [localTicks, setLocalTicks] = useState(() => new Map<string, LivePriceTick>());
+  const normalizedKey = useMemo(() => {
+    const unique = Array.from(new Set(symbols.map((s) => s.toUpperCase()).filter(Boolean)));
+    unique.sort();
+    return unique.join(",");
+  }, [symbols]);
+
+  const symbolList = useMemo(
+    () => (normalizedKey ? normalizedKey.split(",") : []),
+    [normalizedKey]
+  );
+
+  const symbolSetRef = useRef<Set<string>>(new Set(symbolList));
+  const subscriberRef = useRef<Subscriber | null>(null);
+  const [localTicks, setLocalTicks] = useState<Map<string, LivePriceTick>>(() =>
+    buildSubscribedSnapshot(new Set(symbolList))
+  );
   const [status, setStatus] = useState<ConnectionStatus>("disconnected");
 
   useEffect(() => {
-    if (symbols.length > 0) {
-      realtime.subscribe(symbols);
+    const nextSet = new Set(symbolList);
+    symbolSetRef.current = nextSet;
+    if (subscriberRef.current) {
+      subscriberRef.current.symbols = nextSet;
     }
+    if (symbolList.length > 0) {
+      realtime.subscribe(symbolList);
+    }
+    setLocalTicks(buildSubscribedSnapshot(nextSet));
+
     return () => {
-      if (symbols.length > 0) {
-        realtime.unsubscribe(symbols);
+      if (symbolList.length > 0) {
+        realtime.unsubscribe(symbolList);
       }
     };
-  }, [JSON.stringify(symbols)]);
+  }, [symbolList]);
 
   useEffect(() => {
     initGlobalListener();
 
-    const handleChange = () => {
-      setLocalTicks(new Map(globalTicks));
+    const subscriber: Subscriber = {
+      symbols: symbolSetRef.current,
+      onUpdate: () => {
+        setLocalTicks(buildSubscribedSnapshot(symbolSetRef.current));
+      },
     };
+    subscriberRef.current = subscriber;
 
-    subscribers.add(handleChange);
-    handleChange();
-
+    subscribers.add(subscriber);
     const unsubscribeStatus = realtime.onStatusChange((newStatus) => {
       setStatus(newStatus);
     });
 
     return () => {
-      subscribers.delete(handleChange);
+      subscribers.delete(subscriber);
+      pendingSubscribers.delete(subscriber);
+      subscriberRef.current = null;
       unsubscribeStatus();
     };
   }, []);

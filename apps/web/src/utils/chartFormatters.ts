@@ -593,20 +593,40 @@ export function calculateMarketProfile(bars: PriceBar[]): ProfileLevels {
   return { poc: pocPrice, vah, val };
 }
 
-export function buildSpread(bars: PriceBar[]): LineData[] {
-  return bars.map((bar) => {
+/** Benchmark spread requires real benchmark OHLCV series — never fabricate from price. */
+export function buildSpread(_bars: PriceBar[], benchmarkBars?: PriceBar[]): LineData[] {
+  if (!benchmarkBars || benchmarkBars.length === 0) return [];
+  const benchMap = new Map<number, number>();
+  for (const b of benchmarkBars) {
+    benchMap.set(toUtcTimestamp(b.timestamp), b.close);
+  }
+  const out: LineData[] = [];
+  for (const bar of _bars) {
     const time = toUtcTimestamp(bar.timestamp);
-    const benchmark = bar.close * 0.9 + 5.0;
-    return { time, value: bar.close - benchmark };
-  });
+    const bench = benchMap.get(time);
+    if (bench !== undefined) {
+      out.push({ time, value: bar.close - bench });
+    }
+  }
+  return out;
 }
 
-export function buildRelativeStrength(bars: PriceBar[]): LineData[] {
-  return bars.map((bar) => {
+/** Relative strength requires real benchmark OHLCV series — never fabricate from price. */
+export function buildRelativeStrength(_bars: PriceBar[], benchmarkBars?: PriceBar[]): LineData[] {
+  if (!benchmarkBars || benchmarkBars.length === 0) return [];
+  const benchMap = new Map<number, number>();
+  for (const b of benchmarkBars) {
+    benchMap.set(toUtcTimestamp(b.timestamp), b.close);
+  }
+  const out: LineData[] = [];
+  for (const bar of _bars) {
     const time = toUtcTimestamp(bar.timestamp);
-    const benchmark = bar.close * 0.95 + 1.0;
-    return { time, value: (bar.close / (benchmark || 1)) * 100 };
-  });
+    const bench = benchMap.get(time);
+    if (bench && bench > 0) {
+      out.push({ time, value: (bar.close / bench) * 100 });
+    }
+  }
+  return out;
 }
 
 export function buildVWAP(bars: PriceBar[]): LineData[] {
@@ -620,13 +640,10 @@ export function buildVWAP(bars: PriceBar[]): LineData[] {
   });
 }
 
-export function buildCVD(bars: PriceBar[]): LineData[] {
-  let cumDelta = 0;
-  return bars.map((bar) => {
-    const buyRatio = bar.close >= bar.open ? 0.6 : 0.4;
-    cumDelta += bar.volume * (buyRatio - (1 - buyRatio));
-    return { time: toUtcTimestamp(bar.timestamp), value: cumDelta };
-  });
+/** Cumulative Volume Delta requires real tick-level aggressor side (buy/sell volume) — never approximate with 0.6/0.4. */
+export function buildCVD(bars?: PriceBar[]): LineData[] {
+  void bars;
+  return [];
 }
 
 export function buildDrawdown(bars: PriceBar[]): LineData[] {
@@ -693,25 +710,42 @@ export function buildRollingSharpe(bars: PriceBar[], window = 63): LineData[] {
   return result;
 }
 
-export function buildRollingBeta(bars: PriceBar[], window = 63): LineData[] {
-  const returns: number[] = [];
-  for (let i = 1; i < bars.length; i++) {
-    const prev = bars[i - 1]!.close;
-    returns.push(prev > 0 ? (bars[i]!.close - prev) / prev : 0);
+/** Rolling beta requires real benchmark OHLCV series — never fabricate benchmark returns. */
+export function buildRollingBeta(bars: PriceBar[], window = 63, benchmarkBars?: PriceBar[]): LineData[] {
+  if (!benchmarkBars || benchmarkBars.length < window + 1 || bars.length < window + 1) return [];
+  const benchMap = new Map<number, number>();
+  for (const b of benchmarkBars) {
+    benchMap.set(toUtcTimestamp(b.timestamp), b.close);
   }
-  const benchmarkReturns = returns.map((r) => r * 0.8 + 0.0002);
+  const aligned: { time: UTCTimestamp; sRet: number; bRet: number }[] = [];
+  for (let i = 1; i < bars.length; i++) {
+    const cur = bars[i]!;
+    const prev = bars[i - 1]!;
+    const curT = toUtcTimestamp(cur.timestamp);
+    const prevT = toUtcTimestamp(prev.timestamp);
+    const curB = benchMap.get(curT);
+    const prevB = benchMap.get(prevT);
+    if (prev.close > 0 && curB !== undefined && prevB !== undefined && prevB > 0) {
+      aligned.push({
+        time: curT,
+        sRet: (cur.close - prev.close) / prev.close,
+        bRet: (curB - prevB) / prevB,
+      });
+    }
+  }
   const result: LineData[] = [];
-  for (let i = window - 1; i < returns.length; i++) {
-    const stockSlice = returns.slice(i - window + 1, i + 1);
-    const benchSlice = benchmarkReturns.slice(i - window + 1, i + 1);
-    const meanS = stockSlice.reduce((a, b) => a + b, 0) / window;
-    const meanB = benchSlice.reduce((a, b) => a + b, 0) / window;
+  for (let i = window - 1; i < aligned.length; i++) {
+    const slice = aligned.slice(i - window + 1, i + 1);
+    const meanS = slice.reduce((a, b) => a + b.sRet, 0) / window;
+    const meanB = slice.reduce((a, b) => a + b.bRet, 0) / window;
     let cov = 0, varB = 0;
     for (let j = 0; j < window; j++) {
-      cov += (stockSlice[j]! - meanS) * (benchSlice[j]! - meanB);
-      varB += (benchSlice[j]! - meanB) ** 2;
+      cov += (slice[j]!.sRet - meanS) * (slice[j]!.bRet - meanB);
+      varB += (slice[j]!.bRet - meanB) ** 2;
     }
-    result.push({ time: toUtcTimestamp(bars[i + 1]!.timestamp), value: varB > 0 ? cov / varB : 1 });
+    if (varB > 0) {
+      result.push({ time: aligned[i]!.time, value: cov / varB });
+    }
   }
   return result;
 }
@@ -745,21 +779,16 @@ export function buildPivotPoints(bars: PriceBar[]): { pp: number; r1: number; r2
   };
 }
 
-export function buildOIChart(bars: PriceBar[]): LineData[] {
-  let oi = bars.length > 0 ? bars[0]!.volume * 10 : 100000;
-  return bars.map((bar) => {
-    const delta = bar.close > bar.open ? bar.volume * 0.3 : -bar.volume * 0.2;
-    oi = Math.max(0, oi + delta);
-    return { time: toUtcTimestamp(bar.timestamp), value: oi };
-  });
+/** Open Interest requires real exchange OI feed — never fabricate from OHLCV volume. */
+export function buildOIChart(bars?: PriceBar[]): LineData[] {
+  void bars;
+  return [];
 }
 
-export function buildPutCallRatio(bars: PriceBar[]): LineData[] {
-  return bars.map((bar) => {
-    const volatility = (bar.high - bar.low) / bar.close;
-    const pcr = 0.8 + volatility * 5 + (bar.close < bar.open ? 0.3 : -0.1);
-    return { time: toUtcTimestamp(bar.timestamp), value: Math.max(0.3, Math.min(2.5, pcr)) };
-  });
+/** Put/Call Ratio requires real options chain data — never fabricate from bar volatility. */
+export function buildPutCallRatio(bars?: PriceBar[]): LineData[] {
+  void bars;
+  return [];
 }
 
 export function buildVolatilityCone(bars: PriceBar[]): { window: number; min: number; q25: number; median: number; q75: number; max: number; current: number }[] {

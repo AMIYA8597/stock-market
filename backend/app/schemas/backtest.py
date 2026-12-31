@@ -2,8 +2,11 @@
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+BacktestStatus = Literal["PENDING", "QUEUED", "RUNNING", "DONE", "FAILED", "CANCELLED"]
 
 # ─────────────────────────────────────────────────────────────━━
 # Backtest Request
@@ -29,6 +32,8 @@ class MonteCarloConfig(BaseModel):
 class BacktestRequest(BaseModel):
     """POST /backtest/run request body."""
 
+    model_config = ConfigDict(extra="forbid")
+
     strategy_name: str = Field(..., description="ensemble|tft_only|ma_crossover|rsi_mrv|custom")
     strategy_params: dict = Field(default_factory=dict, description="custom strategy params")
     universe: list[str] = Field(..., min_length=1, max_length=500, description="list of symbols")
@@ -48,7 +53,7 @@ class BacktestStatusResponse(BaseModel):
     """GET /backtest/status/{job_id} response."""
 
     job_id: str
-    status: str = Field(..., description="PENDING|RUNNING|DONE|FAILED")
+    status: BacktestStatus = Field(..., description="PENDING|QUEUED|RUNNING|DONE|FAILED|CANCELLED")
     progress_pct: int = Field(..., ge=0, le=100)
     current_date: date | None = None
     equity_value: Decimal | None = None

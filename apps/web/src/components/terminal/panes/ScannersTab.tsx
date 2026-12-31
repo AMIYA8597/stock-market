@@ -2,6 +2,9 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { SearchEmptyState, Skeleton, createLogger } from "@neuroquant/ui";
+
+const log = createLogger("ScannersTab");
 import { screenerApi } from "@/lib/api-client";
 import { safeFormat } from "@/lib/formatters";
 
@@ -28,7 +31,7 @@ export default function ScannersTab({
           setScannerItems(res.results);
         }
       } catch (err) {
-        console.error("Screener API error:", err);
+        log.error("Screener API error", err);
       } finally {
         if (mounted) setLoading(false);
       }
@@ -54,15 +57,21 @@ export default function ScannersTab({
         </thead>
         <tbody>
           {loading ? (
-            <tr>
-              <td colSpan={6} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                Scanning universe...
-              </td>
-            </tr>
+            Array.from({ length: 5 }, (_, idx) => (
+              <tr key={`scanner-skel-${idx}`} aria-hidden="true" className="border-b border-[var(--nq-border)]/50">
+                <td colSpan={6} className="py-2">
+                  <Skeleton className="h-5 w-full" />
+                </td>
+              </tr>
+            ))
           ) : scannerItems.length === 0 ? (
             <tr>
-              <td colSpan={6} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                No matching symbols found in current regime.
+              <td colSpan={6} className="py-4">
+                <SearchEmptyState
+                  compact
+                  title="No matching symbols"
+                  description="No symbols matched the active market regime scanner right now."
+                />
               </td>
             </tr>
           ) : (

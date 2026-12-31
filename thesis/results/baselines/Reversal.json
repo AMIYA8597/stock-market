@@ -1,0 +1,23 @@
+{
+  "accuracy": 0.50767987065481,
+  "ci_lower": 0.4998404989259637,
+  "ci_upper": 1.0,
+  "p_value": 0.05356865430663154,
+  "mcc": 0.015439911374987726,
+  "auc": NaN,
+  "brier": NaN,
+  "n_samples": 11133,
+  "split_train_n": 25974,
+  "split_test_n": 11133,
+  "symbols": [
+    "BHARTIARTL.NS",
+    "HDFCBANK.NS",
+    "ICICIBANK.NS",
+    "INFY.NS",
+    "ITC.NS",
+    "KOTAKBANK.NS",
+    "RELIANCE.NS",
+    "SBIN.NS",
+    "TCS.NS"
+  ]
+}

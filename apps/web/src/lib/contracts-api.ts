@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/client';
+import { fetchAuthenticated } from '@/lib/api-client';
 export interface MarketIndex {
   name: string;
   ticker: string;
@@ -241,9 +241,16 @@ export interface BacktestStatusResponse {
   };
 }
 
+export interface RegimeProbabilities {
+  bull: number;
+  bear: number;
+  sideways: number;
+  crisis: number;
+}
+
 export interface RegimeCurrentResponse {
   state: "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS";
-  probs: Record<string, number>;
+  probs: RegimeProbabilities;
   transition_matrix: number[][];
   cond_vol_1d: number;
   cond_vol_5d: number;
@@ -255,7 +262,7 @@ export interface RegimeCurrentResponse {
 export interface RegimeHistoryPoint {
   time: string;
   state: "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS";
-  probs: Record<string, number>;
+  probs: RegimeProbabilities;
   cond_vol: number;
 }
 
@@ -359,9 +366,6 @@ export interface JournalEntry {
   created_at: string;
 }
 
-import { getApiV1Url } from "@/lib/runtime-config";
-
-const API_URL = getApiV1Url();
 type UnknownRecord = Record<string, unknown>;
 
 function toNumber(value: unknown, fallback = 0): number {
@@ -388,42 +392,30 @@ function toState(value: unknown): "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS" {
   return "SIDEWAYS";
 }
 
-function normalizeRegimeProbabilities(value: unknown): Record<string, number> {
+function normalizeRegimeProbabilities(value: unknown): RegimeProbabilities {
   if (Array.isArray(value)) {
     return {
-      BULL: toNumber(value[0]),
-      BEAR: toNumber(value[1]),
-      SIDEWAYS: toNumber(value[2]),
-      CRISIS: toNumber(value[3]),
+      bull: toNumber(value[0]),
+      bear: toNumber(value[1]),
+      sideways: toNumber(value[2]),
+      crisis: toNumber(value[3]),
     };
   }
 
   const source = value && typeof value === "object" ? (value as UnknownRecord) : {};
   return {
-    BULL: toNumber(source.BULL ?? source.bull),
-    BEAR: toNumber(source.BEAR ?? source.bear),
-    SIDEWAYS: toNumber(source.SIDEWAYS ?? source.sideways),
-    CRISIS: toNumber(source.CRISIS ?? source.crisis),
+    bull: toNumber(source.bull ?? source.BULL),
+    bear: toNumber(source.bear ?? source.BEAR),
+    sideways: toNumber(source.sideways ?? source.SIDEWAYS),
+    crisis: toNumber(source.crisis ?? source.CRISIS),
   };
-}
-
-async function getAccessToken(): Promise<string | null> {
-  if (typeof window === "undefined") return null;
-  const supabase = createClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  return session?.access_token || null;
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  const token = await getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "GET",
     cache: "no-store",
-    headers,
+    headers: { "Content-Type": "application/json" },
   });
   if (!response.ok) {
     throw new Error(`Request failed (${response.status}) for ${path}`);
@@ -432,15 +424,10 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 async function postJson<TResponse, TBody>(path: string, body: TBody): Promise<TResponse> {
-  const token = await getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "POST",
     cache: "no-store",
-    headers,
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) {
@@ -454,7 +441,7 @@ async function postJsonWithHeaders<TResponse, TBody>(
   body: TBody,
   headers: Record<string, string>,
 ): Promise<TResponse> {
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "POST",
     cache: "no-store",
     headers: {
@@ -588,9 +575,9 @@ export const contractsApi = {
           precision: benchmarkAccuracy,
           recall: benchmarkAccuracy,
           directional_accuracy: benchmarkAccuracy,
-          // Not measured for the ensemble itself: NaN renders as "--", never 0.000.
-          p50_rmse: items[0]?.p50_rmse ?? NaN,
-          winkler_coverage_score: items[0]?.winkler_coverage_score ?? NaN,
+          // Not measured for the ensemble itself: NaN renders as "--", never fabricated.
+          p50_rmse: NaN,
+          winkler_coverage_score: NaN,
         });
       }
 
@@ -744,12 +731,8 @@ export const contractsApi = {
   },
 
   async deleteJournal(id: string): Promise<boolean> {
-    const token = await getAccessToken();
-    const res = await fetch(`${API_URL}/journal/${encodeURIComponent(id)}`, {
+    const res = await fetchAuthenticated(`/journal/${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
     });
     if (!res.ok) throw new Error("Failed to delete journal entry");
     return true;

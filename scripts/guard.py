@@ -32,10 +32,29 @@ def main():
             # Oh wait, "place_order(" calling Upstox is what's bad. Let's just ban upstox place_order.
             pass
 
+    config_path = root_dir / "backend" / "app" / "core" / "config.py"
+    if not config_path.is_file():
+        print(f"FAIL: Missing config file at {config_path}")
+        found_errors = True
+    else:
+        cfg_text = config_path.read_text(encoding="utf-8")
+        if "PAPER_TRADING_ONLY" not in cfg_text or "default=True" not in cfg_text:
+            print("FAIL: PAPER_TRADING_ONLY=True hard lock missing in config.py")
+            found_errors = True
+        if "LIVE_ORDER_EXECUTION_ENABLED" not in cfg_text or "default=False" not in cfg_text:
+            print("FAIL: LIVE_ORDER_EXECUTION_ENABLED=False hard lock missing in config.py")
+            found_errors = True
+        if "if not self.PAPER_TRADING_ONLY:" not in cfg_text:
+            print("FAIL: PAPER_TRADING_ONLY validator missing in config.py")
+            found_errors = True
+        if "if self.LIVE_ORDER_EXECUTION_ENABLED:" not in cfg_text:
+            print("FAIL: LIVE_ORDER_EXECUTION_ENABLED validator missing in config.py")
+            found_errors = True
+
     if found_errors:
         sys.exit(1)
-        
-    print("SUCCESS: No real-trading code found in services.")
+
+    print("SUCCESS: No real-trading code found in services and paper-trading locks verified.")
     sys.exit(0)
 
 if __name__ == "__main__":

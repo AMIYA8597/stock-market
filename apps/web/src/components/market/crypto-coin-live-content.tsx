@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { ListEmptyState, Skeleton, SkeletonChart } from "@neuroquant/ui";
 import { intelligenceApi } from "@/lib/intelligence-api";
 import { marketApi, predictionsApi } from "@/lib/api-client";
 import { usePriceFeed } from "@/hooks/usePriceFeed";
@@ -164,13 +165,13 @@ export function CryptoCoinLiveContent({ coin }: CryptoCoinLiveContentProps): JSX
             <div className="h-64 rounded bg-[rgba(255,255,255,0.03)] p-2 sm:h-72">
               <div className="flex h-full items-end gap-[2px]">
                 {loading ? (
-                  <div className="flex w-full h-full animate-pulse gap-[2px] items-end">
-                    <div className="w-full bg-[var(--nq-border)] h-[20%] rounded-sm"></div>
-                    <div className="w-full bg-[var(--nq-border)] h-[40%] rounded-sm"></div>
-                    <div className="w-full bg-[var(--nq-border)] h-[30%] rounded-sm"></div>
-                    <div className="w-full bg-[var(--nq-border)] h-[50%] rounded-sm"></div>
-                    <div className="w-full bg-[var(--nq-border)] h-[20%] rounded-sm"></div>
-                  </div>
+                  <SkeletonChart
+                    height="100%"
+                    showHeader={false}
+                    bars={12}
+                    label={`Loading ${coin} chart`}
+                    className="h-full w-full border-0 bg-transparent p-0"
+                  />
                 ) : (
                   seriesBars.map((height, index) => (
                     <div key={`bar-${index}`} className="w-full rounded-sm bg-[var(--nq-accent-cyan)]/52" style={{ height: `${height}%` }} />
@@ -184,45 +185,26 @@ export function CryptoCoinLiveContent({ coin }: CryptoCoinLiveContentProps): JSX
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] px-4 py-3">
               <div className="text-xs text-[var(--nq-text-secondary)]">Market Cap</div>
-              <div className="mt-1 text-sm font-semibold">{loading ? "..." : formatUSD(marketCap)}</div>
+              <div className="mt-1 text-sm font-semibold">{loading ? <Skeleton className="h-5 w-24" /> : formatUSD(marketCap)}</div>
             </div>
             <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] px-4 py-3">
               <div className="text-xs text-[var(--nq-text-secondary)]">24h Volume</div>
-              <div className="mt-1 text-sm font-semibold">{loading ? "..." : formatUSD(volume24h)}</div>
+              <div className="mt-1 text-sm font-semibold">{loading ? <Skeleton className="h-5 w-24" /> : formatUSD(volume24h)}</div>
             </div>
             <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] px-4 py-3">
               <div className="text-xs text-[var(--nq-text-secondary)]">Market Dominance</div>
-              <div className="mt-1 text-sm font-semibold">{loading ? "..." : formatPct(dominance)}</div>
+              <div className="mt-1 text-sm font-semibold">{loading ? <Skeleton className="h-5 w-16" /> : formatPct(dominance)}</div>
             </div>
           </div>
 
           {/* Trading Pair Depth */}
           <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] p-4">
             <h2 className="mb-3 text-sm font-medium text-[var(--nq-text-secondary)]">Order Book Depth</h2>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <div className="mb-2 text-xs text-[var(--nq-accent-green)]">Bids (Buy Side)</div>
-                <div className="space-y-1">
-                  {[0.02, 0.015, 0.012, 0.008, 0.005].map((depth, idx) => (
-                    <div key={`bid-${idx}`} className="flex items-center gap-2">
-                      <div className="h-2 rounded bg-[var(--nq-accent-green)]/40" style={{ width: `${depth * 100}%` }} />
-                      <span className="text-xs">${(livePrice ?? 0 * (1 - (idx + 1) * 0.002)).toFixed(2)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <div className="mb-2 text-xs text-[var(--nq-accent-red)]">Asks (Sell Side)</div>
-                <div className="space-y-1">
-                  {[0.02, 0.015, 0.012, 0.008, 0.005].map((depth, idx) => (
-                    <div key={`ask-${idx}`} className="flex items-center gap-2">
-                      <div className="h-2 rounded bg-[var(--nq-accent-red)]/40" style={{ width: `${depth * 100}%` }} />
-                      <span className="text-xs">${(livePrice ?? 0 * (1 + (idx + 1) * 0.002)).toFixed(2)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <ListEmptyState
+              compact
+              title="Order book unavailable"
+              description="Level 2 order book depth requires a live exchange WebSocket feed and is not fabricated from spot price."
+            />
           </div>
 
           {/* Related Assets */}
@@ -281,7 +263,13 @@ export function CryptoCoinLiveContent({ coin }: CryptoCoinLiveContentProps): JSX
                   <span>{item.weight.toFixed(3)}</span>
                 </div>
               ))}
-              {!ensemble || ensemble.models.length === 0 ? <div className="text-[var(--nq-text-secondary)]">No model data</div> : null}
+              {!ensemble || ensemble.models.length === 0 ? (
+                <ListEmptyState
+                  compact
+                  title="No model data"
+                  description="Ensemble weights will appear once models score this asset."
+                />
+              ) : null}
             </div>
           </div>
           <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] p-4 text-xs">

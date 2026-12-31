@@ -42,9 +42,6 @@ def optimize_mean_variance(
     inv = np.linalg.pinv(sigma)
     raw = inv @ mu / max(risk_aversion, 1e-8)
 
-    w = np.clip(raw, 0.0, max_weight)
-    if w.sum() <= 0.0:
-        w = np.ones_like(w) / len(w)
-    else:
-        w = w / w.sum()
-    return w
+    from research.portfolio.cvar_optimization import _project_capped_simplex
+
+    return _project_capped_simplex(raw, max_weight)

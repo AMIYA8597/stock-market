@@ -12,7 +12,6 @@ export const userRegisterSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8).max(128),
   full_name: z.string().min(1).max(255),
-  role: z.enum(["admin", "researcher", "analyst", "viewer"]).default("viewer"),
 });
 export type UserRegister = z.infer<typeof userRegisterSchema>;
 
@@ -30,7 +29,7 @@ export interface TokenResponse {
 }
 
 export interface UserProfile {
-  id: number;
+  id: string;
   email: string;
   full_name: string;
   role: "admin" | "researcher" | "analyst" | "viewer" | "api_user";
@@ -256,12 +255,22 @@ export interface RiskMetrics {
   correlation_matrix: Record<string, Record<string, number>> | null;
 }
 
-export interface OptimizeRequest {
-  portfolio_id: number;
-  method: "max_sharpe" | "min_volatility" | "efficient_risk" | "hrp";
-  risk_free_rate?: number;
-  target_return?: number;
+export interface OptimizationConstraints {
+  max_weight?: number | string;
+  min_weight?: number | string;
+  sector_limits?: Record<string, number | string> | null;
+  max_turnover?: number | string | null;
+  leverage_limit?: number | string;
 }
+
+/** Aligned with `zod-schemas.ts` and OpenAPI `OptimizationRequest`. */
+export interface OptimizationRequest {
+  universe: string[];
+  method: "hrp" | "black_litterman" | "cvar" | "mean_variance";
+  constraints?: OptimizationConstraints | null;
+  use_ml_views?: boolean;
+}
+export type OptimizeRequest = OptimizationRequest;
 
 export interface OptimizeResponse {
   method: string;
@@ -376,7 +385,14 @@ export interface AlertEvent {
 
 // ─── Research Types ──────────────────────────────────────────
 
-export type RegimeState = "bull" | "bear" | "sideways";
+export type RegimeState = "bull" | "bear" | "sideways" | "crisis";
+
+export interface RegimeProbabilities {
+  bull: number;
+  bear: number;
+  sideways: number;
+  crisis: number;
+}
 
 export interface RegimeData {
   symbol: string;
@@ -523,8 +539,8 @@ export interface EnsembleSignal {
 
 export interface RegimeDetails {
   state: "BULL" | "BEAR" | "SIDEWAYS" | "CRISIS";
-  probs: Record<string, number>;
-  transition_probs: Record<string, number>;
+  probs: RegimeProbabilities;
+  transition_probs: RegimeProbabilities;
 }
 
 export interface TFTSignal {

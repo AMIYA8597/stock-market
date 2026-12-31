@@ -26,55 +26,32 @@ def build_tft_training_tensors(
     features: np.ndarray,
     target_returns: np.ndarray,
     cfg: TimeSeriesDatasetConfig,
+    known_future_features: np.ndarray | None = None,
 ) -> tuple[Tensor, Tensor, Tensor]:
     r"""
     Build TFT training windows with strict no-lookahead-bias windowing.
 
-    **Prevents Look-Ahead Bias:**
-
     Window structure for each sample i:
-    - x_hist[i]: features[i : i + seq_len]              [past 60 days]
-    - x_fut[i]: features[i + seq_len : i + seq_len + horizon]  [future 21 days]
-    - y[i]: target_returns[i + seq_len : i + seq_len + horizon] [next 21 days returns]
-
-    No information from the future leaks into the history window.
-    All samples use strictly past features and strictly future returns.
-
-    **Args:**
-        features: Feature tensor of shape (T, n_features, feature_dim).
-            Example: T=300 days, n_features=5 (OHLCV), feature_dim=8 (embedding per feature).
-        target_returns: Target return series of shape (T,) or (T, 1).
-            Example: log-returns or next-day returns.
-        cfg: TimeSeriesDatasetConfig with seq_len and horizon.
-
-    **Returns:**
-        x_hist: Historical features (N, seq_len, n_features, feature_dim).
-        x_fut: Future features (N, horizon, n_features, feature_dim).
-        y: Target returns (N, horizon).
-
-        Where N = T - seq_len - horizon + 1 (number of sliding windows).
-
-    **Raises:**
-        ValueError: If features.ndim ≠ 3 or insufficient samples.
-
-    **Example:**
-        >>> # Simulate 1 year of daily data with 5 features (OHLCV)
-        >>> features = np.random.randn(252, 5, 8)  # T=252, n_features=5, emb_dim=8
-        >>> returns = np.random.randn(252)
-        >>> x_h, x_f, y = build_tft_training_tensors(
-        ...     features, returns, TimeSeriesDatasetConfig(seq_len=60, horizon=21)
-        ... )
-        >>> print(x_h.shape)  # (170, 60, 5, 8)  N=252-60-21+1=170
-        >>> print(y.shape)    # (170, 21)
+    - x_hist[i]: features[i : i + seq_len]                      [past seq_len bars]
+    - x_fut[i]:  known_future_features[hist_end : fut_end]      [known-future calendar/time covariates ONLY]
+                 (zeros when known_future_features is None — NEVER observed future market features!)
+    - y[i]:      target_returns[hist_end : fut_end]             [future target returns]
     """
     f = np.asarray(features, dtype=np.float32)
     y_src = np.asarray(target_returns, dtype=np.float32)
 
-    # Validate input dimensions
     if f.ndim != 3:
         raise ValueError(f"features must be 3D (T, n_features, feature_dim), got shape {f.shape}")
 
-    # Flatten 1D returns if needed
+    if known_future_features is not None:
+        kf = np.asarray(known_future_features, dtype=np.float32)
+        if kf.shape != f.shape:
+            raise ValueError(
+                f"known_future_features must match features shape {f.shape}, got {kf.shape}"
+            )
+    else:
+        kf = None
+
     if y_src.ndim == 1:
         y_src = y_src[:, None]
 
@@ -90,16 +67,16 @@ def build_tft_training_tensors(
     x_hist = []
     x_fut = []
     y = []
+    zero_fut = np.zeros((cfg.horizon, f.shape[1], f.shape[2]), dtype=np.float32)
 
     for i in range(n_samples):
         hist_start = i
         hist_end = i + cfg.seq_len
         fut_end = hist_end + cfg.horizon
 
-        # Strict windowing: no lookahead
-        x_hist.append(f[hist_start:hist_end])  # [t_i, ..., t_i + seq_len)
-        x_fut.append(f[hist_end:fut_end])  # [t_i + seq_len, ..., t_i + seq_len + horizon)
-        y.append(y_src[hist_end:fut_end, 0])  # Returns for future window
+        x_hist.append(f[hist_start:hist_end])
+        x_fut.append(kf[hist_end:fut_end] if kf is not None else zero_fut)
+        y.append(y_src[hist_end:fut_end, 0])
 
     return (
         torch.from_numpy(np.stack(x_hist)),

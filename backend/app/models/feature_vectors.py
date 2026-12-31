@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID
@@ -17,4 +17,4 @@ class FeatureVector(Base):
     )
     time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     features: Mapped[dict] = mapped_column(JSON, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))

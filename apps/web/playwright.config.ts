@@ -55,9 +55,10 @@ export default defineConfig({
       // and failed the whole run before any test started. Readiness wait only.
       timeout: 180 * 1000,
       env: {
-        // Use a test SQLite DB so E2E never touches the production Supabase
-        DATABASE_URL: 'sqlite+aiosqlite:///./e2e_test.db',
-        ENVIRONMENT: 'test',
+        // Respect CI Postgres 17 DATABASE_URL; fall back to local SQLite for dev runs.
+        DATABASE_URL: process.env.DATABASE_URL || 'sqlite+aiosqlite:///./e2e_test.db',
+        ...(process.env.REDIS_URL ? { REDIS_URL: process.env.REDIS_URL } : {}),
+        ENVIRONMENT: process.env.ENVIRONMENT || 'test',
         DEBUG: 'false',
       },
     },

@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { BellRing, BrainCircuit, ShieldCheck, TrendingUp, Wallet } from "lucide-react";
 import { createChart, ColorType, AreaSeries, LineSeries } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, Time } from "lightweight-charts";
 
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input, Modal, Table, TableCell, TableHead, TableRow } from "@neuroquant/ui";
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input, ListEmptyState, Modal, SkeletonDashboard, Table, TableCell, TableHead, TableRow } from "@neuroquant/ui";
+import { Link } from "@/i18n/navigation";
 import { alertsApi, paperTradingApi, portfolioApi } from "@/lib/api-client";
 import { useSignalQuery } from "@/hooks/queries/useSignals";
 
@@ -47,6 +48,17 @@ function formatRatio(value: number | null | undefined): string {
     return "--";
   }
   return Number(value).toFixed(2);
+}
+
+function getSignalBadgeVariant(direction: string | undefined): "bull" | "bear" | "sideways" {
+  const normalized = (direction ?? "NEUTRAL").toUpperCase();
+  if (normalized.includes("BUY")) {
+    return "bull";
+  }
+  if (normalized.includes("SELL")) {
+    return "bear";
+  }
+  return "sideways";
 }
 
 
@@ -106,6 +118,7 @@ function PerformanceChart({ series }: { series: PerformancePointView[] }) {
 }
 
 export function DashboardOverview(): JSX.Element {
+  const queryClient = useQueryClient();
   const [createAlertOpen, setCreateAlertOpen] = useState(false);
   const [alertSymbol, setAlertSymbol] = useState("NIFTY50");
   const [alertThreshold, setAlertThreshold] = useState("1.0");
@@ -168,7 +181,6 @@ export function DashboardOverview(): JSX.Element {
 
   const {
     data: riskMetrics,
-    isPending: isPendingRisk,
   } = useQuery({
     queryKey: ["risk", portfolio?.id],
     queryFn: () => portfolioApi.getRisk(portfolio!.id),
@@ -178,7 +190,6 @@ export function DashboardOverview(): JSX.Element {
 
   const {
     data: performance,
-    isPending: isPendingPerformance,
   } = useQuery({
     queryKey: ["performance", portfolio?.id],
     queryFn: () => portfolioApi.getPerformance(),
@@ -188,8 +199,6 @@ export function DashboardOverview(): JSX.Element {
 
   const {
     data: alertsHistory,
-    isPending: isPendingAlerts,
-    isError: isErrorAlerts,
   } = useQuery({
     queryKey: ["alerts", "history"],
     queryFn: () => alertsApi.getHistory(6),
@@ -199,7 +208,6 @@ export function DashboardOverview(): JSX.Element {
 
   const {
     data: signal,
-    isPending: isPendingSignal,
   } = useSignalQuery("NIFTY50");
 
   // Only block render while queries are actively fetching (not errored).
@@ -216,28 +224,60 @@ export function DashboardOverview(): JSX.Element {
       return [];
     }
 
+    const regimeProbs = signal.regime?.probs;
+
     return Object.entries(signal.models)
       .filter(([key]) => key !== "technical" && key !== "regime")
-      .map(([key, model]) => {
-        const value =
-          typeof model === "object" && model !== null
-            ? Number(
-                (model as { raw_signal?: number; regime_signal?: number; spillover_risk?: number }).raw_signal ??
-                  (model as { regime_signal?: number }).regime_signal ??
-                  (model as { spillover_risk?: number }).spillover_risk ??
-                  0,
-              )
-            : 0;
+      .flatMap(([key, model]) => {
+        if (typeof model !== "object" || model === null) {
+          return [];
+        }
+        const record = model as Record<string, unknown>;
+        let value: number | null = null;
 
-        return {
-          label: key,
-          confidence: value * 100, // convert to percentage scale
-        };
+        if (key === "hmm_garch") {
+          const stateKey = String(record.regime_signal ?? signal.regime?.state ?? "").toLowerCase();
+          if (
+            regimeProbs &&
+            (stateKey === "bull" || stateKey === "bear" || stateKey === "sideways" || stateKey === "crisis")
+          ) {
+            const prob = regimeProbs[stateKey];
+            if (typeof prob === "number" && Number.isFinite(prob)) {
+              value = prob;
+            }
+          }
+          if (value === null && typeof record.vol_forecast_21d === "number" && Number.isFinite(record.vol_forecast_21d)) {
+            value = record.vol_forecast_21d;
+          } else if (value === null && typeof record.vol_forecast_1d === "number" && Number.isFinite(record.vol_forecast_1d)) {
+            value = record.vol_forecast_1d;
+          }
+        } else if (typeof record.xgb_confidence === "number" && Number.isFinite(record.xgb_confidence)) {
+          value = record.xgb_confidence;
+        } else if (typeof record.raw_signal === "number" && Number.isFinite(record.raw_signal)) {
+          value = record.raw_signal;
+        } else if (typeof record.spillover_risk === "number" && Number.isFinite(record.spillover_risk)) {
+          value = record.spillover_risk;
+        } else if (typeof record.pattern_score === "number" && Number.isFinite(record.pattern_score)) {
+          value = record.pattern_score;
+        } else if (typeof record.momentum_score === "number" && Number.isFinite(record.momentum_score)) {
+          value = record.momentum_score;
+        }
+
+        if (value === null) {
+          return [];
+        }
+
+        return [
+          {
+            label: key,
+            confidence: value * 100, // convert to percentage scale
+          },
+        ];
       });
-  }, [signal?.models]);
+  }, [signal?.models, signal?.regime?.probs, signal?.regime?.state]);
 
   if (isLoading) {
-    return <div className="p-8 text-center text-sm text-[var(--nq-text-secondary)]">Loading dashboard data...</div>;
+    return <SkeletonDashboard statCount={4} withChart withTable label="Loading dashboard data" />;
   }
 
   const pnlData = pnl ?? {};
@@ -279,11 +319,14 @@ export function DashboardOverview(): JSX.Element {
     },
   ];
 
-  const regimeProbabilities = signal?.regime?.probs ?? {};
+  const regimeProbabilities = signal?.regime?.probs as
+    | Partial<Record<"bull" | "bear" | "sideways" | "crisis", number>>
+    | undefined;
   const regimeCards = [
-    { label: "Bull", value: Number(regimeProbabilities.BULL ?? 0), color: "#00E676" },
-    { label: "Bear", value: Number(regimeProbabilities.BEAR ?? 0), color: "#FF5B5C" },
-    { label: "Sideways", value: Number(regimeProbabilities.SIDEWAYS ?? 0), color: "#F7C948" },
+    { label: "Bull", value: Number(regimeProbabilities?.bull ?? 0), color: "#00E676" },
+    { label: "Bear", value: Number(regimeProbabilities?.bear ?? 0), color: "#FF5B5C" },
+    { label: "Sideways", value: Number(regimeProbabilities?.sideways ?? 0), color: "#F7C948" },
+    { label: "Crisis", value: Number(regimeProbabilities?.crisis ?? 0), color: "#DC2626" },
   ];
 
   return (
@@ -308,7 +351,19 @@ export function DashboardOverview(): JSX.Element {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => setCreateAlertOpen(true)}>Create alert</Button>
-            <Button variant="secondary">Refresh desk</Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                void queryClient.invalidateQueries({ queryKey: ["paper-trade"] });
+                void queryClient.invalidateQueries({ queryKey: ["portfolios"] });
+                void queryClient.invalidateQueries({ queryKey: ["risk"] });
+                void queryClient.invalidateQueries({ queryKey: ["performance"] });
+                void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+                void queryClient.invalidateQueries({ queryKey: ["signal"] });
+              }}
+            >
+              Refresh desk
+            </Button>
           </div>
         </div>
       </div>
@@ -371,7 +426,9 @@ export function DashboardOverview(): JSX.Element {
                 <CardTitle>Market Regime</CardTitle>
                 <CardDescription>Model probabilities from the current signal snapshot.</CardDescription>
               </div>
-              <Badge variant="bull">{signal?.ensemble?.signal ?? "NEUTRAL"}</Badge>
+              <Badge variant={getSignalBadgeVariant(signal?.ensemble?.signal)} data-testid="dashboard-signal-badge">
+                {signal?.ensemble?.signal ?? "NEUTRAL"}
+              </Badge>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -397,10 +454,10 @@ export function DashboardOverview(): JSX.Element {
                     <div key={item.label} className="space-y-2">
                       <div className="flex items-center justify-between text-sm">
                         <span className="text-[var(--nq-text-secondary)]">{item.label}</span>
-                        <span className="font-medium text-[var(--nq-text-primary)]">{item.confidence}%</span>
+                        <span className="font-medium text-[var(--nq-text-primary)]">{formatPercent(item.confidence)}</span>
                       </div>
                       <div className="h-2 rounded-full bg-white/[0.08]">
-                        <div className="h-2 rounded-full bg-[linear-gradient(90deg,var(--nq-accent),#69f5ff)]" style={{ width: `${item.confidence}%` }} />
+                        <div className="h-2 rounded-full bg-[linear-gradient(90deg,var(--nq-accent),#69f5ff)]" style={{ width: `${Math.max(0, Math.min(100, item.confidence))}%` }} />
                       </div>
                     </div>
                   ))
@@ -408,18 +465,18 @@ export function DashboardOverview(): JSX.Element {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-center">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:gap-3">
+              <div className="min-w-0 rounded-2xl border border-white/10 bg-white/5 p-3 text-center">
                 <p className="text-[10px] uppercase tracking-[0.14em] text-[var(--nq-text-secondary)]">Sharpe</p>
-                <p className="mt-1 text-lg font-semibold text-[var(--nq-text-primary)]">{formatRatio(riskMetrics?.sharpe_ratio ?? null)}</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[var(--nq-text-primary)] sm:text-lg">{formatRatio(riskMetrics?.sharpe_ratio ?? null)}</p>
               </div>
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-center">
+              <div className="min-w-0 rounded-2xl border border-white/10 bg-white/5 p-3 text-center">
                 <p className="text-[10px] uppercase tracking-[0.14em] text-[var(--nq-text-secondary)]">Sortino</p>
-                <p className="mt-1 text-lg font-semibold text-[var(--nq-text-primary)]">{formatRatio(riskMetrics?.sortino_ratio ?? null)}</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[var(--nq-text-primary)] sm:text-lg">{formatRatio(riskMetrics?.sortino_ratio ?? null)}</p>
               </div>
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-center">
+              <div className="min-w-0 rounded-2xl border border-white/10 bg-white/5 p-3 text-center">
                 <p className="text-[10px] uppercase tracking-[0.14em] text-[var(--nq-text-secondary)]">Beta</p>
-                <p className="mt-1 text-lg font-semibold text-[var(--nq-text-primary)]">{formatRatio(riskMetrics?.beta ?? null)}</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[var(--nq-text-primary)] sm:text-lg">{formatRatio(riskMetrics?.beta ?? null)}</p>
               </div>
             </div>
           </CardContent>
@@ -453,8 +510,20 @@ export function DashboardOverview(): JSX.Element {
               <tbody>
                 {openPositions.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="py-8 text-center text-sm text-[var(--nq-text-secondary)]">
-                      No open positions yet.
+                    <TableCell colSpan={5} className="p-4">
+                      <ListEmptyState
+                        compact
+                        title="No open positions yet"
+                        description="Open the Terminal to explore signals and place your first paper trade."
+                        action={
+                          <Link
+                            href="/terminal"
+                            className="inline-flex h-8 items-center justify-center rounded-[var(--ds-radius-lg)] bg-[var(--ds-color-primary-400)] px-3 text-xs font-semibold text-[var(--ds-text-invert)] transition-colors duration-150 hover:bg-[var(--ds-color-primary-300)]"
+                          >
+                            Open Terminal
+                          </Link>
+                        }
+                      />
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -487,9 +556,20 @@ export function DashboardOverview(): JSX.Element {
           </CardHeader>
           <CardContent className="space-y-3">
             {alerts.length === 0 ? (
-              <div className="rounded-[1.1rem] border border-white/10 bg-white/5 p-4 text-sm text-[var(--nq-text-secondary)]">
-                No alerts have fired yet.
-              </div>
+              <ListEmptyState
+                icon={<BellRing className="h-5 w-5" />}
+                compact
+                title="No alerts have fired yet"
+                description="Create custom price or signal alerts to monitor opportunities automatically."
+                action={
+                  <Link
+                    href="/alerts"
+                    className="inline-flex h-8 items-center justify-center rounded-[var(--ds-radius-lg)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] px-3 text-xs font-semibold text-[var(--ds-text-primary)] transition-colors duration-150 hover:bg-[var(--ds-surface-3)]"
+                  >
+                    Create alert
+                  </Link>
+                }
+              />
             ) : (
               alerts.map((item) => (
                 <div key={item.id} className="rounded-[1.1rem] border border-white/10 bg-white/5 p-4">

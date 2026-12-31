@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # ─────────────────────────────────────────────────────────────━━
 # Portfolio Holdings
@@ -43,6 +43,8 @@ class HoldingsResponse(BaseModel):
 
 class TransactionRequest(BaseModel):
     """POST /portfolio/transaction request body."""
+
+    model_config = ConfigDict(extra="forbid")
 
     symbol: str
     type: str = Field(..., description="BUY|SELL")
@@ -137,6 +139,8 @@ class OptimizationConstraints(BaseModel):
 
 class OptimizationRequest(BaseModel):
     """POST /portfolio/optimize request body."""
+
+    model_config = ConfigDict(extra="forbid")
 
     universe: list[str] = Field(..., min_length=2, max_length=500)
     method: str = Field(..., description="hrp|black_litterman|cvar|mean_variance")

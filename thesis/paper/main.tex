@@ -15,7 +15,7 @@
 \address{NIT Rourkela}
 
 \begin{abstract}
-Credible research does not support 90\%+ accuracy for daily stock direction prediction. Realistic accuracy bounds rest near 51--54\%. In this study, we provide a systematic PRISMA review of the prior art, quantifying how methodological leakage artificially inflates accuracy. We propose RGS-Fusion, a regime-gated selectively predicting multimodal model for the National Stock Exchange of India (NSE). By employing distribution-free risk-controlled selective prediction (Learn-then-Test) and modeling real-world Indian transaction costs (STT, slippage), we show that economically significant precision (61\%) is achievable at controlled coverage levels, despite base accuracy remaining around 53.6\%.
+Credible empirical research does not support 90\%+ accuracy for daily stock direction prediction. In this study, we provide a systematic PRISMA literature review, an empirical leakage audit on 9 liquid National Stock Exchange of India (NSE) equities ($N = 37{,}107$ samples), and a strictly causal evaluation of RGS-Fusion, a regime-gated multimodal model combining sequence returns, 2D Gramian-style outer-product grids, and trailing volatility regime posteriors. On a strictly chronological out-of-sample test split (2023-06-01 to 2026-09-23, $N = 7{,}402$), RGS-Fusion achieves 50.31\% full-coverage accuracy (one-sided 95\% CI lower bound 49.35\%, binomial $p = 0.3005$, AUC = 0.5115, Brier = 0.2509), which does not statistically beat random guessing or the Reversal baseline (50.77\%, $p = 0.0536$). Under Learn-then-Test (LTT) risk control ($\alpha = 0.45$, $\delta = 0.10$), no finite confidence threshold satisfied the target risk bound on the calibration split ($\tau^* = 1.0$, 0.0\% test coverage), demonstrating honest abstention rather than spurious precision claims. Aggregated into an equal-weight daily portfolio over 3.31 calendar years (823 trading days, 6,071 trades, mean 7.39 concurrent positions), the strategy records a gross Sharpe of 0.543 but a net Sharpe of $-7.786$ (CAGR $-64.20\%$, max drawdown $-96.66\%$, expectancy $-0.40\%$ per trade) after verified NSE delivery costs averaging 0.44\% round-trip. Finally, our leakage audit shows that clean chronological evaluation yields 50.67\% accuracy, whereas label-in-window leakage (P4) and per-symbol same-day feature leakage (P6) inflate accuracy to 100.00\% (+49.33 pp) and 99.82\% (+49.15 pp), respectively.
 \end{abstract}
 
 \begin{keyword}
@@ -25,45 +25,95 @@ Deep Learning \sep Stock Direction \sep Selective Prediction \sep Regime Gating 
 \end{frontmatter}
 
 \section{Introduction}
-Motivation, the inflated-accuracy problem, and our 3 main contributions.
+Motivation, the inflated-accuracy problem in published financial deep learning papers, and our three contributions: (i) an empirical leakage audit on real NSE equity data quantifying protocol inflation, (ii) a strictly causal evaluation of RGS-Fusion with Learn-then-Test (LTT) risk-controlled abstention, and (iii) a calendar-time equal-weight portfolio backtest modeling exact Indian delivery transaction costs.
 
 \section{Related Work}
-Organized by image-based chart models, sequence models, modern time-series architectures, limit-order-book models, GNNs, and Foundation Models. Concludes with a Critical Gap Analysis table.
+Organized by image-based chart models, sequence models, modern time-series architectures, limit-order-book models, GNNs, and Foundation Models. Concludes with a Critical Gap Analysis table (\texttt{evidence\_table.csv}).
 
 \section{Data and Protocol}
-Universe (NIFTY 500 constituents), survivorship handling, return-neutral labeling, purged walk-forward evaluation, and exact Indian transaction cost modeling.
-
-\section{Methodology}
-Equations for the RGS-Fusion architecture:
+We evaluate 9 liquid NSE equities from \texttt{thesis/data/raw/*.NS.csv}: BHARTIARTL.NS, HDFCBANK.NS, ICICIBANK.NS, INFY.NS, ITC.NS, KOTAKBANK.NS, RELIANCE.NS, SBIN.NS, and TCS.NS.
 \begin{itemize}
-    \item Encoders (Image, Sequence, Text)
-    \item Causal Regime State (Filtered HMM)
-    \item Regime-Gated Fusion (Mixture of Experts)
-    \item Calibration (Temperature Scaling)
-    \item Selective Prediction with Risk Control (Learn-then-Test)
+    \item Baselines use a strictly chronological 70/30 date-sorted split (25,974 train / 11,133 test samples).
+    \item RGS-Fusion uses a strictly chronological 60/20/20 split (22,204 train / 7,402 calibration / 7,402 test samples, test window 2023-06-01 to 2026-09-23).
+    \item Normalization parameters and volatility regime medians are fit strictly on training prefixes only.
+    \item Economic backtesting computes exact NSE equity delivery round-trip costs (brokerage, STT, exchange transaction charge, SEBI fee, GST, stamp duty, and slippage) via \texttt{thesis/src/costs.py} and aggregates concurrent positions into a daily equal-weight portfolio annualized over calendar span.
 \end{itemize}
 
-\section{Experiments}
-Details of baselines, ablations, and statistical testing framework (Binomial, PT, DM-HAC, Bootstrap, DSR, SPA).
+\section{Methodology}
+RGS-Fusion combines:
+\begin{itemize}
+    \item Causal sequence encoder over trailing 16 daily returns,
+    \item Causal 2D outer-product Gramian-style grid encoder over the trailing 8 returns,
+    \item Causal 2-regime volatility posterior estimated from trailing 20-day realized volatility relative to the training-prefix median,
+    \item Regime-gated mixture-of-experts fusion head, and
+    \item Distribution-free risk-controlled selective prediction via Learn-then-Test (LTT) on the held-out calibration window.
+\end{itemize}
 
 \section{Results}
-\subsection{Full Coverage vs. Selective Prediction}
-Full coverage accuracy results vs. the coverage-precision curve.
 
-\subsection{Economic Backtest}
-Performance net of transaction costs.
+\subsection{Baselines and Full-Coverage Model Performance}
+Table~\ref{tab:classification} reports verified out-of-sample results from \texttt{thesis/results/baselines/*.json} and \texttt{thesis/results/proposed/rgs\_fusion.json}.
+
+\begin{table}[h]
+\centering
+\caption{Verified out-of-sample directional accuracy on NSE equities.}
+\label{tab:classification}
+\begin{tabular}{lcccc}
+\toprule
+Model & $N_{\text{test}}$ & Accuracy & Binomial $p$ & Notes \\
+\midrule
+Naive Persistence & 11,133 & 49.23\% & 0.9485 & MCC = $-0.0154$ \\
+Reversal & 11,133 & 50.77\% & 0.0536 & MCC = $+0.0154$ \\
+Majority Class & 11,133 & 50.43\% & 0.1865 & MCC = $0.0000$ \\
+RGS-Fusion (full) & 7,402 & 50.31\% & 0.3005 & AUC = 0.5115, Brier = 0.2509 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Selective Prediction and Learn-then-Test Abstention}
+Across top-$k$ confidence slices on the RGS-Fusion test window, accuracy remains near chance: 50.31\% (100\% coverage), 50.18\% (50\%), 51.15\% (20\%), 50.27\% (10\%), and 51.35\% (5\%). Under Learn-then-Test risk control ($\alpha = 0.45$, $\delta = 0.10$), no candidate threshold satisfied the finite-sample error bound on the calibration split, yielding $\tau^* = 1.0$ and 0.0\% test coverage (full abstention).
+
+\subsection{Economic Backtest (Calendar-Time Portfolio, Net of NSE Costs)}
+Using \texttt{thesis/src/run\_backtest.py} over 2023-06-01 to 2026-09-23 (3.3128 calendar years, 823 trading days, 6,071 trades, average 7.39 concurrent positions, mean round-trip NSE delivery cost 0.4382\%):
+\begin{itemize}
+    \item Gross annualized Sharpe ratio: 0.543
+    \item Net annualized Sharpe ratio: $-7.786$
+    \item Net CAGR: $-64.20\%$
+    \item Net max drawdown: $-96.66\%$
+    \item Per-trade net win rate: 33.44\%, realised payoff ratio (RR): 0.87, profit factor: 0.44
+    \item Per-trade net expectancy: $-0.40\%$ ($-0.004035$)
+\end{itemize}
+These results demonstrate quantitatively that daily-horizon turnover with weak directional signal cannot survive ~0.44\% round-trip delivery friction in NSE equities.
 
 \section{Leakage Audit}
-A systematic re-evaluation demonstrating how invalid protocols (random splits, un-purged windows, full-sample scaling) inflate LSTM and CNN accuracy by up to 30 percentage points on the same dataset.
+Table~\ref{tab:leakage} reproduces \texttt{thesis/results/leakage/inflation\_table.csv} using logistic regression on lagged daily returns across the 9 NSE equities (test window 2021-09-29 to 2026-09-23). In protocol P6, the forward return is shifted strictly within each symbol via \texttt{groupby("symbol").shift(-1)} so no cross-stock bleed occurs.
+
+\begin{table}[h]
+\centering
+\caption{Empirical leakage inflation audit on real NSE equity CSVs.}
+\label{tab:leakage}
+\begin{tabular}{lccc}
+\toprule
+Protocol & $N$ & Accuracy & Inflation vs. P0 \\
+\midrule
+P0 Clean (chronological) & 37,107 & 50.67\% & $+0.00$ pp \\
+P1 Random Split & 37,107 & 50.44\% & $-0.23$ pp \\
+P2 Full-Sample Scaling & 37,107 & 50.74\% & $+0.07$ pp \\
+P3 Shuffled 5-Fold CV & 37,107 & 50.83\% & $+0.16$ pp \\
+P4 Label in Window & 37,107 & 100.00\% & $+49.33$ pp \\
+P6 Same-Day Features & 37,098 & 99.82\% & $+49.15$ pp \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{Discussion}
-Why the gains are small overall and where selective abstention helps most.
+High-turnover daily directional prediction on liquid NSE equities exhibits minimal raw signal ($50.31\%$--$50.77\%$). Two practical conclusions follow: (1) selective risk-control mechanisms such as LTT correctly abstain ($\tau^* = 1.0$) when empirical confidence does not justify risk, and (2) viable alpha research must lower turnover to weekly/monthly horizons and gate trades on cost-aware expected edge exceeding Indian round-trip transaction costs.
 
 \section{Limitations}
-Non-exchangeability of financial time series, survivorship bias in historical free data (yfinance), single market focus, and lack of intraday modeling.
+Non-exchangeability of financial time series, survivorship bias in historical free data (\texttt{yfinance}), small universe (9 large-cap NSE stocks), and daily close-to-close execution assumptions without intraday order-book slippage modeling.
 
 \section{Conclusion}
-Closing remarks and reproducibility statement. Code and data manifest are publicly available.
+When evaluated strictly without lookahead leakage and charged realistic NSE delivery costs, neither simple baselines nor our RGS-Fusion prototype achieve statistically significant net alpha at a daily horizon. All scripts, raw data manifests, and exact JSON/CSV artifacts are reproducible directly from \texttt{thesis/}.
 
 \bibliographystyle{elsarticle-num}
 \bibliography{../references}

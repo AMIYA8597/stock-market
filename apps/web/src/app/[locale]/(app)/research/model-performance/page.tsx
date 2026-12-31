@@ -1,10 +1,21 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { Skeleton, SkeletonTable } from "@neuroquant/ui";
 import { contractsApi, type DriftItem, type ModelAccuracyItem } from "@/lib/contracts-api";
 
-function pct(value: number): string {
+function pct(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "--";
+  }
   return `${(value * 100).toFixed(2)}%`;
+}
+
+function fmt4(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "--";
+  }
+  return value.toFixed(4);
 }
 
 export default function ModelPerformancePage(): JSX.Element {
@@ -103,9 +114,9 @@ export default function ModelPerformancePage(): JSX.Element {
               <tr key={row.model} className="border-t border-[var(--nq-border)]">
                 <td className="px-4 py-2 uppercase">{row.model}</td>
                 <td className="px-4 py-2">{pct(row.directional_accuracy)}</td>
-                <td className="px-4 py-2">{row.p50_rmse.toFixed(4)}</td>
-                <td className="px-4 py-2">{row.winkler_coverage_score.toFixed(4)}</td>
-                <td className="px-4 py-2">{typeof row.ks_stat === "number" ? row.ks_stat.toFixed(4) : "--"}</td>
+                <td className="px-4 py-2">{fmt4(row.p50_rmse)}</td>
+                <td className="px-4 py-2">{fmt4(row.winkler_coverage_score)}</td>
+                <td className="px-4 py-2">{fmt4(row.ks_stat)}</td>
               </tr>
             ))}
             {!loading && tableRows.length === 0 ? (
@@ -116,7 +127,7 @@ export default function ModelPerformancePage(): JSX.Element {
             {loading && tableRows.length === 0 ? (
               <tr className="border-t border-[var(--nq-border)]">
                 <td className="px-4 py-3 text-[var(--nq-text-secondary)]" colSpan={5}>
-                  <div className="flex justify-center"><div className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-cyan)]" /></div>
+                  <SkeletonTable rows={4} columns={5} label="Loading model performance" />
                 </td>
               </tr>
             ) : null}
@@ -129,9 +140,7 @@ export default function ModelPerformancePage(): JSX.Element {
           <h3 className="mb-3 text-sm font-medium text-[var(--nq-text-secondary)]">Directional Accuracy Snapshot</h3>
           <div className="h-36 rounded bg-[rgba(255,255,255,0.03)] p-2">
             {loading ? (
-              <div className="flex h-full items-center justify-center">
-                <div className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-cyan)]" />
-              </div>
+              <Skeleton className="h-full w-full rounded" />
             ) : (
               <div className="flex h-full items-end gap-[2px]">
                 {accuracyBars.map((height, index) => (
@@ -146,9 +155,7 @@ export default function ModelPerformancePage(): JSX.Element {
           <h3 className="mb-3 text-sm font-medium text-[var(--nq-text-secondary)]">Residual Distribution Snapshot</h3>
           <div className="h-36 rounded bg-[rgba(255,255,255,0.03)] p-2">
             {loading ? (
-              <div className="flex h-full items-center justify-center">
-                <div className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-purple)]" />
-              </div>
+              <Skeleton className="h-full w-full rounded" />
             ) : (
               <div className="flex h-full items-end gap-[3px]">
                 {residualBars.map((height, index) => (

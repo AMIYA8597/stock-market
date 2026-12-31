@@ -65,7 +65,7 @@ def get_canonical_pipeline() -> FeaturePipeline:
 def build_features(
     data: pd.DataFrame,
     as_of: pd.Timestamp | str | None = None,
-    mode: Literal["research", "serving"] = "serving"
+    mode: Literal["research", "backtest", "serving"] = "serving"
 ) -> pd.DataFrame:
     """
     Core function to build features identically for training (research) and live (serving).
@@ -89,7 +89,7 @@ def build_features(
 
     pipeline = get_canonical_pipeline()
 
-    if mode == "research" and len(df) >= 20:
+    if mode in ("research", "backtest") and len(df) >= 20:
         pipeline.validate_causality(df)
 
     features = pipeline.run(df)

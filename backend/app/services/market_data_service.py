@@ -75,6 +75,29 @@ class TokenBucket:
             await asyncio.sleep(0.01)
 
 
+from collections import OrderedDict
+
+
+class _BoundedLRUDict(OrderedDict):
+    """Size-bounded dict with LRU eviction so in-process caches never OOM pods."""
+
+    def __init__(self, max_size: int):
+        super().__init__()
+        self._max_size = max_size
+
+    def __getitem__(self, key):
+        val = super().__getitem__(key)
+        self.move_to_end(key)
+        return val
+
+    def __setitem__(self, key, value):
+        if key in self:
+            self.move_to_end(key)
+        super().__setitem__(key, value)
+        while len(self) > self._max_size:
+            self.popitem(last=False)
+
+
 class MarketDataService:
     # Class-level session and caches for sockets, rate-limiting, and performance optimization
     _session = None
@@ -82,18 +105,12 @@ class MarketDataService:
         20
     )  # limit concurrency to avoid descriptor exhaustion under select()
 
-    # Capacity was 20 — exactly the full watchlist size — so a startup batch
-    # fetch could burst all 20 requests to Yahoo Finance simultaneously with
-    # zero throttling, which repeatedly triggered Yahoo's rate-limit/block and
-    # made every symbol in the batch fail together ("possibly delisted" is
-    # yfinance's generic error for a blocked/empty response, not a real
-    # delisting). A smaller burst allowance forces real staggering.
     _yfinance_bucket = TokenBucket(rate=5.0, capacity=5.0)
     _nse_bucket = TokenBucket(rate=5.0, capacity=10.0)
 
-    _in_memory_ticker_history_df_cache: dict = {}
-    _quote_cache: dict[str, tuple[float, dict]] = {}
-    _history_cache: dict[str, tuple[float, list[dict]]] = {}
+    _in_memory_ticker_history_df_cache: dict = _BoundedLRUDict(256)
+    _quote_cache: dict[str, tuple[float, dict]] = _BoundedLRUDict(2000)
+    _history_cache: dict[str, tuple[float, list[dict]]] = _BoundedLRUDict(500)
 
     @classmethod
     async def _throttle_yfinance(cls, symbol: str) -> None:
@@ -122,7 +139,18 @@ class MarketDataService:
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                 }
             )
-            adapter = HTTPAdapter(pool_connections=50, pool_maxsize=50)
+            class _TimeoutHTTPAdapter(HTTPAdapter):
+                def __init__(self, timeout: tuple[float, float] = (5.0, 10.0), **kwargs):
+                    self._default_timeout = timeout
+                    super().__init__(**kwargs)
+
+                def send(self, request, **kwargs):
+                    kwargs.setdefault("timeout", self._default_timeout)
+                    return super().send(request, **kwargs)
+
+            adapter = _TimeoutHTTPAdapter(
+                timeout=(5.0, 10.0), pool_connections=50, pool_maxsize=50
+            )
             cls._session.mount("https://", adapter)
             cls._session.mount("http://", adapter)
         return cls._session
@@ -165,6 +193,7 @@ class MarketDataService:
                         progress=False,
                         threads=False,
                         session=session,
+                        timeout=5.0,
                     )
                     return not df.empty
                 except Exception:
@@ -389,7 +418,12 @@ class MarketDataService:
 
     @classmethod
     async def _yfinance_quote(cls, symbol: str) -> dict:
-        """Fetch a live quote directly from yfinance."""
+        """Fetch a live quote directly from yfinance (breaker-protected)."""
+        from app.core.circuit_breaker import CircuitOpenError, get_circuit_breaker
+
+        breaker = get_circuit_breaker("provider:yfinance")
+        breaker.ensure_allowed()  # raises CircuitOpenError fast if yfinance is down
+
         sym = cls._normalize_symbol(symbol)
         yf_sym = sym if sym.startswith("^") or "." in sym else f"{sym}.NS"
 
@@ -427,8 +461,19 @@ class MarketDataService:
                 "timestamp": datetime.now(UTC).isoformat(),
             }
 
-        async with cls._semaphore:
-            return await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=10.0)
+        try:
+            async with cls._semaphore:
+                result = await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=10.0)
+            if result.get("price", 0) > 0:
+                breaker.record_success()
+            else:
+                breaker.release_probe()
+            return result
+        except CircuitOpenError:
+            raise
+        except Exception as exc:
+            breaker.record_failure(exc)
+            raise
 
     @classmethod
     async def _yfinance_batch_prewarm(cls, symbols: list[str]) -> int:
@@ -460,11 +505,20 @@ class MarketDataService:
                 auto_adjust=False,
                 threads=True,
                 progress=False,
+                timeout=15.0,
             )
 
+        from app.core.circuit_breaker import CircuitOpenError, get_circuit_breaker
+
+        yf_breaker = get_circuit_breaker("provider:yfinance")
         try:
+            yf_breaker.ensure_allowed()
             data = await asyncio.wait_for(asyncio.to_thread(_download), timeout=20.0)
+            yf_breaker.record_success()
+        except CircuitOpenError:
+            return 0
         except Exception as exc:
+            yf_breaker.record_failure(exc)
             logger.debug(f"yfinance batch prewarm failed: {exc}")
             return 0
         if data is None or getattr(data, "empty", True):
@@ -513,7 +567,7 @@ class MarketDataService:
 
     # Daily OHLCV for the prediction pipeline, filled by one batched download.
     # sym -> (monotonic time, DataFrame[time, open, high, low, close, volume])
-    _daily_history_frames: dict = {}
+    _daily_history_frames: dict = _BoundedLRUDict(256)
     _DAILY_HISTORY_TTL = 900.0
 
     @classmethod
@@ -561,11 +615,20 @@ class MarketDataService:
                 auto_adjust=False,
                 threads=True,
                 progress=False,
+                timeout=15.0,
             )
 
+        from app.core.circuit_breaker import CircuitOpenError, get_circuit_breaker
+
+        yf_breaker = get_circuit_breaker("provider:yfinance")
         try:
+            yf_breaker.ensure_allowed()
             data = await asyncio.wait_for(asyncio.to_thread(_download), timeout=20.0)
+            yf_breaker.record_success()
+        except CircuitOpenError:
+            return 0
         except Exception as exc:
+            yf_breaker.record_failure(exc)
             logger.debug(f"yfinance daily history prewarm failed: {exc}")
             return 0
         if data is None or getattr(data, "empty", True):
@@ -719,6 +782,24 @@ class MarketDataService:
             if cached_entry is not None and (time.monotonic() - cached_entry[0]) < 10.0:
                 return cached_entry[1]
 
+            # Cross-worker Redis quote cache (mds:quote:{sym}, TTL 15s)
+            try:
+                from app.database.redis_client import get_redis_client
+
+                redis = await get_redis_client()
+                raw_cached = await redis.get(f"mds:quote:{sym}")
+                if raw_cached:
+                    parsed = (
+                        json.loads(raw_cached)
+                        if isinstance(raw_cached, (str, bytes))
+                        else raw_cached
+                    )
+                    if isinstance(parsed, dict) and safe_float(parsed.get("price")) > 0:
+                        MarketDataService._quote_cache[sym] = (time.monotonic(), parsed)
+                        return parsed
+            except Exception:
+                pass
+
         stale_db_quote: dict | None = None
         try:
             async with async_session_factory() as db:
@@ -757,7 +838,7 @@ class MarketDataService:
                         )
                         if is_fresh:
                             if not test_mode:
-                                MarketDataService._quote_cache[sym] = (time.monotonic(), db_q)
+                                await MarketDataService._cache_quote(sym, db_q)
                             return db_q
                         stale_db_quote = db_q
         except Exception as db_err:
@@ -766,7 +847,7 @@ class MarketDataService:
         upstox_result = await MarketDataService._upstox_quote(symbol)
         if upstox_result:
             if not test_mode:
-                MarketDataService._quote_cache[sym] = (time.monotonic(), upstox_result)
+                await MarketDataService._cache_quote(sym, upstox_result)
             return upstox_result
 
         # Try yfinance (may fail on cloud IPs but worth trying)
@@ -774,7 +855,7 @@ class MarketDataService:
             yf_result = await MarketDataService._yfinance_quote(symbol)
             if yf_result and yf_result.get("price", 0) > 0:
                 if not test_mode:
-                    MarketDataService._quote_cache[sym] = (time.monotonic(), yf_result)
+                    await MarketDataService._cache_quote(sym, yf_result)
                 return yf_result
         except Exception as yf_err:
             logger.debug(f"yfinance quote failed for {symbol}: {yf_err}")
@@ -805,7 +886,7 @@ class MarketDataService:
                     "timestamp": datetime.now(UTC).isoformat(),
                 }
                 if not test_mode:
-                    MarketDataService._quote_cache[sym] = (time.monotonic(), ind_q)
+                    await MarketDataService._cache_quote(sym, ind_q)
                 return ind_q
         except Exception as e:
             logger.debug(f"IndianStockAPI fallback failed for {symbol}: {e}")
@@ -850,6 +931,7 @@ class MarketDataService:
                 progress=False,
                 threads=False,
                 session=session,
+                timeout=15.0,
             )
             if df.empty:
                 return []
@@ -889,12 +971,24 @@ class MarketDataService:
             return HistoryList(bars, source="yfinance")
 
     @staticmethod
+    async def _cache_quote(sym: str, quote: dict, ttl_seconds: int = 15) -> None:
+        """Write a quote to both the in-process LRU cache and shared Redis."""
+        MarketDataService._quote_cache[sym] = (time.monotonic(), quote)
+        try:
+            from app.database.redis_client import get_redis_client
+
+            redis = await get_redis_client()
+            await redis.setex(f"mds:quote:{sym}", ttl_seconds, json.dumps(quote, default=str))
+        except Exception:
+            pass
+
+    @staticmethod
     async def fetch_live_yfinance_quote(symbol: str) -> dict:
         """Fetch a live quote directly from yfinance (no DB involved)."""
         sym = MarketDataService._normalize_symbol(symbol)
         await MarketDataService._throttle_yfinance(sym)
         session = MarketDataService.get_session()
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         def _sync_fetch():
             ticker = yf.Ticker(sym, session=session)
@@ -956,13 +1050,13 @@ class MarketDataService:
             "5m": 5,
             "15m": 5,
             "1h": 30,
-            "1d": 30,
-            "5d": 150,
-            "1wk": 180,
-            "1w": 180,
-            "1mo": 730,
-            "3mo": 1825,
-            "6mo": 3650,
+            "1d": 1,
+            "5d": 5,
+            "1wk": 7,
+            "1w": 7,
+            "1mo": 30,
+            "3mo": 90,
+            "6mo": 180,
             "1y": 365,
             "2y": 730,
             "5y": 1825,
@@ -1074,7 +1168,7 @@ class MarketDataService:
             if yf_res and not test_mode:
                 MarketDataService._history_cache[cache_key] = (time.monotonic(), yf_res)
             return yf_res
-        except BaseException as _yf_err:
+        except Exception as _yf_err:
             logger.debug(f"yfinance history failed for {symbol}: {_yf_err}")
             return []
 
@@ -1221,10 +1315,11 @@ class MarketDataService:
                 progress=progress,
                 threads=threads,
                 session=session,
+                timeout=15.0,
             )
 
         async with MarketDataService._semaphore:
-            return await asyncio.to_thread(_download)
+            return await asyncio.wait_for(asyncio.to_thread(_download), timeout=20.0)
 
     @staticmethod
     async def get_live_quote(symbol: str) -> dict:
@@ -1272,7 +1367,7 @@ class MarketDataService:
         sym = MarketDataService._normalize_symbol(symbol)
         try:
             await MarketDataService._throttle_yfinance(sym)
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             bars = await loop.run_in_executor(
                 None, MarketDataService._fetch_ohlcv_sync, sym, period, interval
             )

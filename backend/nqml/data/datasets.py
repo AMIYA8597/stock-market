@@ -94,8 +94,14 @@ async def _build_async(universe: str, start: str, fs: str, label: str):
 
     final_df = pd.concat(all_data)
 
-    # Drop warm-up rows (NaNs)
-    # Since different features have different warm-ups, drop rows with any NaNs
+    # Drop columns that are 100% NaN (e.g., optional cross-sectional/index features
+    # absent in single-asset runs) before row dropna so we never drop 100% of rows.
+    all_nan_cols = [c for c in final_df.columns if final_df[c].isna().all()]
+    if all_nan_cols:
+        print(f"Dropping all-NaN columns before row dropna: {all_nan_cols}")
+        final_df = final_df.drop(columns=all_nan_cols)
+
+    # Drop warm-up and incomplete trailing label rows (NaNs)
     final_df = final_df.dropna()
 
     # Ensure directory

@@ -10,9 +10,9 @@
  *   signup — login_required path (→ /en/login?registered=1)
  *   signup — OTP path (verify code → /en/dashboard)
  *   signup — password mismatch / weak password validation errors
- *   login — two-step: email → "Continue" → password → "Sign In" → /en/dashboard
- *   login — unknown email (Account not found)
- *   login — wrong password (Incorrect password.)
+ *   login — single-step: email + password → "Sign In" → /en/dashboard
+ *   login — unknown email (unified "Invalid email or password." to prevent enumeration)
+ *   login — wrong password (unified "Invalid email or password.")
  *   login — 403 → Verify Your Email step
  *   login — 429 → lockout message
  *   protected route redirect while logged out → /en/login
@@ -23,18 +23,6 @@ import type { BrowserContext } from '@playwright/test';
 import { mockSupabaseUser, injectSession, fakeAccessToken } from './helpers/session';
 
 // ── Shared mock helpers ───────────────────────────────────────────────────
-
-async function mockCheckEmailExists(page: import('@playwright/test').Page) {
-  await page.route(/\/api\/v1\/auth\/check-email/, (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exists: true }) }),
-  );
-}
-
-async function mockCheckEmailNotFound(page: import('@playwright/test').Page) {
-  await page.route(/\/api\/v1\/auth\/check-email/, (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exists: false }) }),
-  );
-}
 
 // Injects a valid session cookie inside the route handler so it is in place
 // before `window.location.href` fires. supabase.auth.setSession() may still
@@ -165,48 +153,51 @@ test('signup: weak password shows validation error', async ({ page }) => {
   await expect(page).toHaveURL(/\/en\/register/);
 });
 
-// ── Login (two-step: email → Continue → password → Sign In) ──────────────
+// ── Login (single-step email + password → Sign In; no email enumeration) ──
 
-test('login: two-step happy path → /en/dashboard', async ({ page, context }) => {
-  await mockCheckEmailExists(page);
+test('login: happy path → /en/dashboard', async ({ page, context }) => {
   await mockLoginSuccess(page, context);
 
   await page.goto('/en/login');
   await expect(page.getByRole('heading', { name: 'Sign In' })).toBeVisible();
 
-  // Step 1: email
   await page.fill('input[placeholder="Email"]', 'user@example.com');
-  await page.click('button:has-text("Continue")');
-
-  // Step 2: password step appears
-  await expect(page.getByPlaceholder('Password')).toBeVisible({ timeout: 5_000 });
   await page.fill('input[placeholder="Password"]', 'Str0ng!Passw0rd#9');
   await page.locator('button[type="submit"]').click();
 
   await expect(page).toHaveURL(/\/en\/dashboard/, { timeout: 15_000 });
 });
 
-test('login: unknown email shows "Account not found"', async ({ page }) => {
-  await mockCheckEmailNotFound(page);
-
-  await page.goto('/en/login');
-  await page.fill('input[placeholder="Email"]', 'nobody@example.com');
-  await page.click('button:has-text("Continue")');
-
-  await expect(page.getByText(/account not found/i)).toBeVisible({ timeout: 5_000 });
-  // Still on email step
-  await expect(page.getByPlaceholder('Email')).toBeVisible();
-});
-
-test('login: wrong password shows "Incorrect password."', async ({ page }) => {
-  await mockCheckEmailExists(page);
+test('login: unknown email shows unified "Invalid email or password."', async ({ page }) => {
   await page.route(/\/api\/v1\/auth\/login/, (route) =>
     route.fulfill({
       status: 401,
       contentType: 'application/json',
       body: JSON.stringify({
         success: false,
-        error: { code: 'UNAUTHORIZED', message: 'Incorrect password.', details: [] },
+        error: { code: 'UNAUTHORIZED', message: 'Invalid email or password.', details: [] },
+        request_id: 'test-req-id',
+      }),
+    }),
+  );
+
+  await page.goto('/en/login');
+  await page.fill('input[placeholder="Email"]', 'nobody@example.com');
+  await page.fill('input[placeholder="Password"]', 'WrongPassword!1');
+  await page.locator('button[type="submit"]').click();
+
+  await expect(page.getByText('Invalid email or password.')).toBeVisible({ timeout: 5_000 });
+  await expect(page).toHaveURL(/\/en\/login/);
+});
+
+test('login: wrong password shows unified "Invalid email or password."', async ({ page }) => {
+  await page.route(/\/api\/v1\/auth\/login/, (route) =>
+    route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'Invalid email or password.', details: [] },
         request_id: 'test-req-id',
       }),
     }),
@@ -214,17 +205,14 @@ test('login: wrong password shows "Incorrect password."', async ({ page }) => {
 
   await page.goto('/en/login');
   await page.fill('input[placeholder="Email"]', 'user@example.com');
-  await page.click('button:has-text("Continue")');
-  await expect(page.getByPlaceholder('Password')).toBeVisible({ timeout: 5_000 });
   await page.fill('input[placeholder="Password"]', 'WrongPassword!1');
   await page.locator('button[type="submit"]').click();
 
-  await expect(page.getByText('Incorrect password.')).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByText('Invalid email or password.')).toBeVisible({ timeout: 5_000 });
   await expect(page).toHaveURL(/\/en\/login/);
 });
 
 test('login: 403 response shows Verify Your Email step', async ({ page }) => {
-  await mockCheckEmailExists(page);
   await page.route(/\/api\/v1\/auth\/login/, (route) =>
     route.fulfill({
       status: 403,
@@ -239,8 +227,6 @@ test('login: 403 response shows Verify Your Email step', async ({ page }) => {
 
   await page.goto('/en/login');
   await page.fill('input[placeholder="Email"]', 'unverified@example.com');
-  await page.click('button:has-text("Continue")');
-  await expect(page.getByPlaceholder('Password')).toBeVisible({ timeout: 5_000 });
   await page.fill('input[placeholder="Password"]', 'Str0ng!Passw0rd#9');
   await page.locator('button[type="submit"]').click();
 
@@ -248,7 +234,6 @@ test('login: 403 response shows Verify Your Email step', async ({ page }) => {
 });
 
 test('login: 429 shows lockout message', async ({ page }) => {
-  await mockCheckEmailExists(page);
   await page.route(/\/api\/v1\/auth\/login/, (route) =>
     route.fulfill({
       status: 429,
@@ -267,8 +252,6 @@ test('login: 429 shows lockout message', async ({ page }) => {
 
   await page.goto('/en/login');
   await page.fill('input[placeholder="Email"]', 'locked@example.com');
-  await page.click('button:has-text("Continue")');
-  await expect(page.getByPlaceholder('Password')).toBeVisible({ timeout: 5_000 });
   await page.fill('input[placeholder="Password"]', 'AnyPassword!9');
   await page.locator('button[type="submit"]').click();
 

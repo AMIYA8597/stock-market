@@ -1,18 +1,18 @@
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user, get_db, get_redis
+from app.core.cache import CacheKey, CacheTTL, get_or_set, invalidate_blog
+from app.core.dependencies import get_db
+from app.core.rbac import Permission, enforce_permission
+from app.core.security import RequestContext, get_current_context
 from app.models.blog import BlogPost
-from app.models.identity import OrgMember
 from app.schemas.errors import ErrorCode, ErrorResponse
 
 router = APIRouter(prefix="/blog", tags=["blog"])
@@ -33,59 +33,60 @@ class BlogPostUpdate(BaseModel):
     status: Literal["draft", "published"] | None = None
 
 
-async def _admin_only(current_user, db: AsyncSession) -> None:
-    admin_check = await db.execute(
-        select(OrgMember).where(OrgMember.user_id == current_user.id, OrgMember.role.in_(["ADMIN", "OWNER"]))
-    )
-    if not admin_check.scalars().first():
-        raise HTTPException(
-            status_code=403,
-            detail=ErrorResponse.create(
-                code=ErrorCode.INSUFFICIENT_PERMISSIONS,
-                message="Admin access is required for this operation.",
-            ).dict(),
-        )
+def _admin_only(ctx: RequestContext) -> None:
+    enforce_permission(ctx, Permission.PLATFORM_CONTENT_MANAGE)
 
 
 @router.get("/posts")
 async def list_posts(
-    limit: int = 20,
-    redis: Redis = Depends(get_redis),
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
-    cache_key = f"blog:list:{limit}"
-    cached = await redis.get(cache_key)
-    if cached:
-        return json.loads(cached)
+    async def _load() -> dict[str, object]:
+        result = await db.execute(
+            select(BlogPost)
+            .where(BlogPost.status == "published")
+            .order_by(BlogPost.published_at.desc().nullslast(), BlogPost.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        rows = result.scalars().all()
+        return {
+            "items": [
+                {
+                    "slug": row.slug,
+                    "title": row.title,
+                    "excerpt": row.excerpt,
+                    "published_at": row.published_at.isoformat() if row.published_at else None,
+                }
+                for row in rows
+            ]
+        }
 
-    result = await db.execute(
-        select(BlogPost)
-        .where(BlogPost.status == "published")
-        .order_by(BlogPost.published_at.desc().nullslast(), BlogPost.created_at.desc())
-        .limit(limit)
-    )
-    rows = result.scalars().all()
-
-    payload = {
-        "items": [
-            {
-                "slug": row.slug,
-                "title": row.title,
-                "excerpt": row.excerpt,
-                "published_at": row.published_at.isoformat() if row.published_at else None,
-            }
-            for row in rows
-        ]
-    }
-    await redis.setex(cache_key, 60, json.dumps(payload))
-    return payload
+    return await get_or_set(CacheKey.blog_list(limit, offset), _load, CacheTTL.BLOG_LIST)
 
 
 @router.get("/posts/{slug}")
 async def get_post(slug: str, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
-    result = await db.execute(select(BlogPost).where(BlogPost.slug == slug))
-    row = result.scalar_one_or_none()
-    if row is None:
+    async def _load() -> dict[str, object] | None:
+        result = await db.execute(
+            select(BlogPost).where(BlogPost.slug == slug, BlogPost.status == "published")
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            return None
+        return {
+            "slug": row.slug,
+            "title": row.title,
+            "excerpt": row.excerpt,
+            "content": row.content,
+            "status": row.status,
+            "published_at": row.published_at.isoformat() if row.published_at else None,
+        }
+
+    post = await get_or_set(CacheKey.blog_post(slug), _load, CacheTTL.BLOG_POST)
+    if post is None:
         raise HTTPException(
             status_code=404,
             detail=ErrorResponse.create(
@@ -93,24 +94,16 @@ async def get_post(slug: str, db: AsyncSession = Depends(get_db)) -> dict[str, o
                 message="Post not found.",
             ).dict(),
         )
-
-    return {
-        "slug": row.slug,
-        "title": row.title,
-        "excerpt": row.excerpt,
-        "content": row.content,
-        "status": row.status,
-        "published_at": row.published_at.isoformat() if row.published_at else None,
-    }
+    return post
 
 
 @router.post("/posts")
 async def create_post(
     payload: BlogPostCreate,
-    current_user: dict = Depends(get_current_user),
+    ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    await _admin_only(current_user, db)
+    _admin_only(ctx)
 
     exists = await db.execute(select(BlogPost).where(BlogPost.slug == payload.slug))
     if exists.scalar_one_or_none() is not None:
@@ -129,11 +122,12 @@ async def create_post(
         excerpt=payload.excerpt,
         content=payload.content,
         status=payload.status,
-        author_id=str(current_user.id),
+        author_id=str(ctx.user_id),
         published_at=published_at,
     )
     db.add(post)
     await db.commit()
+    await invalidate_blog(post.slug)
     return {"id": str(post.id), "slug": post.slug}
 
 
@@ -141,10 +135,10 @@ async def create_post(
 async def update_post(
     slug: str,
     payload: BlogPostUpdate,
-    current_user: dict = Depends(get_current_user),
+    ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    await _admin_only(current_user, db)
+    _admin_only(ctx)
 
     result = await db.execute(select(BlogPost).where(BlogPost.slug == slug))
     post = result.scalar_one_or_none()
@@ -169,4 +163,5 @@ async def update_post(
             post.published_at = datetime.now(UTC)
 
     await db.commit()
+    await invalidate_blog(post.slug)
     return {"id": str(post.id), "slug": post.slug}

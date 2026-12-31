@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import pickle
 from pathlib import Path
 from typing import Any
 
@@ -134,8 +133,16 @@ class LSTMDirectionalClassifier:
         X_clean = X[self.features].fillna(0)  # Simple fill for sequences
         y_clean = y.loc[X_clean.index]
 
-        # Scale data
-        X_scaled = self.scaler.fit_transform(X_clean.values)
+        n_seq_est = len(X_clean) - self.seq_len
+        if n_seq_est < 10:
+            logger.warning("Not enough data to train LSTM, skipping.")
+            return self
+
+        # Fit StandardScaler strictly on the training slice (no validation leakage)
+        val_count = max(1, int(n_seq_est * 0.2))
+        train_end = min(len(X_clean), (n_seq_est - val_count) + self.seq_len)
+        self.scaler.fit(X_clean.iloc[:train_end].values)
+        X_scaled = self.scaler.transform(X_clean.values)
 
         # Create rolling windows
         X_seq, y_seq = self._create_dataset(X_scaled, y_clean.values)
@@ -193,8 +200,10 @@ class LSTMDirectionalClassifier:
                     val_loss += loss.item()
 
             if val_loss < best_val_loss:
+                import copy
+
                 best_val_loss = val_loss
-                best_state = model.state_dict()
+                best_state = copy.deepcopy(model.state_dict())
                 patience_counter = 0
             else:
                 patience_counter += 1
@@ -253,7 +262,9 @@ class LSTMDirectionalClassifier:
         return []
 
     def save(self, path: Path | str) -> None:
-        """Save model state to a file."""
+        """Save model state to a file with SHA-256 manifest."""
+        from app.core.artifact_integrity import safe_pickle_dump
+
         os.makedirs(os.path.dirname(path), exist_ok=True)
         state = {
             "scaler": self.scaler,
@@ -262,16 +273,16 @@ class LSTMDirectionalClassifier:
             "window_size": self.window_size,
             "hidden_size": self.hidden_size,
         }
-        with open(path, "wb") as f:
-            pickle.dump(state, f)
+        safe_pickle_dump(state, path)
 
     @classmethod
     def load(cls, path: Path | str) -> LSTMDirectionalClassifier | None:
+        from app.core.artifact_integrity import safe_pickle_load
+
         if not os.path.exists(path):
             return None
         try:
-            with open(path, "rb") as f:
-                state = pickle.load(f)
+            state = safe_pickle_load(path)
 
             inst = cls(
                 window_size=state.get("window_size", 5), hidden_size=state.get("hidden_size", 16)
@@ -280,6 +291,8 @@ class LSTMDirectionalClassifier:
             inst.features = state.get("features", inst.features)
             inst.model_state_dict = state.get("model_state_dict")
             return inst
+        except ValueError:
+            raise
         except Exception as e:
             logger.error(f"Failed to load LSTM model from {path}: {e}")
             return None

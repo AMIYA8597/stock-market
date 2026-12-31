@@ -36,12 +36,14 @@ class RealtimeManager {
   private symbolRefs = new Map<string, number>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelay = 1000;
+  private manuallyDisconnected = false;
   // connect() awaits a session and a ticket before it creates the socket, so
   // without this flag two overlapping calls (e.g. two components mounting)
   // both pass the readyState guard and open duplicate sockets.
   private connecting = false;
 
   public async connect() {
+    this.manuallyDisconnected = false;
     if (this.connecting) {
       return;
     }
@@ -85,11 +87,17 @@ class RealtimeManager {
     }
 
     let ticket = "";
+    const ticketController = new AbortController();
+    const ticketTimer = setTimeout(
+      () => ticketController.abort(new Error("WebSocket ticket request timed out")),
+      8_000,
+    );
     try {
       const apiUrl = getApiBaseUrl();
       const res = await fetch(`${apiUrl}/api/v1/websocket_url/ticket`, {
         method: "POST",
-        headers: { "Authorization": `Bearer ${token}` }
+        headers: { "Authorization": `Bearer ${token}` },
+        signal: ticketController.signal,
       });
       if (res.ok) {
         const data = await res.json();
@@ -97,6 +105,8 @@ class RealtimeManager {
       }
     } catch {
       // ignore
+    } finally {
+      clearTimeout(ticketTimer);
     }
 
     if (!ticket) {
@@ -116,7 +126,7 @@ class RealtimeManager {
     const base = cleanWsUrl.replace(/\/+$/, "");
     const wsBase = base.endsWith("/ws") ? base : `${base}/ws`;
 
-    const wsUrl = `${wsBase}/stream?ticket=${ticket}`;
+    const wsUrl = `${wsBase}/stream?ticket=${encodeURIComponent(ticket)}`;
 
     // Handlers use their own `socket`, never `this.ws`: a stale socket's
     // events must not send on, or null out, a newer connection.
@@ -151,6 +161,10 @@ class RealtimeManager {
         return;
       }
       this.ws = null;
+      if (this.manuallyDisconnected) {
+        this.setStatus("disconnected");
+        return;
+      }
       this.setStatus("reconnecting");
       
       // Exponential backoff + jitter
@@ -164,6 +178,30 @@ class RealtimeManager {
     socket.onerror = () => {
       socket.close(); // triggers onclose
     };
+  }
+
+  public disconnect() {
+    this.manuallyDisconnected = true;
+    this.connecting = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectDelay = 1000;
+    this.symbolRefs.clear();
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      try {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.onmessage = null;
+        socket.close(1000, "logout");
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.setStatus("disconnected");
   }
   
   public subscribe(symbols: string[]) {

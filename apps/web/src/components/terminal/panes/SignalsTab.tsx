@@ -1,6 +1,7 @@
 "use client";
 
 import type { SignalResponse, ForecastPoint } from "@/types/intelligence";
+import { ListEmptyState } from "@neuroquant/ui";
 import { safeFormat } from "@/lib/formatters";
 
 interface SignalsTabProps {
@@ -282,7 +283,7 @@ export default function SignalsTab({ signal, forecast }: SignalsTabProps): JSX.E
                   if (name === "pattern") return (d.pattern_score as number) ?? 0;
                   if (name === "momentum") return (d.momentum_score as number) ?? 0;
                   if (name === "regime") return (d.bull_prob as number) ?? 0;
-                  if (name === "xgboost") return (d.xgb_score as number) ?? 0;
+                  if (name === "xgboost") return (d.raw_signal as number) ?? 0;
                   return 0;
                 };
 
@@ -365,8 +366,12 @@ export default function SignalsTab({ signal, forecast }: SignalsTabProps): JSX.E
               })}
               {(!forecast || forecast.length === 0) && (
                 <tr>
-                  <td colSpan={7} className="py-4 text-center text-[var(--nq-text-muted)] italic">
-                    No forecast projections available.
+                  <td colSpan={7} className="py-3">
+                    <ListEmptyState
+                      compact
+                      title="No forecast projections available"
+                      description="Multi-horizon projections will appear once the model produces a forecast."
+                    />
                   </td>
                 </tr>
               )}

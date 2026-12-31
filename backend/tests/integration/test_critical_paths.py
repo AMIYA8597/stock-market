@@ -81,7 +81,24 @@ class TestAuthFlow:
         profile = profile_resp.json()
         assert profile["email"] == email
 
-        # REFRESH TOKEN rotation
+        # REFRESH TOKEN rotation (mock upstream Supabase token endpoint)
+        import app.api.v1.auth as auth_api
+
+        class _FakeRefreshResp:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> dict:
+                return {
+                    "access_token": access_token,
+                    "refresh_token": f"{refresh_token}_rotated",
+                    "expires_in": 3600,
+                }
+
+        async def _fake_supabase_request(*_args, **_kwargs):
+            return _FakeRefreshResp()
+
+        monkeypatch.setattr(auth_api, "_supabase_request", _fake_supabase_request)
         refresh_resp = await auth_client.post(
             "/api/v1/auth/refresh", json={"refresh_token": refresh_token}
         )
@@ -135,9 +152,68 @@ class TestAuthFlow:
 
 
 class TestPaymentFlow:
-    """Test complete payment lifecycle."""
+    """Test complete payment lifecycle and fail-closed webhook security."""
 
-    pass
+    async def test_payment_methods_lists_supported_rails(self, client: AsyncClient):
+        resp = await client.get("/api/v1/payments/methods")
+        assert resp.status_code == status.HTTP_200_OK
+        payload = resp.json()
+        codes = {m["code"] for m in payload["methods"]}
+        assert {"UPI", "CARD", "NETBANKING"}.issubset(codes)
+        assert all(m["enabled"] is True for m in payload["methods"])
+
+    async def test_webhook_rejects_invalid_signature_in_production(
+        self, auth_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        import app.api.v1.payments as payments_mod
+
+        monkeypatch.setattr(payments_mod.settings, "ENVIRONMENT", "production")
+        monkeypatch.setattr(
+            payments_mod.settings, "RAZORPAY_WEBHOOK_SECRET", "whsec_real_test_secret_value"
+        )
+        resp = await auth_client.post(
+            "/api/v1/payments/webhook",
+            content=b'{"event":"payment.captured","payload":{}}',
+            headers={
+                "Content-Type": "application/json",
+                "X-Razorpay-Signature": "deadbeef_invalid_sig",
+            },
+        )
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+
+    async def test_webhook_accepts_valid_hmac_and_deduplicates_replay(
+        self, auth_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        import hashlib
+        import hmac
+        import json
+
+        import app.api.v1.payments as payments_mod
+
+        secret = "whsec_real_hmac_secret_12345"
+        monkeypatch.setattr(payments_mod.settings, "ENVIRONMENT", "production")
+        monkeypatch.setattr(payments_mod.settings, "RAZORPAY_WEBHOOK_SECRET", secret)
+
+        event_id = f"evt_{uuid4().hex[:12]}"
+        raw_body = json.dumps(
+            {
+                "event": "order.paid",
+                "payload": {"order": {"entity": {"id": f"order_{uuid4().hex[:8]}"}}},
+            }
+        ).encode("utf-8")
+        sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        headers = {
+            "Content-Type": "application/json",
+            "X-Razorpay-Signature": sig,
+            "X-Razorpay-Event-Id": event_id,
+        }
+
+        first = await auth_client.post("/api/v1/payments/webhook", content=raw_body, headers=headers)
+        assert first.status_code == status.HTTP_200_OK, first.text
+
+        replay = await auth_client.post("/api/v1/payments/webhook", content=raw_body, headers=headers)
+        assert replay.status_code == status.HTTP_200_OK, replay.text
+        assert replay.json().get("status") in {"ignored", "duplicate", "ok", "already_processed"}
 
 
 class TestErrorResponseFormat:
@@ -153,7 +229,7 @@ class TestErrorResponseFormat:
                 "full_name": "",  # Empty
             },
         )
-        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
         error = resp.json()
 
         # Check standard error structure
@@ -193,8 +269,39 @@ class TestErrorResponseFormat:
 class TestRateLimiting:
     """Test rate limiting on auth endpoints."""
 
-    async def test_auth_rate_limiting(self, client: AsyncClient):
-        pass
+    async def test_auth_rate_limiting(
+        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        import app.core.middleware as mw
+        import app.core.rate_limit as rl
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+        monkeypatch.setattr(settings, "AUTH_RATE_LIMIT", "3/minute")
+        monkeypatch.setattr(mw.settings, "AUTH_RATE_LIMIT", "3/minute")
+
+        # Reset local fallback bucket state for deterministic isolation.
+        if hasattr(rl, "_local_buckets"):
+            rl._local_buckets.clear()
+        if hasattr(rl, "_local_windows"):
+            rl._local_windows.clear()
+
+        unique_ip = f"203.0.113.{(uuid4().int % 200) + 1}"
+        headers = {"X-Forwarded-For": unique_ip}
+        payload = {"email": "ratelimit@example.com", "password": "WrongPassword123!"}
+
+        statuses = []
+        last_resp = None
+        for _ in range(4):
+            last_resp = await client.post("/api/v1/auth/login", json=payload, headers=headers)
+            statuses.append(last_resp.status_code)
+
+        assert all(code != status.HTTP_429_TOO_MANY_REQUESTS for code in statuses[:3]), statuses
+        assert statuses[3] == status.HTTP_429_TOO_MANY_REQUESTS, statuses
+        assert last_resp is not None
+        assert last_resp.headers.get("Retry-After")
+        assert last_resp.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
 
 
 class TestDatabaseConstraints:

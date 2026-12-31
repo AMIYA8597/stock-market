@@ -181,7 +181,6 @@ class EMACrossVWAPADXStrategy(Strategy):
                         },
                     )
                     signals.append(sig)
-                    self._state["in_trade"] = True
                     self._state.pop("pending", None)
                     return signals
 
@@ -209,7 +208,6 @@ class EMACrossVWAPADXStrategy(Strategy):
                         },
                     )
                     signals.append(sig)
-                    self._state["in_trade"] = True
                     self._state.pop("pending", None)
                     return signals
                 else:
@@ -260,6 +258,10 @@ class EMACrossVWAPADXStrategy(Strategy):
                 }
 
         return signals
+
+    def on_fill(self, bar_index: int, fill_price: float, direction: TradeDirection) -> None:
+        self._state["in_trade"] = True
+        self._state.pop("pending", None)
 
     def on_exit(self, bar_index: int, exit_price: float, result: str) -> None:
         self._state["in_trade"] = False

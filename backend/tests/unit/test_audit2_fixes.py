@@ -144,16 +144,24 @@ def _request(host: str, headers: dict[str, str] | None = None, scheme: str = "ht
 @pytest.mark.asyncio
 async def test_ws_url_never_returns_localhost_for_a_deployed_host(monkeypatch):
     monkeypatch.setattr(
-        ws, "get_settings", lambda: types.SimpleNamespace(WEBSOCKET_URL="ws://localhost:8000/ws")
+        ws,
+        "get_settings",
+        lambda: types.SimpleNamespace(
+            WEBSOCKET_URL="ws://localhost:8000/ws",
+            PUBLIC_API_BASE_URL="",
+            ALLOWED_HOSTS=["api.example.run.app"],
+        ),
     )
-    req = _request("api.example.run.app", {"x-forwarded-proto": "https"})
+    req = _request("api.example.run.app", scheme="https")
     assert (await ws.get_ws_url(req)) == {"ws_url": "wss://api.example.run.app/ws"}
 
 
 @pytest.mark.asyncio
 async def test_ws_url_uses_configured_value(monkeypatch):
     monkeypatch.setattr(
-        ws, "get_settings", lambda: types.SimpleNamespace(WEBSOCKET_URL="wss://rt.example.com/ws")
+        ws,
+        "get_settings",
+        lambda: types.SimpleNamespace(WEBSOCKET_URL="wss://rt.example.com/ws", PUBLIC_API_BASE_URL=""),
     )
     req = _request("api.example.run.app")
     assert (await ws.get_ws_url(req)) == {"ws_url": "wss://rt.example.com/ws"}

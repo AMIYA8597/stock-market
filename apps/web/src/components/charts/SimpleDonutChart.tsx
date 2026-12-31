@@ -10,11 +10,12 @@ export interface DonutSlice {
 interface SimpleDonutChartProps {
   data: DonutSlice[];
   centerLabel?: string;
+  minHeight?: number;
 }
 
-export function SimpleDonutChart({ data, centerLabel }: SimpleDonutChartProps): JSX.Element {
+export function SimpleDonutChart({ data, centerLabel, minHeight = 120 }: SimpleDonutChartProps): JSX.Element {
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={minHeight}>
       <PieChart>
         <Pie
           data={data}

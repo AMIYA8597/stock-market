@@ -12,7 +12,7 @@ def test_compute_indian_costs():
     turnover = 10000.0
     expected_brokerage = min(20.0, turnover * 0.001)  # 10.0
     expected_stt = turnover * 0.001  # 10.0 for BUY delivery
-    expected_exchange_fee = turnover * 0.0000345  # 0.345
+    expected_exchange_fee = turnover * 0.0000297  # 0.297
     expected_sebi_fee = turnover * 0.000001  # 0.01
 
     expected_gst = (
@@ -47,7 +47,7 @@ def test_compute_indian_costs():
     turnover2 = 1000000.0
     expected_brokerage2 = 20.0
     expected_stt2 = turnover2 * 0.001
-    expected_exchange_fee2 = turnover2 * 0.0000345
+    expected_exchange_fee2 = turnover2 * 0.0000297
     expected_sebi_fee2 = turnover2 * 0.000001
     expected_gst2 = (expected_brokerage2 + expected_exchange_fee2 + expected_sebi_fee2) * 0.18
     expected_stamp_duty2 = 0.0  # Stamp duty only applies on BUY

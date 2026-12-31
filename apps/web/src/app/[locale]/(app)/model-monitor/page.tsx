@@ -2,8 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Badge } from "@neuroquant/ui";
-import { Button } from "@neuroquant/ui";
+import { Badge, Button, LazyInView, SkeletonTable } from "@neuroquant/ui";
 import { contractsApi, type DriftItem, type EnsembleWeightPoint, type ModelAccuracyItem } from "@/lib/contracts-api";
 import { ChartCard, SimpleBarChart, type SimpleBarPoint, SimpleLineAreaChart, type LineAreaPoint } from "@/components/charts";
 import { AuthGuard } from "@/components/auth/AuthGuard";
@@ -278,15 +277,15 @@ function ModelMonitorPage(): JSX.Element {
 
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
         <ChartCard title="Ensemble Weight Evolution" subtitle="TFT rolling weight (recent samples)">
-          <div className="h-40 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
+          <LazyInView className="h-40 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
             <SimpleLineAreaChart data={tftWeightTrend} mode="line" stroke="var(--nq-accent-cyan)" yTickFormatter={(value) => `${(value * 100).toFixed(0)}%`} />
-          </div>
+          </LazyInView>
         </ChartCard>
 
         <ChartCard title="Model Accuracy Grid" subtitle="Directional accuracy by model">
-          <div className="h-40 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
+          <LazyInView className="h-40 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
             <SimpleBarChart data={accuracyBarData} yTickFormatter={(value) => `${(value * 100).toFixed(0)}%`} />
-          </div>
+          </LazyInView>
         </ChartCard>
 
         <article className="rounded-[1.5rem] border border-white/10 bg-[linear-gradient(180deg,rgba(255,255,255,0.08),rgba(255,255,255,0.03))] p-4 overflow-x-auto">
@@ -314,8 +313,8 @@ function ModelMonitorPage(): JSX.Element {
               ) : null}
               {loading && drift.length === 0 ? (
                 <tr>
-                  <td className="py-4 text-center" colSpan={3}>
-                    <div className="flex justify-center"><div className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-cyan)]" /></div>
+                  <td className="py-2" colSpan={3}>
+                    <SkeletonTable rows={3} columns={3} label="Loading drift data" />
                   </td>
                 </tr>
               ) : null}
@@ -324,9 +323,9 @@ function ModelMonitorPage(): JSX.Element {
         </article>
 
         <ChartCard title="Residual Distribution" subtitle="Absolute residual histogram">
-          <div className="h-40 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
+          <LazyInView className="h-40 rounded-[1rem] bg-[rgba(255,255,255,0.03)] p-2">
             <SimpleBarChart data={residualDistributionBars} />
-          </div>
+          </LazyInView>
           <p className="mt-2 text-xs text-[var(--nq-text-secondary)]">Active drift flags: {drift.filter((item) => item.drift_detected).length}</p>
         </ChartCard>
       </div>

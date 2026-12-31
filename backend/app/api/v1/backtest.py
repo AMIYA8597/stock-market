@@ -4,9 +4,10 @@ from __future__ import annotations
 
 # import random  # removed per policy
 from datetime import UTC, datetime
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -113,50 +114,65 @@ async def post_backtest_run(
     request: BacktestRequest,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     # No plan/entitlement gate here on purpose: the premium gate was removed
     # in 06511cd because no plan grants "backtest" to a new user's personal
     # organization, so every non-paying user got a 403.
     _rate_limit: None = Depends(get_rate_limiter(requests=2, window=60)),
-) -> BacktestRunResponse:
-    job_id = uuid4()
-    new_job = BacktestJob(
-        id=job_id,
-        user_id=_caller_id(current_user),
-        strategy_name=request.strategy_name,
-        strategy_params=request.strategy_params or {},
-        universe=request.universe,
-        date_from=request.date_from,
-        date_to=request.date_to,
-        initial_capital=request.initial_capital,
-        status="PENDING",
-    )
-    db.add(new_job)
-    await db.commit()
+) -> Any:
+    from app.core.idempotency import run_idempotent
 
-    # Trigger Celery task, or run as background async task if Celery broker is unreachable
-    try:
-        run_backtest_job_task.delay(str(job_id))
-    except Exception:
-        import asyncio
+    caller_id = _caller_id(current_user)
 
-        from app.tasks.backtest_tasks import run_backtest_async
+    async def _op() -> BacktestRunResponse:
+        job_id = uuid4()
+        new_job = BacktestJob(
+            id=job_id,
+            user_id=caller_id,
+            strategy_name=request.strategy_name,
+            strategy_params=request.strategy_params or {},
+            universe=request.universe,
+            date_from=request.date_from,
+            date_to=request.date_to,
+            initial_capital=request.initial_capital,
+            status="PENDING",
+        )
+        db.add(new_job)
+        await db.commit()
 
-        # Keep a strong reference: the event loop only holds weak references
-        # to tasks, so an unreferenced task can be garbage-collected mid-run.
-        task = asyncio.create_task(run_backtest_async(str(job_id)))
-        _BACKGROUND_TASKS.add(task)
-        task.add_done_callback(_BACKGROUND_TASKS.discard)
+        # Dispatch to the dedicated Celery backtest queue (never run in-process
+        # via asyncio.create_task where a heavy run could OOM the API pod).
+        try:
+            run_backtest_job_task.delay(str(job_id))
+        except Exception as broker_exc:
+            new_job.status = "FAILED"
+            new_job.results = {"error": f"Backtest queue unavailable: {broker_exc}"}
+            await db.commit()
+            raise HTTPException(
+                status_code=503,
+                detail="Backtest worker queue is temporarily unavailable. Please retry shortly.",
+            ) from broker_exc
 
-    days = max((request.date_to - request.date_from).days, 1)
-    estimate = min(3600, 30 + len(request.universe) * days // 20)
+        days = max((request.date_to - request.date_from).days, 1)
+        estimate = min(3600, 30 + len(request.universe) * days // 20)
 
-    return BacktestRunResponse(
-        job_id=str(job_id),
-        status="PENDING",
-        estimated_seconds=estimate,
-        universe_size=len(request.universe),
-        period_days=days,
-        strategy_name=request.strategy_name,
+        return BacktestRunResponse(
+            job_id=str(job_id),
+            status="PENDING",
+            estimated_seconds=estimate,
+            universe_size=len(request.universe),
+            period_days=days,
+            strategy_name=request.strategy_name,
+        )
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/backtest/run",
+        actor_key=f"user:{caller_id}",
+        raw_key=idempotency_key,
+        payload=request.model_dump(mode="json"),
+        operation=_op,
+        status_code=202,
     )
 
 

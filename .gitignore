@@ -27,9 +27,22 @@ out/
 # ───────────────────────────────────────────────────
 .env
 .env.*
+.env.local
+.env.cloudrun
+apps/web/prisma/.env
+prisma/.env
+backend/cloudrun-env.yaml
 !.env.example
 !.env.*.example
 *.pem
+*.key
+id_rsa*
+id_ed25519*
+*.p12
+*.pfx
+*.jks
+*service-account*.json
+*credentials*.json
 keys/
 cloudrun-env.yaml
 **/LLM-*
@@ -161,6 +174,8 @@ _stray_migration_files_backup/
 # Added by P1.0
 **/llm-env*
 **/*KEYS*
+!backend/alembic/versions/*.py
+!backend/tests/**/*.py
 backend/datasets/
 *.parquet
 !tests/fixtures/**/*.parquet

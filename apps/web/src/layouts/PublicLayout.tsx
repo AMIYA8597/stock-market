@@ -27,7 +27,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }): JSX.E
   }, []);
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-[var(--nq-bg-primary)] text-[var(--nq-text-primary)]">
+    <div className="relative min-h-[100dvh] overflow-x-clip bg-[var(--nq-bg-primary)] text-[var(--nq-text-primary)]">
       <div className="pointer-events-none fixed inset-0 opacity-80">
         <div className="nq-premium-bg h-full w-full" />
         <div className="nq-grid-overlay absolute inset-0 opacity-30" />
@@ -94,6 +94,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }): JSX.E
             onClick={() => setMobileNavOpen((value) => !value)}
             className="ml-auto inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-white/10 bg-white/5 text-[var(--nq-text-primary)] lg:hidden"
             aria-label="Toggle navigation"
+            aria-expanded={mobileNavOpen}
           >
             {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>

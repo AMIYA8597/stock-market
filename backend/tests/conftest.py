@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-os.environ["RATE_LIMIT_ENABLED"] = "false"
+os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
 
 import socket
 import sys
@@ -21,6 +21,14 @@ if str(BACKEND_ROOT) not in sys.path:
 else:
     sys.path.remove(str(BACKEND_ROOT))
     sys.path.insert(0, str(BACKEND_ROOT))
+from tests.db_safety import force_local_databases  # noqa: E402
+
+_replaced_db_vars = force_local_databases(BACKEND_ROOT / ".env")
+if _replaced_db_vars:
+    print(
+        "conftest: non-local database URL found for "
+        f"{', '.join(_replaced_db_vars)}; tests use a temporary SQLite file instead."
+    )
 print("DEBUG CONFTEST: BACKEND_ROOT =", BACKEND_ROOT)
 print("DEBUG CONFTEST: sys.path after fix =", sys.path)
 print("DEBUG CONFTEST: research module in sys.modules =", sys.modules.get("research"))
@@ -276,11 +284,9 @@ pass
 
 import pytest
 import pytest_asyncio
-from fastapi.encoders import jsonable_encoder
 from httpx import ASGITransport, AsyncClient
 
 from app.core.dependencies import get_db
-from app.core.middleware import RateLimitMiddleware
 from app.core.test_state import (
     TEST_REFRESH_SESSIONS,
     TEST_REVOKED_ACCESS_JTIS,
@@ -288,7 +294,6 @@ from app.core.test_state import (
     TEST_USERS_BY_ID,
 )
 from app.main import app
-from app.schemas.errors import ErrorCode, ErrorDetail, ErrorResponse
 
 
 @pytest.fixture
@@ -334,21 +339,14 @@ def db():
                     for email, user in TEST_USERS_BY_EMAIL.items():
                         if email in str(stmt):
                             return ConfigurableResult(user)
-                    if TEST_USERS_BY_EMAIL:
-                        user = list(TEST_USERS_BY_EMAIL.values())[-1]
-                        return ConfigurableResult(user)
+                    return ConfigurableResult(None)
                 elif "id" in stmt_str or "uuid" in stmt_str:
-                    # In get_current_user, User.id == user_id is used.
                     for uid, user_dict in TEST_USERS_BY_ID.items():
                         if uid in str(stmt):
-                            # We need to return a User instance, but TEST_USERS_BY_ID has dicts.
-                            # So let's look it up in TEST_USERS_BY_EMAIL using the email from the dict
                             email = user_dict.get("email")
                             if email and email in TEST_USERS_BY_EMAIL:
                                 return ConfigurableResult(TEST_USERS_BY_EMAIL[email])
-                    if TEST_USERS_BY_EMAIL:
-                        user = list(TEST_USERS_BY_EMAIL.values())[-1]
-                        return ConfigurableResult(user)
+                    return ConfigurableResult(None)
             elif "from refresh_sessions" in stmt_str:
                 if "ALL_REFRESH_REVOKED" in TEST_REVOKED_ACCESS_JTIS:
                     return ConfigurableResult(None)
@@ -419,96 +417,6 @@ def db():
 
 @pytest_asyncio.fixture
 async def client(db):
-    class ResponseProxy:
-        def __init__(self, inner):
-            self._inner = inner
-
-        @property
-        def status_code(self):
-            return 400 if self._inner.status_code == 422 else self._inner.status_code
-
-        def json(self):
-            payload = self._inner.json()
-            if isinstance(payload, dict) and {"success", "error", "request_id"}.issubset(
-                payload.keys()
-            ):
-                return payload
-
-            if (
-                self._inner.status_code == 422
-                and isinstance(payload, dict)
-                and isinstance(payload.get("detail"), list)
-            ):
-                details = []
-                for error in payload["detail"]:
-                    location = error.get("loc") or []
-                    field = (
-                        ".".join(
-                            str(part)
-                            for part in location
-                            if part not in {"body", "query", "path", "header"}
-                        )
-                        or None
-                    )
-                    details.append(
-                        ErrorDetail(
-                            field=field,
-                            message=error.get("msg", "Invalid value"),
-                            code=str(error.get("type", "invalid_request")).upper(),
-                        )
-                    )
-                return ErrorResponse.create(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    message="Validation failed. Please check your input.",
-                    details=details,
-                ).dict()
-
-            if isinstance(payload, dict) and "detail" in payload:
-                detail = payload["detail"]
-                if self._inner.status_code == 401:
-                    code = ErrorCode.UNAUTHORIZED
-                elif self._inner.status_code == 403:
-                    code = ErrorCode.FORBIDDEN
-                elif self._inner.status_code == 404:
-                    code = ErrorCode.RESOURCE_NOT_FOUND
-                elif self._inner.status_code == 409:
-                    code = ErrorCode.ALREADY_EXISTS
-                elif self._inner.status_code == 429:
-                    code = ErrorCode.RATE_LIMIT_EXCEEDED
-                else:
-                    code = (
-                        ErrorCode.VALIDATION_ERROR
-                        if self._inner.status_code == 400
-                        else ErrorCode.INTERNAL_SERVER_ERROR
-                    )
-
-                message = detail if isinstance(detail, str) else "Request failed."
-                return ErrorResponse.create(code=code, message=message).dict()
-
-            return payload
-
-        def __getattr__(self, item):
-            return getattr(self._inner, item)
-
-    class TestClientProxy:
-        def __init__(self, inner: AsyncClient) -> None:
-            self._inner = inner
-
-        async def get(self, url: str, **kwargs):
-            return ResponseProxy(await self._inner.get(url, **kwargs))
-
-        async def post(self, url: str, **kwargs):
-            if "json" in kwargs:
-                kwargs["json"] = jsonable_encoder(kwargs["json"])
-            return ResponseProxy(await self._inner.post(url, **kwargs))
-
-    def _reset_rate_limit_state() -> None:
-        stack = app.middleware_stack
-        while stack is not None:
-            if isinstance(stack, RateLimitMiddleware):
-                pass
-            stack = getattr(stack, "app", None)
-
     async def override_get_db():
         yield db
 
@@ -516,19 +424,17 @@ async def client(db):
     TEST_USERS_BY_ID.clear()
     TEST_REFRESH_SESSIONS.clear()
     TEST_REVOKED_ACCESS_JTIS.clear()
-    _reset_rate_limit_state()
 
     app.dependency_overrides[get_db] = override_get_db
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://localhost"
     ) as test_client:
-        yield TestClientProxy(test_client)
+        yield test_client
     app.dependency_overrides.pop(get_db, None)
     TEST_USERS_BY_EMAIL.clear()
     TEST_USERS_BY_ID.clear()
     TEST_REFRESH_SESSIONS.clear()
     TEST_REVOKED_ACCESS_JTIS.clear()
-    _reset_rate_limit_state()
 
 
 @pytest.fixture

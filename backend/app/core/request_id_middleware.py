@@ -1,17 +1,13 @@
 """Request ID middleware for distributed tracing.
 
-Injects a unique request ID into every request, allowing you to trace
-a single request through all logs, databases, external APIs, etc.
-
-The request ID is:
-1. Extracted from X-Request-ID header if present
-2. Generated as UUID v4 if not provided
-3. Set in response headers for client tracking
-4. Stored in context variables for automatic log injection
+Injects a unique request ID into every request, resets context variables in
+``finally`` so values never bleed across concurrent requests, and emits a
+structured completion log via the unified structlog logger.
 """
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -20,14 +16,26 @@ from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from app.core.structured_logging import (
+from app.core.logging import (
+    correlation_id_var,
     get_logger,
     request_id_var,
-    user_email_var,
     user_id_var,
 )
+from app.core.telemetry import format_traceparent, start_span
 
 logger = get_logger(__name__)
+
+_VALID_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def sanitize_request_id(raw: str | None) -> str:
+    """Accept safe client X-Request-ID values or mint a compact generated ID."""
+    if raw:
+        cleaned = raw.strip()
+        if _VALID_REQUEST_ID_RE.match(cleaned):
+            return cleaned
+    return f"req_{uuid.uuid4().hex[:12]}"
 
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
@@ -35,88 +43,66 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         """Add request ID to request context and response headers."""
-        # Extract or generate request ID
-        request_id = request.headers.get("X-Request-ID", f"req_{uuid.uuid4().hex[:12]}")
-        request_id_var.set(request_id)
-
-        # Extract user info from auth if available
-        try:
-            if hasattr(request.state, "user"):
-                user = request.state.user
-                if isinstance(user, dict):
-                    user_id_var.set(user.get("sub") or user.get("user_id"))
-                    user_email_var.set(user.get("email"))
-        except Exception:
-            pass  # User not yet available in request lifecycle
-
-        # Time the request
+        request_id = sanitize_request_id(request.headers.get("X-Request-ID"))
+        correlation_id = sanitize_request_id(
+            request.headers.get("X-Correlation-ID") or request_id
+        )
+        request.state.request_id = request_id
+        request.state.correlation_id = correlation_id
+        req_token = request_id_var.set(request_id)
+        corr_token = correlation_id_var.set(correlation_id)
+        # Clear any inherited user_id before dispatch and restore previous value in finally,
+        # so user_id_var bound inside security.py during authentication never leaks across requests.
+        uid_token = user_id_var.set(None)
         start_time = time.monotonic()
 
-        # Call the endpoint
-        response = await call_next(request)
+        try:
+            with start_span(
+                f"http.{request.method.lower()}",
+                kind="server",
+                attributes={
+                    "http.method": request.method.upper(),
+                    "http.target": request.url.path,
+                    "nq.request_id": request_id,
+                },
+                parent_traceparent=request.headers.get("traceparent"),
+            ) as span:
+                response: Response = await call_next(request)
+                span.set_attribute("http.status_code", response.status_code)
+                if response.status_code >= 500:
+                    span.set_status_error(f"HTTP {response.status_code}")
 
-        # Calculate duration
-        duration_ms = int((time.monotonic() - start_time) * 1000)
+                # Fallback only if security.py did not already bind user_id_var during auth.
+                if not user_id_var.get():
+                    state_dict = getattr(request.state, "_state", None)
+                    if isinstance(state_dict, dict):
+                        state_uid = state_dict.get("user_id")
+                        if state_uid:
+                            user_id_var.set(str(state_uid))
+                        else:
+                            user = state_dict.get("user")
+                            if isinstance(user, dict):
+                                uid = user.get("sub") or user.get("user_id")
+                                if uid:
+                                    user_id_var.set(str(uid))
 
-        # Add request ID and tracing headers to response
-        response.headers["X-Request-ID"] = request_id
-        response.headers["X-Process-Time"] = f"{duration_ms}ms"
+                duration_ms = int((time.monotonic() - start_time) * 1000)
+                response.headers["X-Request-ID"] = request_id
+                response.headers["X-Correlation-ID"] = correlation_id
+                response.headers["traceparent"] = format_traceparent(span.trace_id, span.span_id)
+                response.headers["X-Process-Time"] = f"{duration_ms}ms"
 
-        # Log request completion
-        logger.info(
-            "http_request_completed",
-            extra={
-                "request_id": request_id,
-                "method": request.method,
-                "path": request.url.path,
-                "status_code": response.status_code,
-                "duration_ms": duration_ms,
-            },
-        )
-
-        return response
-
-
-class CORSProductionMiddleware(BaseHTTPMiddleware):
-    """Production-safe CORS configuration.
-
-    In production, CORS origins must be explicitly whitelisted.
-    Defaults to denying all CORS requests unless env variables set.
-    """
-
-    def __init__(self, app, allowed_origins: list[str] | None = None):
-        """Initialize CORS middleware.
-
-        Args:
-            app: FastAPI application
-            allowed_origins: List of allowed origins. If None, none allowed.
-        """
-        super().__init__(app)
-        self.allowed_origins = allowed_origins or []
-
-    async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        """Check CORS origin before processing request."""
-        origin = request.headers.get("origin")
-
-        # Preflight requests
-        if request.method == "OPTIONS":
-            if origin and origin in self.allowed_origins:
-                return Response(
-                    headers={
-                        "Access-Control-Allow-Origin": origin,
-                        "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,PATCH",
-                        "Access-Control-Allow-Headers": "Content-Type,Authorization",
-                        "Access-Control-Max-Age": "86400",
-                    },
+                logger.info(
+                    "http_request_completed",
+                    request_id=request_id,
+                    correlation_id=correlation_id,
+                    method=request.method,
+                    path=request.url.path,
+                    status_code=response.status_code,
+                    duration_ms=duration_ms,
                 )
-            else:
-                return Response(status_code=403)  # Forbidden
-
-        # Regular requests
-        response = await call_next(request)
-
-        if origin and origin in self.allowed_origins:
-            response.headers["Access-Control-Allow-Origin"] = origin
-            response.headers["Access-Control-Allow-Credentials"] = "true"
-
-        return response
+                return response
+        finally:
+            user_id_var.reset(uid_token)
+            correlation_id_var.reset(corr_token)
+            request_id_var.reset(req_token)

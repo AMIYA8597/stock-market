@@ -2,7 +2,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { ConfirmDialog, ListEmptyState, SkeletonTable, createLogger, optimisticUpdateById, runOptimistic } from "@neuroquant/ui";
+
+const log = createLogger("PortfolioTab");
 import { useTradingStore } from "@/stores/tradingStore";
+import { useToastStore } from "@/stores/toast-store";
 import { paperTradingApi } from "@/lib/api-client";
 import { contractsApi } from "@/lib/contracts-api";
 import { usePriceFeed } from "@/hooks/usePriceFeed";
@@ -19,15 +23,9 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
   
   const [activeTab, setActiveTab] = useState<"positions" | "orders" | "history">("positions");
 
-  // Paper state variables
+  // Paper state variables (null until backend responds — no fabricated cash defaults)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const [paperPnl, setPaperPnl] = useState<any>({
-    cash_balance: 100000.0,
-    total_holdings_value: 0.0,
-    total_equity: 100000.0,
-    realized_pnl: 0.0,
-    unrealized_pnl: 0.0,
-  });
+  const [paperPnl, setPaperPnl] = useState<any | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [paperPositions, setPaperPositions] = useState<any[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -36,7 +34,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
   // Live state variables
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [liveHoldings, setLiveHoldings] = useState<any[]>([]);
-  const [liveCash, setLiveCash] = useState<number>(1000000);
+  const [liveCash, setLiveCash] = useState<number | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -56,10 +54,10 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
         const holdingsRes = await contractsApi.getPortfolioHoldings();
         setLiveHoldings(holdingsRes.holdings || []);
         const wallet = await contractsApi.getWalletBalance();
-        setLiveCash(Number(wallet.wallet_balance ?? 1000000));
+        setLiveCash(typeof wallet.wallet_balance === "number" && Number.isFinite(wallet.wallet_balance) ? wallet.wallet_balance : null);
       }
     } catch (e) {
-      console.error("Failed to load portfolio data", e);
+      log.error("Failed to load portfolio data", e);
     } finally {
       setLoading(false);
     }
@@ -126,35 +124,88 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
     return paperHistory.filter((o) => o.status !== "PENDING");
   }, [paperHistory]);
 
+  const [pendingCancel, setPendingCancel] = useState<{ orderId: string; symbol: string } | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
   // Actions
-  const handleCancelOrder = async (orderId: string, symbol: string) => {
-    if (!confirm("Are you sure you want to cancel this pending limit order?")) return;
-    try {
-      await paperTradingApi.cancelOrder(orderId, symbol);
-      void loadPortfolioData();
-    } catch (e) {
-      alert("Failed to cancel order: " + (e instanceof Error ? e.message : e));
-    }
+  const executeCancelOrder = async (orderId: string, symbol: string) => {
+    const previousStatus = paperHistory.find((o) => o.id === orderId)?.status ?? "PENDING";
+    setPendingCancel(null);
+    await runOptimistic({
+      snapshot: () => previousStatus,
+      apply: () =>
+        setPaperHistory((prev) =>
+          optimisticUpdateById(prev, orderId, { status: "CANCELLED" })
+        ),
+      commit: () => paperTradingApi.cancelOrder(orderId, symbol),
+      rollback: (prevStatus) =>
+        setPaperHistory((prev) =>
+          optimisticUpdateById(prev, orderId, { status: prevStatus })
+        ),
+      onSuccess: () => {
+        useToastStore.getState().pushToast({
+          title: "Order cancelled",
+          message: `Cancelled pending limit order for ${symbol}.`,
+          tone: "success",
+        });
+        void loadPortfolioData();
+      },
+      onError: (e) => {
+        useToastStore.getState().pushToast({
+          title: "Failed to cancel order",
+          message: e instanceof Error ? e.message : String(e),
+          tone: "error",
+        });
+      },
+    });
   };
 
-  const handleResetWallet = async () => {
-    if (!confirm("Are you sure you want to reset your paper trading account? All open positions will be closed and balance reset to ₹1,00,000.")) return;
+  const executeResetWallet = async () => {
+    setConfirmResetOpen(false);
     try {
       setLoading(true);
       await paperTradingApi.resetWallet();
+      useToastStore.getState().pushToast({
+        title: "Paper wallet reset",
+        message: "Open positions were closed and balance reset to ₹1,00,000.",
+        tone: "success",
+      });
       await loadPortfolioData();
     } catch (e) {
-      alert("Failed to reset wallet: " + (e instanceof Error ? e.message : e));
+      useToastStore.getState().pushToast({
+        title: "Failed to reset wallet",
+        message: e instanceof Error ? e.message : String(e),
+        tone: "error",
+      });
     } finally {
       setLoading(false);
     }
   };
 
-  // UI calculations
-  const cash = tradingMode === "PAPER" ? paperPnl.cash_balance : liveCash;
+  const handleCancelOrder = (orderId: string, symbol: string) => {
+    setPendingCancel({ orderId, symbol });
+  };
+
+  const handleResetWallet = () => {
+    setConfirmResetOpen(true);
+  };
+
+  // UI calculations — total_holdings_value / live market value already includes unrealized P&L
+  const cash = tradingMode === "PAPER" ? (paperPnl?.cash_balance ?? null) : liveCash;
   const unrealizedPnl = tradingMode === "PAPER" ? totalPaperUnrealizedPnl : totalLiveUnrealizedPnl;
-  const realizedPnl = tradingMode === "PAPER" ? paperPnl.realized_pnl : 0;
-  const totalAssets = cash + unrealizedPnl + (tradingMode === "PAPER" ? paperPnl.total_holdings_value : 0);
+  const realizedPnl = tradingMode === "PAPER" ? (paperPnl?.realized_pnl ?? 0) : 0;
+  const livePaperHoldingsValue = useMemo(
+    () => computedPaperPositions.reduce((sum, pos) => sum + Number(pos.quantity ?? 0) * Number(pos.current_price ?? 0), 0),
+    [computedPaperPositions],
+  );
+  const liveBrokerHoldingsValue = useMemo(
+    () => computedLiveHoldings.reduce((sum, h) => sum + Number(h.quantity ?? 0) * Number(h.ltp ?? 0), 0),
+    [computedLiveHoldings],
+  );
+  const totalAssets =
+    cash === null
+      ? null
+      : cash + (tradingMode === "PAPER" ? livePaperHoldingsValue : liveBrokerHoldingsValue);
 
   return (
     <div className="flex flex-col gap-3 w-full text-xs">
@@ -162,7 +213,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
         <div className="rounded border border-[var(--nq-border)] glass-panel glow-hover fade-in p-2" style={{ animationDelay: '50ms' }}>
           <p className="text-[8px] uppercase tracking-wider text-[var(--nq-text-muted)] font-semibold">Available Cash</p>
-          <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">₹{safeFormat(cash, 2)}</p>
+          <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">{cash !== null ? `₹${safeFormat(cash, 2)}` : "--"}</p>
         </div>
         <div className="rounded border border-[var(--nq-border)] glass-panel glow-hover fade-in p-2" style={{ animationDelay: '100ms' }}>
           <p className="text-[8px] uppercase tracking-wider text-[var(--nq-text-muted)] font-semibold">Unrealized MTM P&L</p>
@@ -179,7 +230,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
         <div className="relative rounded border border-[var(--nq-border)] glass-panel glow-hover fade-in p-2 flex justify-between items-center pr-3" style={{ animationDelay: '200ms' }}>
           <div>
             <p className="text-[8px] uppercase tracking-wider text-[var(--nq-text-muted)] font-semibold">Total Account Value</p>
-            <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">₹{safeFormat(totalAssets, 2)}</p>
+            <p className="text-xs font-bold font-mono text-[var(--nq-text-primary)]">{totalAssets !== null ? `₹${safeFormat(totalAssets, 2)}` : "--"}</p>
           </div>
           {tradingMode === "PAPER" && (
             <button
@@ -230,7 +281,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
       {/* Tab Panels */}
       <div className="min-h-[140px] max-h-[220px] overflow-y-auto overflow-x-auto ds-scrollable pr-1">
         {loading ? (
-          <div className="py-8 text-center text-[var(--nq-text-secondary)] animate-pulse">Syncing trading account data...</div>
+          <SkeletonTable rows={3} columns={5} label="Syncing trading account data" />
         ) : (
           <>
             {/* Open Positions Panel */}
@@ -251,8 +302,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   {tradingMode === "PAPER" ? (
                     computedPaperPositions.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No open simulated positions. Submit an order from the right panel to execute.
+                        <td colSpan={7} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No open simulated positions"
+                            description="Submit a paper order from the AI Signal panel to open a position."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -278,8 +333,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   ) : (
                     computedLiveHoldings.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No open live positions in the MongoDB model database.
+                        <td colSpan={7} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No open live positions"
+                            description="Live holdings will appear here once synced with a connected broker."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -325,8 +384,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   {tradingMode === "PAPER" ? (
                     pendingPaperOrders.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No pending limit orders in paper book.
+                        <td colSpan={9} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No pending limit orders"
+                            description="Unfilled limit orders will appear here with instant cancel controls."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -348,6 +411,7 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                             </td>
                             <td className="py-2 text-center">
                               <button
+                                type="button"
                                 onClick={() => handleCancelOrder(ord.id, ord.symbol)}
                                 className="rounded bg-[rgba(255,59,92,0.15)] text-[#FF3B5C] border border-[#FF3B5C]/35 px-2 py-2 md:py-0.5 min-h-[44px] md:min-h-0 text-[9px] font-bold uppercase hover:bg-[rgba(255,59,92,0.25)] transition"
                               >
@@ -361,8 +425,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   ) : (
                     sessionOrders.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No pending orders placed in this live session.
+                        <td colSpan={9} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No pending live orders"
+                            description="Orders placed in this live session will appear here."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -412,8 +480,12 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
                   {tradingMode === "PAPER" ? (
                     finishedPaperTrades.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-6 text-center text-[var(--nq-text-muted)] italic">
-                          No filled or cancelled history.
+                        <td colSpan={9} className="py-3">
+                          <ListEmptyState
+                            compact
+                            title="No trade history yet"
+                            description="Filled, cancelled, and rejected paper orders will appear here."
+                          />
                         </td>
                       </tr>
                     ) : (
@@ -455,6 +527,36 @@ export default function PortfolioTab({ symbol }: PortfolioTabProps): JSX.Element
           </>
         )}
       </div>
+      <ConfirmDialog
+        open={pendingCancel !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingCancel(null);
+        }}
+        title="Cancel pending order?"
+        description={
+          pendingCancel
+            ? `This will cancel your pending limit order for ${pendingCancel.symbol}.`
+            : undefined
+        }
+        confirmLabel="Cancel order"
+        cancelLabel="Keep order"
+        variant="destructive"
+        onConfirm={() => {
+          if (pendingCancel) {
+            return executeCancelOrder(pendingCancel.orderId, pendingCancel.symbol);
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={confirmResetOpen}
+        onOpenChange={setConfirmResetOpen}
+        title="Reset paper trading wallet?"
+        description="All open simulated positions will be closed and your paper balance reset to ₹1,00,000."
+        confirmLabel="Reset wallet"
+        cancelLabel="Keep positions"
+        variant="destructive"
+        onConfirm={executeResetWallet}
+      />
     </div>
   );
 }

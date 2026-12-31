@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "@/i18n/navigation";
 import { contractsApi } from "@/lib/contracts-api";
 import { Button, Input } from "@neuroquant/ui";
 import { AuthGuard } from "@/components/auth/AuthGuard";
+
+const MAX_POLL_ATTEMPTS = 48;
+const POLL_INTERVAL_MS = 2500;
 
 const STRATEGY_OPTIONS = [
   { value: "ensemble", label: "Ensemble (platform AI signals)" },
@@ -40,7 +43,10 @@ function BacktestLabPage(): JSX.Element {
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [timedOut, setTimedOut] = useState<boolean>(false);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef<boolean>(true);
 
   const stopPolling = useCallback(() => {
     if (pollTimer.current) {
@@ -49,19 +55,36 @@ function BacktestLabPage(): JSX.Element {
     }
   }, []);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopPolling();
+    };
+  }, [stopPolling]);
+
   const pollStatus = useCallback(
-    (jobId: string) => {
+    (jobId: string, attempt = 0) => {
       contractsApi
         .getBacktestStatus(jobId)
         .then((status) => {
+          if (!mountedRef.current) return;
           if (status.status === "DONE" || status.status === "COMPLETED" || status.status === "SUCCESS") {
             setStatusText("Done. Loading results...");
+            setTimedOut(false);
             router.push(`/backtest-lab/results/${jobId}`);
             return;
           }
           if (status.status === "FAILED") {
             setSubmitting(false);
+            setTimedOut(false);
             setError(status.error_message || "Backtest job failed.");
+            return;
+          }
+          if (attempt + 1 >= MAX_POLL_ATTEMPTS) {
+            setSubmitting(false);
+            setTimedOut(true);
+            setError("Polling timed out while waiting for the backtest job to finish.");
             return;
           }
           setStatusText(
@@ -69,9 +92,10 @@ function BacktestLabPage(): JSX.Element {
               typeof status.progress_pct === "number" ? ` — ${status.progress_pct}%` : ""
             }`,
           );
-          pollTimer.current = setTimeout(() => pollStatus(jobId), 2500);
+          pollTimer.current = setTimeout(() => pollStatus(jobId, attempt + 1), POLL_INTERVAL_MS);
         })
         .catch((pollError) => {
+          if (!mountedRef.current) return;
           setSubmitting(false);
           setError(
             pollError instanceof Error ? pollError.message : "Failed to check job status.",
@@ -109,8 +133,10 @@ function BacktestLabPage(): JSX.Element {
           end_date: endDate,
           initial_capital: capital,
         });
+        setActiveJobId(run.job_id);
+        setTimedOut(false);
         setStatusText(`Job ${run.job_id} — ${run.status}`);
-        pollStatus(run.job_id);
+        pollStatus(run.job_id, 0);
       } catch (submitError) {
         setSubmitting(false);
         setError(
@@ -214,7 +240,24 @@ function BacktestLabPage(): JSX.Element {
           <p className="mt-4 text-sm text-[var(--nq-text-secondary)]">{statusText}</p>
         ) : null}
         {error ? (
-          <p className="mt-4 text-sm text-[var(--nq-accent-red)]">{error}</p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <p className="text-sm text-[var(--nq-accent-red)]">{error}</p>
+            {timedOut && activeJobId ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSubmitting(true);
+                  setTimedOut(false);
+                  setError(null);
+                  pollStatus(activeJobId, 0);
+                }}
+              >
+                Check status again
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </section>
     </main>
