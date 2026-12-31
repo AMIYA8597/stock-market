@@ -525,3 +525,43 @@ async def test_redis_client_reads_redis_url_lazily(monkeypatch):
         state.client = orig_client
         state.fallback_until_mono = orig_until
 
+
+def test_k8s_network_policies_allow_ingress_and_prometheus_scrape():
+    import yaml
+
+    netpol_path = REPO_ROOT / "infrastructure" / "k8s" / "network-policies.yaml"
+    docs = list(yaml.safe_load_all(netpol_path.read_text(encoding="utf-8")))
+    by_name = {d["metadata"]["name"]: d for d in docs if d}
+
+    # Backend must allow both Prometheus scrape AND Ingress/frontend traffic on 7860
+    assert "backend-allow-prometheus-scrape" in by_name
+    assert "backend-allow-ingress-and-frontend" in by_name
+    assert "workers-allow-prometheus-scrape" in by_name
+
+    ingress_pol = by_name["backend-allow-ingress-and-frontend"]
+    ingress_ports = [p["port"] for rule in ingress_pol["spec"]["ingress"] for p in rule["ports"]]
+    assert 7860 in ingress_ports
+    sources = ingress_pol["spec"]["ingress"][0]["from"]
+    assert any(
+        s.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
+        == "ingress-nginx"
+        for s in sources
+    )
+    assert any(
+        s.get("podSelector", {}).get("matchLabels", {}).get("app") == "frontend" for s in sources
+    )
+
+    prom_backend_ports = [
+        p["port"]
+        for rule in by_name["backend-allow-prometheus-scrape"]["spec"]["ingress"]
+        for p in rule["ports"]
+    ]
+    assert 7860 in prom_backend_ports
+
+    prom_worker_ports = [
+        p["port"]
+        for rule in by_name["workers-allow-prometheus-scrape"]["spec"]["ingress"]
+        for p in rule["ports"]
+    ]
+    assert 9100 in prom_worker_ports
+

@@ -262,7 +262,7 @@ def mark_process_dead(pid: int | None = None) -> None:
     if _multiprocess_dir() is None:
         return
     try:
-        _prom_multiprocess.mark_process_dead(pid if pid is not None else os.getpid())
+        _prom_multiprocess.mark_process_dead(pid if pid is not None else os.getpid())  # type: ignore[no-untyped-call]
     except Exception:
         pass
 
@@ -276,7 +276,7 @@ def render_metrics() -> bytes:
     _sync_live_gauges()
     if _multiprocess_dir() is not None:
         mp_registry = CollectorRegistry(auto_describe=True)
-        _prom_multiprocess.MultiProcessCollector(mp_registry)
+        _prom_multiprocess.MultiProcessCollector(mp_registry)  # type: ignore[no-untyped-call]
         return bytes(generate_latest(mp_registry))
     return bytes(generate_latest(METRICS_REGISTRY))
 
@@ -344,14 +344,15 @@ class PrometheusMetricsMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: Callable[..., Any]) -> Response:
         if not self._enabled or request.url.path == "/metrics":
-            return await call_next(request)
+            passthrough: Response = await call_next(request)
+            return passthrough
 
         method = request.method.upper()
         start = time.perf_counter()
         HTTP_REQUESTS_IN_FLIGHT.inc()
         status_code = 500
         try:
-            response = await call_next(request)
+            response: Response = await call_next(request)
             status_code = response.status_code
             return response
         finally:

@@ -39,12 +39,12 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
             return {"status": "error", "message": "Instrument not found"}
 
         # 1. Fetch OHLCV data
-        result = await session.execute(
+        ohlcv_res = await session.execute(
             select(OHLCV)
             .where(OHLCV.instrument_id == instrument.id, OHLCV.interval == "1d")
             .order_by(OHLCV.timestamp.asc())
         )
-        ohlcv_records = result.scalars().all()
+        ohlcv_records = ohlcv_res.scalars().all()
 
         if not ohlcv_records:
             logger.warning(f"No OHLCV data for {symbol}")
@@ -68,12 +68,12 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
         # 1.5 Fetch Sentiment Data
         from sqlalchemy import or_
 
-        result = await session.execute(
+        news_res = await session.execute(
             select(NewsSentiment).where(
                 or_(NewsSentiment.symbol_id == instrument.id, NewsSentiment.symbol_id.is_(None))
             )
         )
-        news_records = result.scalars().all()
+        news_records = news_res.scalars().all()
 
         sentiment_rows = []
         for n in news_records:
@@ -161,10 +161,10 @@ async def _build_feature_vectors_async(symbol: str) -> dict[str, Any]:
         # 1.6 Fetch Regime Data
         from app.models.regime_states import RegimeState
 
-        result = await session.execute(
+        regime_res = await session.execute(
             select(RegimeState).where(RegimeState.symbol_id == instrument.id)
         )
-        regimes = result.scalars().all()
+        regimes = regime_res.scalars().all()
 
         regime_rows = []
         for r in regimes:

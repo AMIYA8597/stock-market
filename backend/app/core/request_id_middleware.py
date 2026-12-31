@@ -67,7 +67,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
                 },
                 parent_traceparent=request.headers.get("traceparent"),
             ) as span:
-                response = await call_next(request)
+                response: Response = await call_next(request)
                 span.set_attribute("http.status_code", response.status_code)
                 if response.status_code >= 500:
                     span.set_status_error(f"HTTP {response.status_code}")

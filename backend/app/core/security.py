@@ -348,10 +348,10 @@ async def get_current_context(
         import hashlib
 
         presented_hash = hashlib.sha256(api_key.encode()).hexdigest()
-        result = await db.execute(
+        api_key_res = await db.execute(
             select(ApiKey).where(ApiKey.key_hash == presented_hash, ApiKey.status == "active")
         )
-        api_key_record = result.scalars().first()
+        api_key_record = api_key_res.scalars().first()
         if not api_key_record:
             raise HTTPException(status_code=401, detail="Invalid API Key")
         if api_key_record.expires_at is not None:
@@ -466,13 +466,13 @@ async def get_current_context(
 
         # In a real flow, we map `sub` (auth_id) to our internal User
         try:
-            result = await db.execute(select(User).where(User.auth_id == sub))
+            user_res = await db.execute(select(User).where(User.auth_id == sub))
         except Exception as exc:
             logger.error("DB query for user by auth_id failed: %s", exc, exc_info=True)
             raise HTTPException(
                 status_code=500, detail="Database error during authentication"
             ) from exc
-        user = result.scalars().first()
+        user = user_res.scalars().first()
         if not user:
             # A valid Supabase-signed token proves this account is real and
             # confirmed - so a missing local row means our own /auth/register
@@ -503,8 +503,8 @@ async def get_current_context(
                 await db.rollback()
                 # Lost a race with a concurrent request provisioning the same
                 # user; re-fetch rather than surface a spurious 500.
-                result = await db.execute(select(User).where(User.auth_id == sub))
-                user = result.scalars().first()
+                user_res = await db.execute(select(User).where(User.auth_id == sub))
+                user = user_res.scalars().first()
                 if not user:
                     raise HTTPException(status_code=401, detail="User profile not found")
 
