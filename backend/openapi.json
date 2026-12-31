@@ -6130,7 +6130,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Complete Onboarding Api V1 Onboarding Post"
+                }
               }
             }
           },
