@@ -11,7 +11,7 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Request, Response
 from prometheus_client import (
@@ -262,7 +262,7 @@ def mark_process_dead(pid: int | None = None) -> None:
     if _multiprocess_dir() is None:
         return
     try:
-        _prom_multiprocess.mark_process_dead(pid if pid is not None else os.getpid())  # type: ignore[no-untyped-call]
+        cast(Any, _prom_multiprocess).mark_process_dead(pid if pid is not None else os.getpid())
     except Exception:
         pass
 
@@ -276,7 +276,7 @@ def render_metrics() -> bytes:
     _sync_live_gauges()
     if _multiprocess_dir() is not None:
         mp_registry = CollectorRegistry(auto_describe=True)
-        _prom_multiprocess.MultiProcessCollector(mp_registry)  # type: ignore[no-untyped-call]
+        cast(Any, _prom_multiprocess).MultiProcessCollector(mp_registry)
         return bytes(generate_latest(mp_registry))
     return bytes(generate_latest(METRICS_REGISTRY))
 
