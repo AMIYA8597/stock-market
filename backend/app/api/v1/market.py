@@ -5,12 +5,15 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import CacheKey, CacheTTL, get_or_set
 from app.core.dependencies import get_rate_limiter
+from app.core.regime import REGIME_LABELS as _REGIME_LABELS
 from app.core.security import RequestContext, get_current_context
 from app.database.connection import get_db
 from app.models.market import OHLCV, Exchange, Instrument, InstrumentAlias, QuoteSnapshot
@@ -34,8 +37,6 @@ from app.schemas.market import (
 )
 from app.services.market_data_service import MarketDataService
 from app.services.market_status import MarketStatusService
-
-_REGIME_LABELS = {0: "sideways", 1: "bull", 2: "bear", 3: "crisis"}
 
 
 async def _latest_regime_label(db: AsyncSession, instrument_id) -> str:
@@ -294,6 +295,7 @@ async def get_history(
                     & (OHLCV.timestamp >= start_time)
                 )
                 .order_by(OHLCV.timestamp.asc())
+                .limit(5000)
             )
             bars_data = list(result.scalars().all())
     except Exception as exc:
@@ -322,7 +324,10 @@ async def get_history(
 
     # Fallback: DB has no data — try full provider chain (Upstox → Stooq → yfinance)
     try:
-        raw = await MarketDataService.get_history(norm, interval, effective_period)
+        raw = await asyncio.wait_for(
+            MarketDataService.get_history(norm, interval, effective_period),
+            timeout=8.0,
+        )
         if not raw:
             raise HTTPException(
                 status_code=404, detail=f"No historical data available for {symbol}"
@@ -357,188 +362,16 @@ async def get_history(
 
 @router.get("/indices", response_model=IndicesResponse)
 async def get_indices(db: AsyncSession = Depends(get_db)) -> IndicesResponse:
-    indices: list[IndexData] = []
-    try:
-        latest_quote_sub = (
-            select(
-                QuoteSnapshot.instrument_id,
-                QuoteSnapshot.price,
-                QuoteSnapshot.change,
-                QuoteSnapshot.change_pct,
-                QuoteSnapshot.observed_at,
-            )
-            .distinct(QuoteSnapshot.instrument_id)
-            .order_by(QuoteSnapshot.instrument_id, QuoteSnapshot.observed_at.desc())
-            .subquery()
-        )
-        stmt = (
-            select(Instrument, latest_quote_sub)
-            .join(latest_quote_sub, latest_quote_sub.c.instrument_id == Instrument.id)
-            .where(Instrument.asset_class == "INDEX", Instrument.is_active)
-        )
-        rows = (await db.execute(stmt)).all()
-        for r in rows:
-            inst = r.Instrument
-            if r.observed_at and (datetime.now(UTC) - r.observed_at) <= timedelta(minutes=15):
-                indices.append(
-                    IndexData(
-                        name=inst.display_name or inst.canonical_symbol,
-                        ticker=inst.canonical_symbol,
-                        value=Decimal(str(r.price or 0)),
-                        change=Decimal(str(r.change or 0)),
-                        change_pct=Decimal(str(r.change_pct or 0)),
-                        regime_state="unknown",
-                        timestamp=r.observed_at,
-                    )
-                )
-    except Exception as exc:
-        logger.warning("DB query for indices failed, using live fallback: %s", exc)
+    async def _load() -> dict:
+        indices: list[IndexData] = []
         try:
-            await db.rollback()
-        except Exception:
-            pass
-
-    # Fallback: if DB has no fresh indices, batch-fetch concurrently via MarketDataService
-    if not indices:
-        yf_indices = MarketDataService.NSE_INDICES
-        syms = [sym for sym, _ in yf_indices]
-        batch = await MarketDataService.get_batch_quotes(syms)
-        now_utc = datetime.now(UTC)
-        for yf_sym, name in yf_indices:
-            q = batch.get(yf_sym)
-            if q and q.get("price", 0) > 0:
-                indices.append(
-                    IndexData(
-                        name=name,
-                        ticker=yf_sym,
-                        value=Decimal(str(q["price"])),
-                        change=Decimal(str(q.get("change", 0))),
-                        change_pct=Decimal(str(q.get("change_pct", 0))),
-                        regime_state="unknown",
-                        timestamp=now_utc,
-                    )
-                )
-
-    return IndicesResponse(indices=indices)
-
-
-@router.get("/movers", response_model=MoversResponse)
-async def get_movers(
-    exchange: str = Query("NSE"),
-    type: str = Query("gainers", pattern="^(gainers|losers|volume|momentum)$"),
-    db: AsyncSession = Depends(get_db),
-) -> MoversResponse:
-    assets: list[MoverData] = []
-    try:
-        exch_res = await db.execute(select(Exchange).where(Exchange.code == exchange))
-        exch = exch_res.scalars().first()
-        if exch:
-            latest_quote_per_instrument = (
+            latest_quote_sub = (
                 select(
                     QuoteSnapshot.instrument_id,
                     QuoteSnapshot.price,
                     QuoteSnapshot.change,
                     QuoteSnapshot.change_pct,
-                    QuoteSnapshot.volume,
-                )
-                .distinct(QuoteSnapshot.instrument_id)
-                .order_by(QuoteSnapshot.instrument_id, QuoteSnapshot.observed_at.desc())
-                .subquery()
-            )
-
-            order_col = {
-                "gainers": latest_quote_per_instrument.c.change_pct.desc(),
-                "losers": latest_quote_per_instrument.c.change_pct.asc(),
-                "volume": latest_quote_per_instrument.c.volume.desc(),
-                "momentum": latest_quote_per_instrument.c.change_pct.desc(),
-            }[type]
-
-            stmt = (
-                select(Instrument, latest_quote_per_instrument)
-                .join(
-                    latest_quote_per_instrument,
-                    latest_quote_per_instrument.c.instrument_id == Instrument.id,
-                )
-                .where(Instrument.exchange_id == exch.id, Instrument.is_active)
-                .order_by(order_col)
-                .limit(25)
-            )
-            rows = (await db.execute(stmt)).all()
-            for r in rows:
-                inst = r.Instrument
-                assets.append(
-                    MoverData(
-                        ticker=inst.canonical_symbol,
-                        name=inst.display_name or inst.canonical_symbol,
-                        exchange=exchange,
-                        price=Decimal(str(r.price or 0)),
-                        change_pct=Decimal(str(r.change_pct or 0)),
-                        volume=Decimal(str(r.volume or 0)),
-                        signal_direction="neutral",
-                        signal_confidence=0.5,
-                        rank=len(assets) + 1,
-                    )
-                )
-    except Exception as exc:
-        logger.warning("DB movers lookup failed, using live fallback: %s", exc)
-        try:
-            await db.rollback()
-        except Exception:
-            pass
-
-    # Fallback: if DB has no movers, batch-fetch Nifty50 stocks via MarketDataService
-    if not assets:
-        all_symbols = list(MarketDataService.NSE_NIFTY50)
-        batch_quotes = await MarketDataService.get_batch_quotes(all_symbols)
-        for sym in all_symbols:
-            q = batch_quotes.get(sym)
-            if isinstance(q, dict) and q.get("price", 0) > 0:
-                assets.append(
-                    MoverData(
-                        ticker=sym,
-                        name=q.get("name", sym),
-                        exchange=exchange,
-                        price=Decimal(str(q["price"])),
-                        change_pct=Decimal(str(q.get("change_pct", 0))),
-                        volume=Decimal(str(q.get("volume", 0))),
-                        signal_direction="neutral",
-                        signal_confidence=0.0,
-                        rank=len(assets) + 1,
-                    )
-                )
-
-        if type == "losers":
-            assets.sort(key=lambda a: float(a.change_pct))
-        elif type == "volume":
-            assets.sort(key=lambda a: float(a.volume), reverse=True)
-        elif type == "gainers" or type == "momentum":
-            assets.sort(key=lambda a: float(a.change_pct), reverse=True)
-        assets = assets[:25]
-        for i, a in enumerate(assets):
-            a.rank = i + 1
-
-    return MoversResponse(
-        assets=assets, exchange=exchange, type=type, generated_at=datetime.now(UTC)
-    )
-
-
-@router.get("/heatmap", response_model=HeatmapResponse)
-async def get_heatmap(
-    exchange: str = Query("NSE"),
-    metric: str = Query("return_1d", pattern="^(return_1d|return_5d|volume_surge)$"),
-    db: AsyncSession = Depends(get_db),
-) -> HeatmapResponse:
-    sectors: dict[str, list[SectorNode]] = {}
-    try:
-        exch_res = await db.execute(select(Exchange).where(Exchange.code == exchange))
-        exch = exch_res.scalars().first()
-        if exch:
-            latest_quote_sub = (
-                select(
-                    QuoteSnapshot.instrument_id,
-                    QuoteSnapshot.price,
-                    QuoteSnapshot.change_pct,
-                    QuoteSnapshot.volume,
+                    QuoteSnapshot.observed_at,
                 )
                 .distinct(QuoteSnapshot.instrument_id)
                 .order_by(QuoteSnapshot.instrument_id, QuoteSnapshot.observed_at.desc())
@@ -547,93 +380,296 @@ async def get_heatmap(
             stmt = (
                 select(Instrument, latest_quote_sub)
                 .join(latest_quote_sub, latest_quote_sub.c.instrument_id == Instrument.id)
-                .where(Instrument.exchange_id == exch.id, Instrument.is_active)
+                .where(Instrument.asset_class == "INDEX", Instrument.is_active)
             )
             rows = (await db.execute(stmt)).all()
             for r in rows:
                 inst = r.Instrument
-                segment = inst.market_segment or "UNCLASSIFIED"
-                metric_value = r.change_pct if metric != "volume_surge" else r.volume
-                sectors.setdefault(segment, []).append(
-                    SectorNode(
-                        ticker=inst.canonical_symbol,
-                        name=inst.display_name or inst.canonical_symbol,
-                        value=Decimal(str(r.price or 0)),
-                        metric_value=Decimal(str(metric_value or 0)),
+                if r.observed_at and (datetime.now(UTC) - r.observed_at) <= timedelta(minutes=15):
+                    indices.append(
+                        IndexData(
+                            name=inst.display_name or inst.canonical_symbol,
+                            ticker=inst.canonical_symbol,
+                            value=Decimal(str(r.price or 0)),
+                            change=Decimal(str(r.change or 0)),
+                            change_pct=Decimal(str(r.change_pct or 0)),
+                            regime_state="unknown",
+                            timestamp=r.observed_at,
+                        )
                     )
-                )
-    except Exception as exc:
-        logger.warning("DB heatmap lookup failed, using live fallback: %s", exc)
-        try:
-            await db.rollback()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("DB query for indices failed, using live fallback: %s", exc)
+            try:
+                await db.rollback()
+            except Exception:
+                pass
 
-    # Fallback: if DB has no quote snapshots, build heatmap from Nifty50 batch quotes
-    if not sectors:
-        sector_map = {
-            "Energy": ["RELIANCE", "ONGC", "BPCL", "IOC", "GAIL"],
-            "IT": ["TCS", "INFY", "WIPRO", "HCLTECH", "TECHM"],
-            "Financials": [
-                "HDFCBANK",
-                "ICICIBANK",
-                "SBIN",
-                "AXISBANK",
-                "KOTAKBANK",
-                "BAJFINANCE",
-                "BAJAJFINSV",
-                "INDUSINDBK",
-            ],
-            "Consumer": ["HINDUNILVR", "ITC", "NESTLEIND", "BRITANNIA", "TATACONSUM", "TITAN"],
-            "Pharma": ["SUNPHARMA", "DRREDDY", "CIPLA", "DIVISLAB"],
-            "Auto": ["MARUTI", "TATAMOTORS", "M&M", "BAJAJ-AUTO", "HEROMOTOCO", "EICHERMOT"],
-            "Metals": ["TATASTEEL", "JSWSTEEL", "HINDALCO", "COALINDIA"],
-            "Infra": ["LT", "ULTRACEMCO", "GRASIM", "SHREECEM", "ADANIENT", "ADANIPORTS"],
-            "Power": ["NTPC", "POWERGRID"],
-            "Telecom": ["BHARTIARTL"],
-            "Insurance": ["SBILIFE", "HDFCLIFE"],
-            "Healthcare": ["APOLLOHOSP"],
-            "Others": ["ASIANPAINT", "TRENT"],
-        }
-
-        all_syms = [s for syms in sector_map.values() for s in syms]
-        batch_quotes = await MarketDataService.get_batch_quotes(all_syms)
-        for sector_name, sector_syms in sector_map.items():
-            for sym in sector_syms:
-                q = batch_quotes.get(sym)
+        # Fallback: if DB has no fresh indices, batch-fetch concurrently via MarketDataService
+        if not indices:
+            yf_indices = MarketDataService.NSE_INDICES
+            syms = [sym for sym, _ in yf_indices]
+            batch = await MarketDataService.get_batch_quotes(syms)
+            now_utc = datetime.now(UTC)
+            for yf_sym, name in yf_indices:
+                q = batch.get(yf_sym)
                 if q and q.get("price", 0) > 0:
-                    metric_value = (
-                        q.get("change_pct", 0) if metric != "volume_surge" else q.get("volume", 0)
-                    )
-                    sectors.setdefault(sector_name, []).append(
-                        SectorNode(
-                            ticker=sym,
-                            name=sym,
+                    indices.append(
+                        IndexData(
+                            name=name,
+                            ticker=yf_sym,
                             value=Decimal(str(q["price"])),
-                            metric_value=Decimal(str(metric_value)),
+                            change=Decimal(str(q.get("change", 0))),
+                            change_pct=Decimal(str(q.get("change_pct", 0))),
+                            regime_state="unknown",
+                            timestamp=now_utc,
                         )
                     )
 
-    return HeatmapResponse(
-        exchange=exchange, metric=metric, sectors=sectors, generated_at=datetime.now(UTC)
+        return IndicesResponse(indices=indices).model_dump(mode="json")
+
+    data = await get_or_set(
+        CacheKey.market_indices(),
+        _load,
+        CacheTTL.MARKET_INDICES,
+        should_cache=lambda payload: bool(payload.get("indices")),
     )
+    return IndicesResponse.model_validate(data)
+
+
+@router.get("/movers", response_model=MoversResponse)
+async def get_movers(
+    exchange: str = Query("NSE", pattern="^[A-Za-z0-9_]{1,16}$"),
+    type: str = Query("gainers", pattern="^(gainers|losers|volume|momentum)$"),
+    db: AsyncSession = Depends(get_db),
+) -> MoversResponse:
+    async def _load() -> dict:
+        assets: list[MoverData] = []
+        try:
+            exch_res = await db.execute(select(Exchange).where(Exchange.code == exchange))
+            exch = exch_res.scalars().first()
+            if exch:
+                latest_quote_per_instrument = (
+                    select(
+                        QuoteSnapshot.instrument_id,
+                        QuoteSnapshot.price,
+                        QuoteSnapshot.change,
+                        QuoteSnapshot.change_pct,
+                        QuoteSnapshot.volume,
+                    )
+                    .distinct(QuoteSnapshot.instrument_id)
+                    .order_by(QuoteSnapshot.instrument_id, QuoteSnapshot.observed_at.desc())
+                    .subquery()
+                )
+
+                order_col = {
+                    "gainers": latest_quote_per_instrument.c.change_pct.desc(),
+                    "losers": latest_quote_per_instrument.c.change_pct.asc(),
+                    "volume": latest_quote_per_instrument.c.volume.desc(),
+                    "momentum": latest_quote_per_instrument.c.change_pct.desc(),
+                }[type]
+
+                stmt = (
+                    select(Instrument, latest_quote_per_instrument)
+                    .join(
+                        latest_quote_per_instrument,
+                        latest_quote_per_instrument.c.instrument_id == Instrument.id,
+                    )
+                    .where(Instrument.exchange_id == exch.id, Instrument.is_active)
+                    .order_by(order_col)
+                    .limit(25)
+                )
+                rows = (await db.execute(stmt)).all()
+                for r in rows:
+                    inst = r.Instrument
+                    assets.append(
+                        MoverData(
+                            ticker=inst.canonical_symbol,
+                            name=inst.display_name or inst.canonical_symbol,
+                            exchange=exchange,
+                            price=Decimal(str(r.price or 0)),
+                            change_pct=Decimal(str(r.change_pct or 0)),
+                            volume=Decimal(str(r.volume or 0)),
+                            signal_direction="neutral",
+                            signal_confidence=0.0,
+                            rank=len(assets) + 1,
+                        )
+                    )
+        except Exception as exc:
+            logger.warning("DB movers lookup failed, using live fallback: %s", exc)
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+
+        # Fallback: if DB has no movers, batch-fetch Nifty50 stocks via MarketDataService
+        if not assets:
+            all_symbols = list(MarketDataService.NSE_NIFTY50)
+            batch_quotes = await MarketDataService.get_batch_quotes(all_symbols)
+            for sym in all_symbols:
+                q = batch_quotes.get(sym)
+                if isinstance(q, dict) and q.get("price", 0) > 0:
+                    assets.append(
+                        MoverData(
+                            ticker=sym,
+                            name=q.get("name", sym),
+                            exchange=exchange,
+                            price=Decimal(str(q["price"])),
+                            change_pct=Decimal(str(q.get("change_pct", 0))),
+                            volume=Decimal(str(q.get("volume", 0))),
+                            signal_direction="neutral",
+                            signal_confidence=0.0,
+                            rank=len(assets) + 1,
+                        )
+                    )
+
+            if type == "losers":
+                assets.sort(key=lambda a: float(a.change_pct))
+            elif type == "volume":
+                assets.sort(key=lambda a: float(a.volume), reverse=True)
+            elif type == "gainers" or type == "momentum":
+                assets.sort(key=lambda a: float(a.change_pct), reverse=True)
+            assets = assets[:25]
+            for i, a in enumerate(assets):
+                a.rank = i + 1
+
+        return MoversResponse(
+            assets=assets, exchange=exchange, type=type, generated_at=datetime.now(UTC)
+        ).model_dump(mode="json")
+
+    data = await get_or_set(
+        CacheKey.market_movers(exchange, type),
+        _load,
+        CacheTTL.MARKET_MOVERS,
+        should_cache=lambda payload: bool(payload.get("assets")),
+    )
+    return MoversResponse.model_validate(data)
+
+
+@router.get("/heatmap", response_model=HeatmapResponse)
+async def get_heatmap(
+    exchange: str = Query("NSE", pattern="^[A-Za-z0-9_]{1,16}$"),
+    metric: str = Query("return_1d", pattern="^(return_1d|return_5d|volume_surge)$"),
+    db: AsyncSession = Depends(get_db),
+) -> HeatmapResponse:
+    async def _load() -> dict:
+        sectors: dict[str, list[SectorNode]] = {}
+        try:
+            exch_res = await db.execute(select(Exchange).where(Exchange.code == exchange))
+            exch = exch_res.scalars().first()
+            if exch:
+                latest_quote_sub = (
+                    select(
+                        QuoteSnapshot.instrument_id,
+                        QuoteSnapshot.price,
+                        QuoteSnapshot.change_pct,
+                        QuoteSnapshot.volume,
+                    )
+                    .distinct(QuoteSnapshot.instrument_id)
+                    .order_by(QuoteSnapshot.instrument_id, QuoteSnapshot.observed_at.desc())
+                    .subquery()
+                )
+                stmt = (
+                    select(Instrument, latest_quote_sub)
+                    .join(latest_quote_sub, latest_quote_sub.c.instrument_id == Instrument.id)
+                    .where(Instrument.exchange_id == exch.id, Instrument.is_active)
+                    .order_by(Instrument.canonical_symbol.asc())
+                    .limit(500)
+                )
+                rows = (await db.execute(stmt)).all()
+                for r in rows:
+                    inst = r.Instrument
+                    segment = inst.market_segment or "UNCLASSIFIED"
+                    metric_value = r.change_pct if metric != "volume_surge" else r.volume
+                    sectors.setdefault(segment, []).append(
+                        SectorNode(
+                            ticker=inst.canonical_symbol,
+                            name=inst.display_name or inst.canonical_symbol,
+                            value=Decimal(str(r.price or 0)),
+                            metric_value=Decimal(str(metric_value or 0)),
+                        )
+                    )
+        except Exception as exc:
+            logger.warning("DB heatmap lookup failed, using live fallback: %s", exc)
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+
+        # Fallback: if DB has no quote snapshots, build heatmap from Nifty50 batch quotes
+        if not sectors:
+            sector_map = {
+                "Energy": ["RELIANCE", "ONGC", "BPCL", "IOC", "GAIL"],
+                "IT": ["TCS", "INFY", "WIPRO", "HCLTECH", "TECHM"],
+                "Financials": [
+                    "HDFCBANK",
+                    "ICICIBANK",
+                    "SBIN",
+                    "AXISBANK",
+                    "KOTAKBANK",
+                    "BAJFINANCE",
+                    "BAJAJFINSV",
+                    "INDUSINDBK",
+                ],
+                "Consumer": ["HINDUNILVR", "ITC", "NESTLEIND", "BRITANNIA", "TATACONSUM", "TITAN"],
+                "Pharma": ["SUNPHARMA", "DRREDDY", "CIPLA", "DIVISLAB"],
+                "Auto": ["MARUTI", "TATAMOTORS", "M&M", "BAJAJ-AUTO", "HEROMOTOCO", "EICHERMOT"],
+                "Metals": ["TATASTEEL", "JSWSTEEL", "HINDALCO", "COALINDIA"],
+                "Infra": ["LT", "ULTRACEMCO", "GRASIM", "SHREECEM", "ADANIENT", "ADANIPORTS"],
+                "Power": ["NTPC", "POWERGRID"],
+                "Telecom": ["BHARTIARTL"],
+                "Insurance": ["SBILIFE", "HDFCLIFE"],
+                "Healthcare": ["APOLLOHOSP"],
+                "Others": ["ASIANPAINT", "TRENT"],
+            }
+
+            all_syms = [s for syms in sector_map.values() for s in syms]
+            batch_quotes = await MarketDataService.get_batch_quotes(all_syms)
+            for sector_name, sector_syms in sector_map.items():
+                for sym in sector_syms:
+                    q = batch_quotes.get(sym)
+                    if q and q.get("price", 0) > 0:
+                        metric_value = (
+                            q.get("change_pct", 0) if metric != "volume_surge" else q.get("volume", 0)
+                        )
+                        sectors.setdefault(sector_name, []).append(
+                            SectorNode(
+                                ticker=sym,
+                                name=sym,
+                                value=Decimal(str(q["price"])),
+                                metric_value=Decimal(str(metric_value)),
+                            )
+                        )
+
+        return HeatmapResponse(
+            exchange=exchange, metric=metric, sectors=sectors, generated_at=datetime.now(UTC)
+        ).model_dump(mode="json")
+
+    data = await get_or_set(
+        CacheKey.market_heatmap(exchange, metric),
+        _load,
+        CacheTTL.MARKET_HEATMAP,
+        should_cache=lambda payload: bool(payload.get("sectors")),
+    )
+    return HeatmapResponse.model_validate(data)
 
 
 @router.get("/search", response_model=SearchResponse)
 async def search_symbols(
     q: str = Query(..., min_length=2, max_length=50),
     db: AsyncSession = Depends(get_db),
+    _rate_limit: None = Depends(get_rate_limiter(requests=60, window=60)),
 ) -> SearchResponse:
     results = []
     try:
-        pattern = f"%{q.strip()}%"
+        escaped_q = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped_q}%"
         stmt = (
             select(Instrument, Exchange.code)
             .outerjoin(Exchange, Exchange.id == Instrument.exchange_id)
             .where(
                 Instrument.is_active,
-                (Instrument.canonical_symbol.ilike(pattern))
-                | (Instrument.display_name.ilike(pattern)),
+                (Instrument.canonical_symbol.ilike(pattern, escape="\\"))
+                | (Instrument.display_name.ilike(pattern, escape="\\")),
             )
             .limit(20)
         )
@@ -731,60 +767,77 @@ _NSE_STATIC_UNIVERSE = [
 
 @router.get("/universe", response_model=UniverseResponse)
 async def get_market_universe(
-    limit: int = Query(default=50, ge=1, le=2000),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db),
 ) -> UniverseResponse:
-    infos = []
-    try:
-        stmt = (
-            select(Instrument, Exchange.code, InstrumentAlias.provider_symbol)
-            .outerjoin(Exchange, Exchange.id == Instrument.exchange_id)
-            .outerjoin(
-                InstrumentAlias,
-                (InstrumentAlias.instrument_id == Instrument.id)
-                & (InstrumentAlias.provider == "yfinance"),
-            )
-            .where(Instrument.is_active, Instrument.is_tradable)
-            .order_by(Instrument.canonical_symbol.asc())
-            .offset(offset)
-            .limit(limit)
-        )
-        rows = (await db.execute(stmt)).all()
-        for inst, exch_code, yf_alias in rows:
-            infos.append(
-                InstrumentInfo(
-                    symbol=inst.canonical_symbol,
-                    displayName=inst.display_name or inst.canonical_symbol,
-                    exchange=exch_code or "NSE",
-                    yfinanceTicker=yf_alias or inst.canonical_symbol,
-                )
-            )
-    except Exception as exc:
-        logger.warning("DB universe query failed, using static NSE universe: %s", exc)
+    async def _load() -> dict:
+        infos = []
         try:
-            await db.rollback()
-        except Exception:
-            pass
-
-    # Fallback: if DB has no instruments, return the well-known NSE universe
-    if not infos:
-        static = _NSE_STATIC_UNIVERSE[offset : offset + limit]
-        infos = [
-            InstrumentInfo(
-                symbol=sym,
-                displayName=name,
-                exchange="NSE",
-                yfinanceTicker=f"{sym}.NS",
+            stmt = (
+                select(Instrument, Exchange.code, InstrumentAlias.provider_symbol)
+                .outerjoin(Exchange, Exchange.id == Instrument.exchange_id)
+                .outerjoin(
+                    InstrumentAlias,
+                    (InstrumentAlias.instrument_id == Instrument.id)
+                    & (InstrumentAlias.provider == "yfinance"),
+                )
+                .where(Instrument.is_active, Instrument.is_tradable)
+                .order_by(Instrument.canonical_symbol.asc())
+                .offset(offset)
+                .limit(limit)
             )
-            for sym, name in static
-        ]
-    return UniverseResponse(instruments=infos, limit=limit, offset=offset)
+            rows = (await db.execute(stmt)).all()
+            for inst, exch_code, yf_alias in rows:
+                infos.append(
+                    InstrumentInfo(
+                        symbol=inst.canonical_symbol,
+                        displayName=inst.display_name or inst.canonical_symbol,
+                        exchange=exch_code or "NSE",
+                        yfinanceTicker=yf_alias or inst.canonical_symbol,
+                    )
+                )
+        except Exception as exc:
+            logger.warning("DB universe query failed, using static NSE universe: %s", exc)
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+
+        # Fallback: if DB has no instruments, return the well-known NSE universe
+        if not infos:
+            static = _NSE_STATIC_UNIVERSE[offset : offset + limit]
+            infos = [
+                InstrumentInfo(
+                    symbol=sym,
+                    displayName=name,
+                    exchange="NSE",
+                    yfinanceTicker=f"{sym}.NS",
+                )
+                for sym, name in static
+            ]
+        return UniverseResponse(instruments=infos, limit=limit, offset=offset).model_dump(mode="json")
+
+    data = await get_or_set(
+        CacheKey.market_universe(limit, offset),
+        _load,
+        CacheTTL.MARKET_UNIVERSE,
+        should_cache=lambda payload: bool(payload.get("instruments")),
+    )
+    return UniverseResponse.model_validate(data)
 
 
 @router.get("/status")
 async def get_market_status() -> dict:
-    return MarketStatusService.get_status()
+    async def _load() -> dict:
+        return dict(MarketStatusService.get_status())
+
+    res: dict = await get_or_set(
+        CacheKey.market_status(),
+        _load,
+        CacheTTL.MARKET_STATUS,
+    )
+    return res
 
 
 @router.get("/providers/health")
@@ -797,69 +850,78 @@ async def get_providers_health() -> dict:
 @router.get("/global-context")
 async def get_global_context(db: AsyncSession = Depends(get_db)) -> dict:
     """Cross-market context (global indices, VIX, FX) for the terminal's macro widget."""
-    context = []
-    try:
-        latest_quote_sub = (
-            select(
-                QuoteSnapshot.instrument_id,
-                QuoteSnapshot.price,
-                QuoteSnapshot.change_pct,
-                QuoteSnapshot.observed_at,
-            )
-            .distinct(QuoteSnapshot.instrument_id)
-            .order_by(QuoteSnapshot.instrument_id, QuoteSnapshot.observed_at.desc())
-            .subquery()
-        )
-        stmt = (
-            select(Instrument, latest_quote_sub)
-            .join(latest_quote_sub, latest_quote_sub.c.instrument_id == Instrument.id)
-            .where(Instrument.asset_class == "INDEX", Instrument.is_active)
-        )
-        rows = (await db.execute(stmt)).all()
-        for r in rows:
-            inst = r.Instrument
-            if r.observed_at:
-                context.append(
-                    {
-                        "ticker": inst.canonical_symbol,
-                        "name": inst.display_name or inst.canonical_symbol,
-                        "value": float(r.price or 0),
-                        "change_pct": float(r.change_pct or 0),
-                        "as_of": r.observed_at.isoformat(),
-                    }
-                )
-    except Exception as exc:
-        logger.warning("DB query for global-context instruments failed: %s", exc)
-        try:
-            await db.rollback()
-        except Exception:
-            pass
 
-    if not context:
-        top_indices = MarketDataService.NSE_INDICES[:6]
+    async def _load() -> dict:
+        context = []
         try:
-            batch = await asyncio.wait_for(
-                MarketDataService.get_batch_quotes([sym for sym, _ in top_indices]),
-                timeout=3.5,
+            latest_quote_sub = (
+                select(
+                    QuoteSnapshot.instrument_id,
+                    QuoteSnapshot.price,
+                    QuoteSnapshot.change_pct,
+                    QuoteSnapshot.observed_at,
+                )
+                .distinct(QuoteSnapshot.instrument_id)
+                .order_by(QuoteSnapshot.instrument_id, QuoteSnapshot.observed_at.desc())
+                .subquery()
             )
-            for yf_sym, name in top_indices:
-                q = batch.get(yf_sym)
-                if q and q.get("price", 0) > 0:
+            stmt = (
+                select(Instrument, latest_quote_sub)
+                .join(latest_quote_sub, latest_quote_sub.c.instrument_id == Instrument.id)
+                .where(Instrument.asset_class == "INDEX", Instrument.is_active)
+            )
+            rows = (await db.execute(stmt)).all()
+            for r in rows:
+                inst = r.Instrument
+                if r.observed_at:
                     context.append(
                         {
-                            "ticker": yf_sym,
-                            "name": name,
-                            "value": float(q["price"]),
-                            "change_pct": float(q.get("change_pct", 0)),
-                            "as_of": q.get("timestamp", datetime.now(UTC).isoformat()),
+                            "ticker": inst.canonical_symbol,
+                            "name": inst.display_name or inst.canonical_symbol,
+                            "value": float(r.price or 0),
+                            "change_pct": float(r.change_pct or 0),
+                            "as_of": r.observed_at.isoformat(),
                         }
                     )
-        except Exception as batch_err:
-            logger.warning("Index fallback fetch failed or timed out: %s", batch_err)
-    return {
-        "status": "ok" if context else "unavailable",  # honesty: allow (conditional on real fetched quotes above)
-        "indices": context,
-    }
+        except Exception as exc:
+            logger.warning("DB query for global-context instruments failed: %s", exc)
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+
+        if not context:
+            top_indices = MarketDataService.NSE_INDICES[:6]
+            try:
+                batch = await asyncio.wait_for(
+                    MarketDataService.get_batch_quotes([sym for sym, _ in top_indices]),
+                    timeout=3.5,
+                )
+                for yf_sym, name in top_indices:
+                    q = batch.get(yf_sym)
+                    if q and q.get("price", 0) > 0:
+                        context.append(
+                            {
+                                "ticker": yf_sym,
+                                "name": name,
+                                "value": float(q["price"]),
+                                "change_pct": float(q.get("change_pct", 0)),
+                                "as_of": q.get("timestamp", datetime.now(UTC).isoformat()),
+                            }
+                        )
+            except Exception as batch_err:
+                logger.warning("Index fallback fetch failed or timed out: %s", batch_err)
+        return {
+            "status": "ok" if context else "unavailable",  # honesty: allow (conditional on real fetched quotes above)
+            "indices": context,
+        }
+
+    return await get_or_set(
+        CacheKey.market_global_context(),
+        _load,
+        CacheTTL.MARKET_GLOBAL_CONTEXT,
+        should_cache=lambda payload: payload.get("status") == "ok" and bool(payload.get("indices")),
+    )
 
 
 @router.get("/zones/{symbol}", tags=["zones"])
@@ -987,29 +1049,32 @@ async def get_patterns(symbol: str):
     }
 
 
-@router.post("/instruments/sync-upstox", tags=["instruments"])
+@router.post("/instruments/sync-upstox", tags=["instruments"], status_code=202)
 async def sync_upstox_instruments(
     force: bool = False,
     ctx: RequestContext = Depends(get_current_context),
 ):
-    """Trigger Upstox NSE+BSE instrument master seed (organization admins only).
+    """Queue Upstox NSE+BSE instrument master sync on the ``ingestion`` worker queue."""
+    from app.core.rbac import Permission, enforce_permission
 
-    Downloads instrument keys from Upstox's public CSV and upserts all
-    EQ/INDEX rows into Exchange, Instrument, and InstrumentAlias tables.
-    Pass ?force=true to re-seed even if already done this session.
-    """
-    from app.api.v1.admin import _require_org_admin
-
-    # Was anonymous: anyone could make the server download and upsert the
-    # whole instrument master on demand.
-    _require_org_admin(ctx)
+    enforce_permission(ctx, Permission.PLATFORM_INSTRUMENTS_SYNC)
     try:
-        from app.services.instrument_seeder import seed_all_exchanges
+        from app.tasks.upstox_instrument_tasks import (
+            sync_upstox_instruments as sync_upstox_instruments_task,
+        )
 
-        result = await seed_all_exchanges(force=force)
-        return {"status": "ok", **result}  # honesty: allow
-    except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Instrument sync failed: {e}")
+        task = sync_upstox_instruments_task.delay(create_missing=True)
+        return {
+            "status": "queued",
+            "task_id": getattr(task, "id", None),
+            "queue": "ingestion",
+            "force": force,
+        }
+    except Exception:
+        logger.exception("sync_upstox_instruments_enqueue_failed")
+        raise HTTPException(
+            status_code=503, detail="Instrument sync queue is unavailable."
+        ) from None
 
 
 @router.get("/instruments/status", tags=["instruments"])

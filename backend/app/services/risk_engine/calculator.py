@@ -264,7 +264,7 @@ class RiskCalculator:
             mu = np.mean(returns)
             sigma = np.std(returns)
             z_alpha = stats.norm.ppf(1 - confidence)
-            cvar = mu + sigma * stats.norm.pdf(z_alpha) / (1 - confidence)
+            cvar = mu - sigma * stats.norm.pdf(z_alpha) / (1 - confidence)
 
         cvar_scaled = cvar * np.sqrt(horizon_days)
 

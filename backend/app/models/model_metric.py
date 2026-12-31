@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Numeric
 from sqlalchemy.dialects.postgresql import UUID
@@ -22,4 +22,4 @@ class ModelMetric(Base):
     sharpe: Mapped[float | None] = mapped_column(Numeric(8, 4))
     cost_adjusted_sharpe: Mapped[float | None] = mapped_column(Numeric(8, 4))
     regime_breakdown: Mapped[dict | None] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True)

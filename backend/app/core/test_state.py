@@ -11,6 +11,9 @@ _LAST_TEST_ID: str | None = None
 
 
 def is_test_mode() -> bool:
+    env = os.getenv("ENVIRONMENT", "").strip().lower()
+    if env in {"production", "prod", "staging"}:
+        return False
     return bool(os.getenv("PYTEST_CURRENT_TEST"))
 
 

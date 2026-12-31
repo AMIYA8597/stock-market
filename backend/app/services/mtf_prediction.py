@@ -107,7 +107,7 @@ def detect_candlestick_patterns(df: pd.DataFrame) -> list[dict[str, Any]]:
         patterns.append({
             "name": "doji",
             "type": "neutral",
-            "strength": 0.5,
+            "strength": 0.0,
             "bar_index": i,
         })
 
@@ -335,7 +335,7 @@ def classify_trend(df: pd.DataFrame) -> dict[str, Any]:
         confidence = 0.65
     else:
         trend = "sideways"
-        confidence = 0.50
+        confidence = 0.0
 
     return {
         "trend": trend,

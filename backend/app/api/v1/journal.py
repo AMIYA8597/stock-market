@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,15 +27,19 @@ async def get_db_user_id(current_user, db: AsyncSession) -> uuid.UUID:
 
 @router.get("", response_model=list[JournalResponse])
 async def get_journals(
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db),
     current_user: dict | None = Depends(get_current_user),
 ) -> list[JournalResponse]:
-    """Retrieve all trade journal entries for the current user."""
+    """Retrieve paginated trade journal entries for the current user."""
     user_uuid = await get_db_user_id(current_user, db)
     result = await db.execute(
         select(TradeJournal)
         .where(TradeJournal.user_id == user_uuid)
         .order_by(TradeJournal.created_at.desc())
+        .offset(offset)
+        .limit(limit)
     )
     entries = result.scalars().all()
     return entries
@@ -45,24 +50,39 @@ async def create_journal(
     payload: JournalCreate,
     db: AsyncSession = Depends(get_db),
     current_user: dict | None = Depends(get_current_user),
-) -> JournalResponse:
-    """Create a new trade journal entry."""
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> Any:
+    """Create a new trade journal entry (supports ``Idempotency-Key``)."""
+    from app.core.idempotency import run_idempotent
+
     user_uuid = await get_db_user_id(current_user, db)
-    entry = TradeJournal(
-        user_id=user_uuid,
-        symbol=payload.symbol.upper(),
-        notes=payload.notes,
-        tags=payload.tags,
-        rating=payload.rating,
-        entry_price=payload.entry_price,
-        exit_price=payload.exit_price,
-        quantity=payload.quantity,
-        direction=payload.direction,
+
+    async def _op() -> JournalResponse:
+        entry = TradeJournal(
+            user_id=user_uuid,
+            symbol=payload.symbol.upper(),
+            notes=payload.notes,
+            tags=payload.tags,
+            rating=payload.rating,
+            entry_price=payload.entry_price,
+            exit_price=payload.exit_price,
+            quantity=payload.quantity,
+            direction=payload.direction,
+        )
+        db.add(entry)
+        await db.commit()
+        await db.refresh(entry)
+        return JournalResponse.model_validate(entry)
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/journal",
+        actor_key=f"user:{user_uuid}",
+        raw_key=idempotency_key,
+        payload=payload.model_dump(mode="json"),
+        operation=_op,
+        status_code=status.HTTP_201_CREATED,
     )
-    db.add(entry)
-    await db.flush()
-    # The session will commit automatically upon exiting the dependency context
-    return entry
 
 
 @router.delete("/{journal_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
@@ -86,4 +106,5 @@ async def delete_journal(
             ).dict(),
         )
     await db.delete(entry)
+    await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

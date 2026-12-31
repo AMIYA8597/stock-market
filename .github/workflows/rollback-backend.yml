@@ -1,0 +1,116 @@
+name: Rollback Backend → Cloud Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_revision:
+        description: "Cloud Run revision to restore (leave blank for previous ready revision)"
+        required: false
+        default: ""
+      reason:
+        description: "Incident or rollback reason"
+        required: true
+        default: "Manual emergency rollback"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-backend-refs/heads/main
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: tradebit-396406
+  REGION: asia-south1
+  SERVICE: neuroquant-api
+
+jobs:
+  rollback:
+    name: Restore Previous Stable Revision
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Resolve Target Revision
+        id: resolve
+        env:
+          INPUT_REV: ${{ github.event.inputs.target_revision }}
+        run: |
+          if [ -n "$INPUT_REV" ]; then
+            TARGET="$INPUT_REV"
+          else
+            TARGET=$(gcloud run revisions list \
+              --service ${{ env.SERVICE }} \
+              --project ${{ env.PROJECT_ID }} \
+              --region ${{ env.REGION }} \
+              --format='json' | python3 -c '
+          import json, sys
+          revs = json.load(sys.stdin)
+          ready = [r["metadata"]["name"] for r in revs if any(c.get("type") == "Ready" and c.get("status") == "True" for c in r.get("status", {}).get("conditions", []))]
+          print(ready[1] if len(ready) >= 2 else "")
+          ')
+          fi
+          if [ -z "$TARGET" ]; then
+            echo "❌ Could not resolve a target revision to roll back to."
+            exit 1
+          fi
+          echo "Target revision: $TARGET"
+          echo "revision=$TARGET" >> "$GITHUB_OUTPUT"
+
+      - name: Shift 100% Traffic to Target Revision
+        run: |
+          gcloud run services update-traffic ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --to-revisions="${{ steps.resolve.outputs.revision }}=100" \
+            --quiet
+
+      - name: Verify Restored Revision Health
+        env:
+          METRICS_TOKEN: ${{ secrets.CLOUDRUN_METRICS_TOKEN }}
+          ROLLBACK_REASON: ${{ github.event.inputs.reason }}
+          TRIGGERED_BY: ${{ github.actor }}
+          RESTORED_REV: ${{ steps.resolve.outputs.revision }}
+        run: |
+          URL=$(gcloud run services describe ${{ env.SERVICE }} \
+            --project ${{ env.PROJECT_ID }} \
+            --region ${{ env.REGION }} \
+            --format "value(status.url)")
+          python3 scripts/deploy_health_gate.py monitor \
+            --base-url "$URL" \
+            --duration-seconds 20 \
+            --interval-seconds 5 \
+            --request-timeout 8 \
+            --max-error-rate 0.05 \
+            --max-consecutive-failures 2 \
+            --report-path /tmp/manual-rollback-report.json
+
+          {
+            echo "## ✅ Manual Rollback Completed"
+            printf -- "- **Restored revision**: \`%s\`\n" "$RESTORED_REV"
+            printf -- "- **Reason**: %s\n" "$ROLLBACK_REASON"
+            printf -- "- **Triggered by**: \`%s\`\n" "$TRIGGERED_BY"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Rollback Verification Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rollback-verification-${{ github.run_id }}
+          path: /tmp/manual-rollback-report.json
+          if-no-files-found: ignore
+          retention-days: 7

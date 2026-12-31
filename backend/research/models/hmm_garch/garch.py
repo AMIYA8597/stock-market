@@ -17,12 +17,26 @@ class GarchParams:
     beta: float
 
 
-def garch_conditional_variance(eps: np.ndarray, params: GarchParams) -> np.ndarray:
-    """Compute sigma_t^2 recursively for GARCH(1,1)."""
+def garch_conditional_variance(
+    eps: np.ndarray,
+    params: GarchParams,
+    *,
+    init_var: float | None = None,
+) -> np.ndarray:
+    """Compute sigma_t^2 recursively for GARCH(1,1).
+
+    Pass ``init_var`` from the training window for strictly causal out-of-sample
+    filtering; otherwise initializes causally from ``eps[0]**2`` (no full-series variance leakage).
+    """
     e = np.asarray(eps, dtype=float).reshape(-1)
     n = len(e)
     sigma2 = np.zeros(n)
-    sigma2[0] = max(np.var(e), _EPS)
+    if n == 0:
+        return sigma2
+    if init_var is not None:
+        sigma2[0] = max(float(init_var), _EPS)
+    else:
+        sigma2[0] = max(float(e[0] ** 2), _EPS)
 
     for t in range(1, n):
         sigma2[t] = params.omega + params.alpha * (e[t - 1] ** 2) + params.beta * sigma2[t - 1]

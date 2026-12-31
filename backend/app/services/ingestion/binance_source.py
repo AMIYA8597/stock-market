@@ -13,6 +13,11 @@ from datetime import UTC, datetime
 
 import aiohttp
 
+from app.core.circuit_breaker import (
+    CircuitOpenError,
+    get_circuit_breaker,
+    is_trip_worthy_http_status,
+)
 from app.services.ingestion.base import (
     DataUnavailableError,
     Interval,
@@ -37,17 +42,58 @@ class BinanceSource(MarketDataProvider):
     name = "binance"
 
     def __init__(self, timeout: int = 15):
-        self.timeout = aiohttp.ClientTimeout(total=timeout)
+        total = max(1.0, float(timeout))
+        self.timeout = aiohttp.ClientTimeout(
+            total=total,
+            connect=min(5.0, total),
+            sock_read=min(10.0, total),
+        )
+        self._session: aiohttp.ClientSession | None = None
+        self._session_loop_id: int | None = None
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        loop_id = id(asyncio.get_running_loop())
+        if (
+            self._session is None
+            or self._session.closed
+            or self._session_loop_id != loop_id
+        ):
+            self._session = aiohttp.ClientSession(timeout=self.timeout)
+            self._session_loop_id = loop_id
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+        self._session_loop_id = None
 
     async def _get_json(self, path: str, params: dict | None = None):
-        async with aiohttp.ClientSession(timeout=self.timeout) as session:
+        breaker = get_circuit_breaker("provider:binance")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise DataUnavailableError(str(exc)) from exc
+        try:
+            session = await self._get_session()
             async with session.get(f"{_BASE_URL}{path}", params=params) as response:
                 if response.status >= 400:
+                    if is_trip_worthy_http_status(response.status):
+                        breaker.record_failure(f"HTTP {response.status} from Binance")
+                    else:
+                        breaker.release_probe()
                     body = await response.text()
                     raise DataUnavailableError(
                         f"Binance request failed ({response.status}): {body[:200]}"
                     )
-                return await response.json()
+                payload = await response.json()
+                breaker.record_success()
+                return payload
+        except DataUnavailableError:
+            raise
+        except Exception as exc:
+            breaker.record_failure(exc)
+            raise DataUnavailableError(f"Binance request failed: {exc}") from exc
 
     async def get_quote(self, symbol: str) -> Quote:
         sym = symbol.upper().replace("/", "").replace("-", "")

@@ -31,6 +31,9 @@ class InMemorySession:
     async def flush(self):
         pass
 
+    async def refresh(self, obj):
+        pass
+
     async def commit(self):
         pass
 

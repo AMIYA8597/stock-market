@@ -1,0 +1,212 @@
+{
+  "uid": "neuroquant-slo-latency",
+  "title": "NeuroQuant — Service Latency (P95/P99), Errors & Saturation",
+  "description": "Four Golden Signals per service (API, Gateway, Market-Data Providers, Workers/Queues) with SLO thresholds aligned to infrastructure/prometheus/alerts.yml.",
+  "tags": ["neuroquant", "slo", "latency", "p95", "p99", "saturation"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Backend API (neuroquant-api)",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "collapsed": false
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "API Latency — P50 / P95 / P99 (s)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 1 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1.5 },
+              { "color": "red", "value": 2.5 }
+            ]
+          },
+          "custom": { "thresholdsStyle": { "mode": "dashed" } }
+        }
+      },
+      "targets": [
+        { "refId": "A", "expr": "nq:api_latency_p50:5m", "legendFormat": "p50" },
+        { "refId": "B", "expr": "nq:api_latency_p95:5m", "legendFormat": "p95 (SLO 1.5s)" },
+        { "refId": "C", "expr": "nq:api_latency_p99:5m", "legendFormat": "p99 (warn 2.5s / crit 5s)" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Slowest API Routes — P95 / P99 (s)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 1 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "refId": "A", "expr": "topk(8, nq:api_route_latency_p95:5m)", "legendFormat": "p95 {{route}}" },
+        { "refId": "B", "expr": "topk(5, nq:api_route_latency_p99:5m)", "legendFormat": "p99 {{route}}" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "API Error Rate (5xx) & Throughput (RPS)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 9 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.01 },
+              { "color": "red", "value": 0.02 }
+            ]
+          },
+          "custom": { "thresholdsStyle": { "mode": "dashed" } }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "req/s" },
+            "properties": [
+              { "id": "unit", "value": "reqps" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        { "refId": "A", "expr": "nq:api_error_rate_5xx:5m", "legendFormat": "5xx error ratio" },
+        { "refId": "B", "expr": "nq:api_rps:5m", "legendFormat": "req/s" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "API Saturation (In-Flight, WS, Background Tasks)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 9 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        { "refId": "A", "expr": "nq_http_requests_in_flight", "legendFormat": "in-flight HTTP (limit 80)" },
+        { "refId": "B", "expr": "nq_background_tasks_active", "legendFormat": "background tasks (warn 50)" },
+        { "refId": "C", "expr": "nq_ws_active_connections", "legendFormat": "active WS (warn 500)" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "API Gateway (neuroquant-gateway)",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 16 },
+      "collapsed": false
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Gateway Latency — P50 / P95 / P99 (s)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 17 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.5 },
+              { "color": "red", "value": 1.5 }
+            ]
+          },
+          "custom": { "thresholdsStyle": { "mode": "dashed" } }
+        }
+      },
+      "targets": [
+        { "refId": "A", "expr": "nq:gateway_latency_p50:5m", "legendFormat": "p50" },
+        { "refId": "B", "expr": "nq:gateway_latency_p95:5m", "legendFormat": "p95 (SLO 0.5s)" },
+        { "refId": "C", "expr": "nq:gateway_latency_p99:5m", "legendFormat": "p99 (crit 1.5s)" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Gateway Error Rate (5xx), RPS & In-Flight Saturation",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 17 },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "5xx ratio (crit 0.02)" },
+            "properties": [
+              { "id": "unit", "value": "percentunit" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "req/s" },
+            "properties": [
+              { "id": "unit", "value": "reqps" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        { "refId": "A", "expr": "nq:gateway_error_rate_5xx:5m", "legendFormat": "5xx ratio (crit 0.02)" },
+        { "refId": "B", "expr": "nq:gateway_rps:5m", "legendFormat": "req/s" },
+        { "refId": "C", "expr": "nq_gateway_requests_in_flight", "legendFormat": "in-flight (warn 64)" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "title": "Market-Data Providers, Cache & Workers",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 },
+      "collapsed": false
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Upstream Provider Latency — P95 / P99 (s)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 25 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "refId": "A", "expr": "nq:provider_latency_p95:5m", "legendFormat": "p95 {{provider}}" },
+        { "refId": "B", "expr": "nq:provider_latency_p99:5m", "legendFormat": "p99 {{provider}}" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Provider Error Rate, DLQ Depth & Cache Hit Ratio",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 25 },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": "^(error |cache hit ratio)" },
+            "properties": [
+              { "id": "unit", "value": "percentunit" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        { "refId": "A", "expr": "nq:provider_error_rate:5m", "legendFormat": "error {{provider}}" },
+        { "refId": "B", "expr": "nq_dlq_depth", "legendFormat": "DLQ depth (warn 25)" },
+        { "refId": "C", "expr": "nq_cache_hit_ratio", "legendFormat": "cache hit ratio (warn <0.5)" },
+        { "refId": "D", "expr": "nq_circuit_breaker_state", "legendFormat": "breaker {{name}}" }
+      ]
+    }
+  ]
+}

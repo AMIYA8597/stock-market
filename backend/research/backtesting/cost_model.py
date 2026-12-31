@@ -37,9 +37,8 @@ def compute_indian_costs(
     else:
         stt = 0.00025 * gross_amount if side == "SELL" else 0.0
 
-    # 3. Exchange Transaction Charge (NSE)
-    # Approx 0.00345% (or 0.00325% + GST etc, we use 0.00345%)
-    txn_charge = 0.0000345 * gross_amount
+    # 3. Exchange Transaction Charge (NSE unified fee effective Oct 2024: 0.00297%)
+    txn_charge = 0.0000297 * gross_amount
 
     # 4. SEBI Turnover Fee
     # ₹10 per crore

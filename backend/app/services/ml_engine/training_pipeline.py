@@ -213,8 +213,9 @@ class TrainingPipeline:
                             model.fit(price_train)
                         try:
                             probs = model.predict_proba(price_test)
-                        except Exception:
-                            probs = np.random.rand(len(price_test), 2)
+                        except Exception as arima_exc:
+                            logger.warning("ARIMA predict_proba failed for fold: %s", arima_exc)
+                            continue
                     else:
                         model.fit(X_train, y_train)
                         probs = model.predict_proba(X_test)
@@ -304,16 +305,21 @@ class TrainingPipeline:
         if final_model:
             final_model.fit(X, y)
 
-            artifact_dir = "data/artifacts"
+            from app.core.artifact_store import ARTIFACT_DIR
+
+            artifact_dir = str(ARTIFACT_DIR)
             os.makedirs(artifact_dir, exist_ok=True)
             version_tag = f"{best_model_name.lower()}_{self.symbol}_{uuid.uuid4().hex[:8]}"
             artifact_path = os.path.join(artifact_dir, f"{version_tag}.pkl")
 
+            from app.core.artifact_integrity import safe_joblib_dump, write_artifact_manifest
+
             if hasattr(final_model, "save"):
                 final_model.save(artifact_path)
+                if os.path.isfile(artifact_path):
+                    write_artifact_manifest(artifact_path)
             else:
-                import joblib
-                joblib.dump(final_model, artifact_path)
+                safe_joblib_dump(final_model, artifact_path)
         else:
             artifact_path = ""
 

@@ -80,16 +80,30 @@ def describe_trigger(alert_type: str, threshold: float, symbol: str, price: floa
     return f"{symbol}: {label} {threshold:g}{unit} — last price {price:,.2f}"
 
 
-async def record_alert_trigger(session: Any, alert: Any, symbol: str, price: float) -> dict:
-    """Deactivate the alert and record an AlertEvent plus an in-app Notification.
+async def record_alert_trigger(session: Any, alert: Any, symbol: str, price: float) -> dict | None:
+    """Atomically deactivate the alert and record an AlertEvent plus Notification.
 
-    Before this, a triggered alert only flipped ``is_active``: alert history
-    stayed empty and the user was never told. Caller commits.
+    Uses a conditional ``UPDATE ... WHERE id = :id AND is_active = true`` so
+    concurrent evaluators cannot fire the same alert twice. Returns ``None`` if
+    another worker already triggered this alert. Caller commits.
     """
-    from app.models.alerts import AlertEvent
+    from sqlalchemy import update
+
+    from app.models.alerts import Alert, AlertEvent
     from app.models.notification import Notification
 
     now = datetime.now(UTC)
+    if hasattr(session, "execute"):
+        claim_stmt = (
+            update(Alert)
+            .where(Alert.id == alert.id, Alert.is_active.is_(True))
+            .values(is_active=False, last_triggered_at=now)
+            .returning(Alert.id)
+        )
+        claimed = (await session.execute(claim_stmt)).scalar_one_or_none()
+        if claimed is None:
+            return None
+
     message = describe_trigger(alert.alert_type, float(alert.threshold), symbol, price)
     alert.is_active = False
     alert.last_triggered_at = now

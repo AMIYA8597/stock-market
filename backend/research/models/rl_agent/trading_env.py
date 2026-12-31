@@ -44,7 +44,8 @@ class StockTradingEnv(gym.Env):
             self.shares_held = 0
 
         self.current_step += 1
-        self.net_worth = self.balance + self.shares_held * current_price
+        next_price = self.df.iloc[self.current_step]["close"]
+        self.net_worth = self.balance + self.shares_held * next_price
 
         # Risk-adjusted reward (simple return)
         reward = self.net_worth - prev_net_worth

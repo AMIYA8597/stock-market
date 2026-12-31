@@ -12,6 +12,7 @@ from app.models.blog import BlogPost
 from app.models.csrf_token import CSRFToken
 from app.models.email_job import EmailJob
 from app.models.feature_vectors import FeatureVector
+from app.models.idempotency import IdempotencyKey
 from app.models.identity import ApiKey, Invitation, Organization, OrgMember, UsageCounter, User
 from app.models.journal import TradeJournal
 from app.models.ledger import PaperAccount, PaperLedgerEntry

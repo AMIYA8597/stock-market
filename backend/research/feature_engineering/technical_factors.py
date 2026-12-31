@@ -32,6 +32,8 @@ class TechnicalFactorsBuilder(FeatureBuilder):
             data["macd_signal"] = macd.iloc[:, 2]
 
         data["rsi_14"] = data.ta.rsi(length=14, append=False)
+        # Alias canonical uppercase RSI_14 expected by model classifiers & inference
+        data["RSI_14"] = data["rsi_14"]
 
         adx = data.ta.adx(length=14, append=False)
         if adx is not None and not adx.empty:

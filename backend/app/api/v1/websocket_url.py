@@ -81,25 +81,50 @@ def verify_ws_ticket(ticket: str) -> str | None:
 async def get_ws_url(request: Request) -> dict[str, str]:
     """Return the WebSocket URL for clients.
 
-    Uses `WEBSOCKET_URL` when it is configured. When it is still the localhost
-    development default, derive the URL from the host that served this request
-    so a deployed backend never tells clients to connect to ws://localhost.
+    Derives the URL strictly from trusted server configuration
+    (`WEBSOCKET_URL`, `PUBLIC_API_BASE_URL`, or an allowlisted host in
+    `ALLOWED_HOSTS`) rather than blindly trusting forwarded headers.
     """
-    configured = get_settings().WEBSOCKET_URL
+    from urllib.parse import urlparse
+
+    settings = get_settings()
+    configured = settings.WEBSOCKET_URL
     if "localhost" not in configured and "127.0.0.1" not in configured:
         return {"ws_url": configured}
-    host = request.headers.get("x-forwarded-host") or request.url.netloc
-    if host.split(":")[0] in {"localhost", "127.0.0.1", "testserver"}:
-        return {"ws_url": configured}
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
-    ws_scheme = "wss" if proto in {"https", "wss"} else "ws"
-    return {"ws_url": f"{ws_scheme}://{host}/ws"}
+
+    public_api = (settings.PUBLIC_API_BASE_URL or "").strip().rstrip("/")
+    if public_api:
+        parsed = urlparse(public_api)
+        if parsed.netloc:
+            ws_scheme = "wss" if parsed.scheme == "https" else "ws"
+            return {"ws_url": f"{ws_scheme}://{parsed.netloc}/ws"}
+
+    allowed_hosts = {
+        h.strip().lower().split(":")[0]
+        for h in (settings.ALLOWED_HOSTS or [])
+        if h.strip() and h.strip() != "*"
+    }
+    req_host = (request.url.netloc or "").strip()
+    req_hostname = req_host.split(":")[0].lower()
+    if req_hostname and req_hostname in allowed_hosts and req_hostname not in {"localhost", "127.0.0.1", "testserver"}:
+        ws_scheme = "wss" if request.url.scheme in {"https", "wss"} else "ws"
+        return {"ws_url": f"{ws_scheme}://{req_host}/ws"}
+
+    return {"ws_url": configured}
 
 
 @router.post("/ticket", tags=["websocket"])
 async def create_ws_ticket(user=Depends(get_current_user)) -> dict[str, str]:
     """Generate a short-lived ticket for WebSocket authentication."""
-    user_id = str(getattr(user, "id", getattr(user, "user_id", "")))
+    if isinstance(user, dict):
+        user_id = str(user.get("id") or user.get("user_id") or "")
+    else:
+        user_id = str(getattr(user, "id", getattr(user, "user_id", "")))
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unable to identify authenticated user.",
+        )
     try:
         ticket = sign_ws_ticket(user_id, ttl_seconds=_TICKET_TTL_SECONDS)
     except RuntimeError as exc:

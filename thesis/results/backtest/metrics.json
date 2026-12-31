@@ -1,0 +1,17 @@
+{
+  "CAGR": -0.6419841010152978,
+  "Sharpe_Gross": 0.5429030501360487,
+  "Sharpe_Net": -7.786315759364574,
+  "Max_Drawdown": -0.9665594444814106,
+  "Win_Rate": 0.3343765442266513,
+  "Realised_RR": 0.8695091008793762,
+  "Profit_Factor": 0.4367986822036955,
+  "Expectancy_Per_Trade": -0.0040353810075189475,
+  "Total_Trades": 6071,
+  "Calendar_Years": 3.3128,
+  "Trading_Days": 823,
+  "Avg_Concurrent_Positions": 7.39,
+  "Round_Trip_Cost_Pct": 0.004382458728679848,
+  "Test_Start": "2023-06-01",
+  "Test_End": "2026-09-23"
+}

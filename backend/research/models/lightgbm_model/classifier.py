@@ -1,6 +1,5 @@
 import logging
 
-import joblib
 import pandas as pd
 from lightgbm import LGBMClassifier
 from sklearn.calibration import CalibratedClassifierCV
@@ -45,7 +44,9 @@ class LightGBMDirectionalClassifier:
 
         if self.calibration:
             from sklearn.model_selection import TimeSeriesSplit
-            tscv = TimeSeriesSplit(n_splits=3)
+            n_splits = 3
+            gap = max(0, min(5, max(0, len(X) // (n_splits + 2) - 1)))
+            tscv = TimeSeriesSplit(n_splits=n_splits, gap=gap)
             self.model = CalibratedClassifierCV(self.base_model, method=self.calibration, cv=tscv)
             self.model.fit(X, y)
             # Also fit base_model to get feature importances
@@ -85,19 +86,24 @@ class LightGBMDirectionalClassifier:
         return [{"name": k, "importance": float(v)} for k, v in sorted_imp]
 
     def save(self, filepath: str) -> None:
+        from app.core.artifact_integrity import safe_joblib_dump
+
         state = {
             "model": self.model,
+            "base_model": self.base_model,
             "features": self.features,
             "max_depth": self.max_depth,
             "learning_rate": self.learning_rate,
             "n_estimators": self.n_estimators,
             "calibration": self.calibration,
         }
-        joblib.dump(state, filepath)
+        safe_joblib_dump(state, filepath)
 
     @classmethod
     def load(cls, filepath: str) -> "LightGBMDirectionalClassifier":
-        state = joblib.load(filepath)
+        from app.core.artifact_integrity import safe_joblib_load
+
+        state = safe_joblib_load(filepath)
         instance = cls(
             max_depth=state["max_depth"],
             learning_rate=state["learning_rate"],
@@ -105,5 +111,7 @@ class LightGBMDirectionalClassifier:
             calibration=state["calibration"],
         )
         instance.model = state["model"]
+        if "base_model" in state and state["base_model"] is not None:
+            instance.base_model = state["base_model"]
         instance.features = state["features"]
         return instance

@@ -44,23 +44,28 @@ export default defineConfig({
     },
   ],
   webServer: [
-    {
-      // Backend: uvicorn via uv run (skipped if SKIP_BACKEND_SERVER=1)
-      command: 'uv run uvicorn app.main:app --port 8000',
-      cwd: '../../backend',
-      url: 'http://localhost:8000/liveness',
-      reuseExistingServer: !process.env.CI,
-      // Cold start measured at ~43s on an idle dev machine (app startup plus
-      // model cache warming) and longer while other jobs run; 60s was too tight
-      // and failed the whole run before any test started. Readiness wait only.
-      timeout: 180 * 1000,
-      env: {
-        // Use a test SQLite DB so E2E never touches the production Supabase
-        DATABASE_URL: 'sqlite+aiosqlite:///./e2e_test.db',
-        ENVIRONMENT: 'test',
-        DEBUG: 'false',
-      },
-    },
+    ...(process.env.SKIP_BACKEND_SERVER === '1'
+      ? []
+      : [
+          {
+            // Backend: uvicorn via uv run (skipped if SKIP_BACKEND_SERVER=1)
+            command: 'uv run uvicorn app.main:app --port 8000',
+            cwd: '../../backend',
+            url: 'http://localhost:8000/liveness',
+            reuseExistingServer: !process.env.CI,
+            // Cold start measured at ~43s on an idle dev machine (app startup plus
+            // model cache warming) and longer while other jobs run; 60s was too tight
+            // and failed the whole run before any test started. Readiness wait only.
+            timeout: 180 * 1000,
+            env: {
+              // Respect CI Postgres 17 DATABASE_URL; fall back to local SQLite for dev runs.
+              DATABASE_URL: process.env.DATABASE_URL || 'sqlite+aiosqlite:///./e2e_test.db',
+              ...(process.env.REDIS_URL ? { REDIS_URL: process.env.REDIS_URL } : {}),
+              ENVIRONMENT: process.env.ENVIRONMENT || 'test',
+              DEBUG: 'false',
+            },
+          },
+        ]),
     {
       command: 'pnpm run dev',
       url: 'http://localhost:3000',

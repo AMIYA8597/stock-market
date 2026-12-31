@@ -2,11 +2,13 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
+import { LazyInView, ListEmptyState, Skeleton, SkeletonText, createLogger } from "@neuroquant/ui";
+
+const log = createLogger("SignalPanel");
 import { SimpleDonutChart, type DonutSlice } from "@/components/charts";
 import { useOrderHistory } from "@/hooks/use-order-history";
 import { usePriceFeed } from "@/hooks/usePriceFeed";
 import { marketApi, paperTradingApi, predictionsApi } from "@/lib/api-client";
-import { useTradingStore } from "@/stores/tradingStore";
 import { safeFormat } from "@/lib/formatters";
 import type { SignalResponse } from "@/types/intelligence";
 import { useAuditLogsQuery } from "@/hooks/queries/useTrading";
@@ -39,9 +41,8 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
   const [quoteLoading, setQuoteLoading] = useState<boolean>(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const { orders, addOrder, clearOrders } = useOrderHistory();
-  const { tradingMode } = useTradingStore();
   const { data: auditLogsData, refetch: fetchAuditLogs } = useAuditLogsQuery();
-  const auditLogs = auditLogsData?.logs ?? [];
+  const auditLogs = auditLogsData?.entries ?? [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [accuracyMetrics, setAccuracyMetrics] = useState<any>(null);
   const [predictionError, setPredictionError] = useState<boolean>(false);
@@ -53,22 +54,34 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
   const liveTick = signal?.symbol ? ticks.get(signal.symbol.toUpperCase()) : null;
 
   useEffect(() => {
+    let cancelled = false;
     async function loadHistoryMetrics() {
-      if (!signal?.symbol) return;
+      if (!signal?.symbol) {
+        setAccuracyMetrics(null);
+        setPredictionError(false);
+        return;
+      }
       try {
         const res = await predictionsApi.getHistory(signal.symbol);
+        if (cancelled) return;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         if (res && (res as any).accuracy_metrics) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           setAccuracyMetrics((res as any).accuracy_metrics);
+        } else {
+          setAccuracyMetrics(null);
         }
         setPredictionError(false);
       } catch (e) {
-        console.error("Failed to load historical signal accuracy metrics", e);
+        if (cancelled) return;
+        log.error("Failed to load historical signal accuracy metrics", e);
         setPredictionError(true);
       }
     }
     void loadHistoryMetrics();
+    return () => {
+      cancelled = true;
+    };
   }, [signal?.symbol]);
 
   // A directional signal computed 30 minutes ago on an intraday timeframe is
@@ -96,7 +109,7 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
     
     let text = `The ensemble model suggests a ${dir.replace("_", " ")} signal with a confidence of ${conf}%. `;
     if (regimeState === "BULL") {
-      text += `This signal is supported by a BULL market regime, which historical backtests show yields a higher Sharpe ratio. `;
+      text += `This signal aligns with the current BULL regime detected by the model. `;
     } else if (regimeState === "BEAR") {
       text += `Caution is advised as the market is currently in a BEAR regime. Short-term hedging or defensive options strategies are recommended. `;
     } else {
@@ -357,7 +370,7 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
 
   if (!signal || signal.model_status === "fallback") {
     return (
-      <aside className="flex h-full flex-col items-center justify-center border-t border-[var(--nq-border)] bg-[var(--nq-bg-surface)] p-6 lg:border-l lg:border-t-0 ds-page-transition">
+      <aside className="flex h-full flex-col items-center justify-center border-t border-[var(--nq-border)] bg-[var(--nq-bg-surface)] p-6 terminal:border-l terminal:border-t-0">
         <div className="rounded-full bg-[rgba(255,193,7,0.08)] p-4 mb-4 border border-[rgba(255,193,7,0.2)]">
           <svg className="w-8 h-8 text-[#F7C948]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
@@ -390,8 +403,8 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
   }
 
   return (
-    <aside className="h-full overflow-y-auto border-t border-[var(--nq-border)] bg-[var(--nq-bg-surface)] p-3 lg:border-l lg:border-t-0 ds-scrollable ds-page-transition">
-      {/* QuantEdge Academic Disclaimer Banner */}
+    <aside className="h-full overflow-y-auto border-t border-[var(--nq-border)] bg-[var(--nq-bg-surface)] p-3 terminal:border-l terminal:border-t-0 ds-scrollable">
+      {/* NeuroQuant Academic Disclaimer Banner */}
       <div className="mb-3 rounded-lg border border-[rgba(239,68,68,0.25)] bg-[rgba(239,68,68,0.08)] p-2.5 text-center text-[10px] text-[#FF5A60] leading-normal font-mono">
         <span className="font-bold uppercase block mb-1">Academic Research Output</span>
         Research output only, not investment advice. Data may be delayed.
@@ -402,10 +415,10 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
         <span className={`inline-flex rounded border px-2 py-1 text-xs font-semibold ${badgeStyles[direction]}`}>
           {direction}
         </span>
-        <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
-          <p className="rounded bg-[rgba(255,255,255,0.03)] px-2 py-1 text-[var(--nq-text-secondary)] font-mono">Conf {confidence}%</p>
-          <p className="rounded bg-[rgba(255,255,255,0.03)] px-2 py-1 text-[var(--nq-text-secondary)] font-mono">Regime {signal?.regime.state ?? "-"}</p>
-          <div className="flex flex-col gap-0.5">
+        <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+          <p className="min-w-0 truncate rounded bg-[rgba(255,255,255,0.03)] px-2 py-1 text-[var(--nq-text-secondary)] font-mono tabular-nums">Conf {confidence}%</p>
+          <p className="min-w-0 truncate rounded bg-[rgba(255,255,255,0.03)] px-2 py-1 text-[var(--nq-text-secondary)] font-mono">Regime {signal?.regime.state ?? "-"}</p>
+          <div className="col-span-2 flex flex-col gap-0.5 sm:col-span-1">
             <p className={`rounded px-2 py-1 font-bold text-center uppercase font-mono ${
               signal?.model_status === "trained"
                 ? "bg-[rgba(0,230,118,0.1)] text-[#00E676]"
@@ -498,7 +511,7 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
             </div>
           </div>
         ) : (
-          <p className="text-[9px] text-[var(--nq-text-muted)] italic font-mono">Loading backtest metrics from model server...</p>
+          <SkeletonText lines={2} lineClassName="h-3" className="py-1" />
         )}
       </div>
 
@@ -620,12 +633,16 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
 
       <div className="mb-3 rounded border border-[var(--nq-border)] bg-[rgba(255,255,255,0.01)] p-3">
         <p className="mb-2 text-xs uppercase tracking-[0.12em] text-[var(--nq-text-secondary)]">Ensemble weight distribution</p>
-        <div className="h-[140px]">
+        <LazyInView
+          className="h-[140px]"
+          minHeight={140}
+          fallback={<Skeleton className="h-full w-full rounded-full" />}
+        >
           <SimpleDonutChart
             data={weightSlices.length > 0 ? weightSlices : [{ name: "No Data", value: 1, color: "var(--nq-border)" }]}
             centerLabel="weights"
           />
-        </div>
+        </LazyInView>
       </div>
 
       <div className="mb-3 rounded border border-[var(--nq-border)] bg-[rgba(255,255,255,0.01)]">
@@ -788,8 +805,16 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
 
           {/* Slide-To-Confirm Swipe bar */}
           {submitting ? (
-            <div className="flex justify-center py-2 text-xs font-mono text-[var(--nq-text-secondary)] animate-pulse">
-              Placing Order...
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex h-9 items-center justify-center gap-2 rounded-full border border-[var(--nq-border)] bg-[rgba(255,255,255,0.03)] text-xs font-mono text-[var(--nq-text-secondary)]"
+            >
+              <span
+                aria-hidden="true"
+                className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent"
+              />
+              <span>Placing order...</span>
             </div>
           ) : (
             <div className="mt-2.5">
@@ -866,7 +891,11 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
             </div>
           ))}
           {orders.length === 0 ? (
-            <div className="py-4 text-center text-[10px] text-[var(--nq-text-secondary)] opacity-60">No orders placed yet.</div>
+            <ListEmptyState
+              compact
+              title="No orders placed yet"
+              description="Submitted paper orders from this session will appear here."
+            />
           ) : null}
         </div>
       </div>
@@ -893,9 +922,12 @@ export default function SignalPanel({ signal, selectedSymbol }: SignalPanelProps
       <div className="mt-3 rounded border border-[var(--nq-border)] bg-[rgba(255,255,255,0.01)] p-3">
         <p className="mb-2 text-xs uppercase tracking-[0.12em] text-[var(--nq-text-secondary)]">Live Audit Log Console</p>
         <div className="h-28 overflow-y-auto rounded bg-black/40 p-2 font-mono text-[9px] leading-relaxed text-[var(--nq-text-secondary)] ds-scrollable border border-[var(--nq-border)]">
-          {auditLogs.map((log: string, index: number) => (
-            <div key={index} className="border-b border-[rgba(255,255,255,0.02)] pb-0.5 mb-0.5 last:border-0 last:pb-0">
-              {log}
+          {auditLogs.map((log) => (
+            <div key={log.id} className="border-b border-[rgba(255,255,255,0.02)] pb-0.5 mb-0.5 last:border-0 last:pb-0">
+              <span className="opacity-70">{log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : "--:--:--"}</span>{" "}
+              <span className="font-semibold text-[var(--nq-accent-cyan)]">{log.action}</span>{" "}
+              <span>{log.resource_type}{log.resource_id ? `:${log.resource_id}` : ""}</span>
+              {log.status ? <span className="opacity-80"> [{log.status}]</span> : null}
             </div>
           ))}
           {auditLogs.length === 0 && (

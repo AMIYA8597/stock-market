@@ -1,5 +1,7 @@
 import React from 'react';
 import { cn } from "../lib/utils";
+import { Skeleton } from "./skeleton";
+import { EmptyState } from "./states";
 
 interface Column<T> {
   key: string;
@@ -21,6 +23,7 @@ interface DataTableProps<T> {
   className?: string;
   emptyState?: React.ReactNode;
   isLoading?: boolean;
+  skeletonRows?: number;
 }
 
 function DataTable<T extends object>({
@@ -32,8 +35,15 @@ function DataTable<T extends object>({
   sortOrder = 'asc',
   onSort,
   className,
-  emptyState = 'No data available',
+  emptyState = (
+    <EmptyState
+      compact
+      title="No data available"
+      description="There are no records to display right now."
+    />
+  ),
   isLoading = false,
+  skeletonRows = 5,
 }: DataTableProps<T>) {
   const getRowKey = (row: T, index: number) => {
     if (typeof rowKey === 'function') {
@@ -51,12 +61,24 @@ function DataTable<T extends object>({
     }
   };
 
+  const justifyClass = (align?: string) => {
+    switch (align) {
+      case 'center': return 'justify-center';
+      case 'right': return 'justify-end';
+      default: return 'justify-start';
+    }
+  };
+
   if (isLoading) {
     return (
-      <div className={cn('rounded-[var(--ds-radius-xl)] border border-[var(--ds-border-subtle)] p-4', className)}>
-        <div className="space-y-2">
-          {[...Array(5)].map((_, i) => (
-            <div key={i} className="h-8 rounded bg-[var(--ds-surface-2)] animate-pulse" />
+      <div
+        role="status"
+        aria-label="Loading table data"
+        className={cn('rounded-[var(--ds-radius-xl)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-1)] p-4', className)}
+      >
+        <div className="space-y-2.5">
+          {Array.from({ length: skeletonRows }).map((_, i) => (
+            <Skeleton key={i} className="h-9 w-full" />
           ))}
         </div>
       </div>
@@ -65,10 +87,12 @@ function DataTable<T extends object>({
 
   if (!data?.length) {
     return (
-      <div className={cn(
-        'rounded-[var(--ds-radius-xl)] border border-[var(--ds-border-subtle)] p-8 text-center text-[var(--ds-text-secondary)]',
-        className
-      )}>
+      <div
+        className={cn(
+          'rounded-[var(--ds-radius-xl)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-1)] p-8 text-center text-sm text-[var(--ds-text-secondary)]',
+          className
+        )}
+      >
         {emptyState}
       </div>
     );
@@ -79,58 +103,96 @@ function DataTable<T extends object>({
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)]">
-            {columns.map((col) => (
-              <th
-                key={col.key}
-                className={cn(
-                  'px-4 py-3 font-semibold text-[var(--ds-text-secondary)]',
-                  alignClass(col.align),
-                  col.width
-                )}
-              >
-                {col.sortable ? (
-                  <button
-                    onClick={() => onSort?.(col.key)}
-                    className="flex items-center gap-2 hover:text-[var(--ds-text-primary)]"
-                  >
-                    {col.label}
-                    {sortBy === col.key && (
-                      <span>{sortOrder === 'asc' ? '↑' : '↓'}</span>
-                    )}
-                  </button>
-                ) : (
-                  col.label
-                )}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((row, idx) => (
-            <tr
-              key={getRowKey(row, idx)}
-              className={cn(
-                'border-b border-[var(--ds-border-subtle)] transition-colors hover:bg-[var(--ds-surface-2)]',
-                onRowClick && 'cursor-pointer'
-              )}
-              onClick={() => onRowClick?.(row, idx)}
-            >
-              {columns.map((col) => (
-                <td
-                  key={`${getRowKey(row, idx)}-${col.key}`}
+            {columns.map((col) => {
+              const isSorted = sortBy === col.key;
+              const ariaSort = col.sortable
+                ? isSorted
+                  ? sortOrder === 'asc'
+                    ? 'ascending'
+                    : 'descending'
+                  : 'none'
+                : undefined;
+
+              return (
+                <th
+                  key={col.key}
+                  scope="col"
+                  aria-sort={ariaSort}
                   className={cn(
-                    'px-4 py-3 text-[var(--ds-text-primary)]',
+                    'px-4 py-3 font-semibold text-[var(--ds-text-secondary)]',
                     alignClass(col.align),
                     col.width
                   )}
                 >
-                  {col.render
-                    ? col.render(row[col.key as keyof T], row, idx)
-                    : String(row[col.key as keyof T] || '-')}
-                </td>
-              ))}
-            </tr>
-          ))}
+                  {col.sortable ? (
+                    <button
+                      type="button"
+                      onClick={() => onSort?.(col.key)}
+                      className={cn(
+                        'inline-flex w-full items-center gap-1.5 rounded transition-colors duration-150 hover:text-[var(--ds-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-color-primary-300)]',
+                        justifyClass(col.align)
+                      )}
+                    >
+                      <span>{col.label}</span>
+                      {isSorted && (
+                        <span aria-hidden="true" className="text-[var(--ds-color-primary-300)]">
+                          {sortOrder === 'asc' ? '↑' : '↓'}
+                        </span>
+                      )}
+                    </button>
+                  ) : (
+                    col.label
+                  )}
+                </th>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((row, idx) => {
+            const key = getRowKey(row, idx);
+            return (
+              <tr
+                key={key}
+                tabIndex={onRowClick ? 0 : undefined}
+                className={cn(
+                  'border-b border-[var(--ds-border-subtle)] transition-colors duration-150 last:border-b-0 hover:bg-[var(--ds-surface-2)]',
+                  onRowClick && 'cursor-pointer focus-visible:bg-[var(--ds-surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ds-color-primary-300)]'
+                )}
+                onClick={() => onRowClick?.(row, idx)}
+                onKeyDown={
+                  onRowClick
+                    ? (event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          onRowClick(row, idx);
+                        }
+                      }
+                    : undefined
+                }
+              >
+                {columns.map((col) => {
+                  const rawValue = (row as Record<string, unknown>)[col.key];
+                  return (
+                    <td
+                      key={`${key}-${col.key}`}
+                      className={cn(
+                        'px-4 py-3 text-[var(--ds-text-primary)]',
+                        alignClass(col.align),
+                        col.width
+                      )}
+                    >
+                      {col.render
+                        ? col.render(rawValue, row, idx)
+                        : rawValue === null || rawValue === undefined || rawValue === ''
+                          ? '—'
+                          : String(rawValue)}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

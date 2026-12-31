@@ -1,0 +1,8 @@
+{
+  "versioning": {
+    "enabled": true
+  },
+  "retentionPolicy": {
+    "retentionPeriod": "2592000"
+  }
+}

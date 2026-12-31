@@ -13,14 +13,19 @@ from app.services.upstox_service import (
 
 @pytest.fixture(autouse=True)
 def reset_service_state():
+    from app.core.circuit_breaker import get_circuit_breaker
+
     UpstoxService.ACCESS_TOKEN = None
     UpstoxService.STREAMER = None
     UpstoxService.CONNECTION_STATUS = "disconnected"
     UpstoxService.USER_PROFILE = None
     UpstoxService.LOOP = None
+    UpstoxService._STREAMER_LOCK = None
     UPSTOX_TICK_CACHE.clear()
     SYMBOL_TO_KEY.clear()
     KEY_TO_SYMBOL.clear()
+    for breaker_name in ("upstox:oauth", "upstox:profile", "upstox:search"):
+        get_circuit_breaker(breaker_name).reset()
     yield
 
 def test_log_audit(caplog):
@@ -45,7 +50,7 @@ def test_get_login_url(mock_settings):
     mock_settings.return_value.UPSTOX_REDIRECT_URI = "http://localhost/callback"
     url = UpstoxService.get_login_url()
     assert "client_id=test_key" in url
-    assert "redirect_uri=http://localhost/callback" in url
+    assert "redirect_uri=http%3A%2F%2Flocalhost%2Fcallback" in url
 
 @patch("app.core.config.get_settings")
 def test_get_login_url_missing_key(mock_settings):
@@ -54,7 +59,7 @@ def test_get_login_url_missing_key(mock_settings):
         UpstoxService.get_login_url()
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.post")
+@patch("httpx.AsyncClient.post")
 @patch("app.core.config.get_settings")
 @patch("app.services.upstox_service.UpstoxService.fetch_profile")
 @patch("app.services.upstox_service.UpstoxService.start_websocket_feed")
@@ -80,7 +85,7 @@ async def test_exchange_code_for_token(mock_start_ws, mock_fetch_profile, mock_s
     mock_start_ws.assert_called_once()
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.post")
+@patch("httpx.AsyncClient.post")
 @patch("app.core.config.get_settings")
 async def test_exchange_code_for_token_failure(mock_settings, mock_post):
     mock_settings.return_value.UPSTOX_API_KEY = "key"
@@ -89,11 +94,11 @@ async def test_exchange_code_for_token_failure(mock_settings, mock_post):
     mock_response.text = "Error"
     mock_post.return_value = mock_response
 
-    with pytest.raises(ValueError, match="Token exchange failed"):
+    with pytest.raises(ValueError, match="Upstox token exchange failed"):
         await UpstoxService.exchange_code_for_token("test_code")
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.post")
+@patch("httpx.AsyncClient.post")
 @patch("app.core.config.get_settings")
 async def test_exchange_code_for_token_missing_token(mock_settings, mock_post):
     mock_settings.return_value.UPSTOX_API_KEY = "key"
@@ -106,7 +111,7 @@ async def test_exchange_code_for_token_missing_token(mock_settings, mock_post):
         await UpstoxService.exchange_code_for_token("test_code")
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_fetch_profile(mock_get):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_response = MagicMock()
@@ -118,7 +123,7 @@ async def test_fetch_profile(mock_get):
     assert profile == {"user_name": "Test"}
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_fetch_profile_failure(mock_get):
     mock_response = MagicMock()
     mock_response.status_code = 401
@@ -144,7 +149,7 @@ async def test_resolve_symbol_hardcoded_nifty100():
     assert await UpstoxService.resolve_symbol("INFY") == "NSE_EQ|INE009A01021"
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_resolve_symbol_api_search_exact_match(mock_get):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_response = MagicMock()
@@ -161,7 +166,7 @@ async def test_resolve_symbol_api_search_exact_match(mock_get):
     assert SYMBOL_TO_KEY["CUSTOMSTOCK"] == "custom_key"
 
 @pytest.mark.asyncio
-@patch("app.services.upstox_service.httpx.AsyncClient.get")
+@patch("httpx.AsyncClient.get")
 async def test_resolve_symbol_api_search_partial_match(mock_get):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_response = MagicMock()
@@ -187,13 +192,21 @@ async def test_subscribe_symbol_dynamic():
 
 @pytest.mark.asyncio
 async def test_start_websocket_feed_no_token():
-    await UpstoxService.start_websocket_feed()
+    mock_redis = AsyncMock()
+    mock_redis.get.return_value = None
+    with (
+        patch("app.core.config.get_settings") as mock_settings,
+        patch("app.database.redis_client.get_redis_client", return_value=mock_redis),
+    ):
+        mock_settings.return_value.UPSTOX_ANALYTICS_TOKEN = None
+        await UpstoxService.start_websocket_feed()
     assert UpstoxService.CONNECTION_STATUS == "disconnected"
 
 @pytest.mark.asyncio
+@patch("app.core.distributed_lock.RedisDistributedLock.acquire", new_callable=AsyncMock, return_value=True)
 @patch("app.services.upstox_service.upstox_client")
 @patch("app.services.upstox_service.UpstoxService.resolve_symbol")
-async def test_start_websocket_feed_success(mock_resolve, mock_upstox_client):
+async def test_start_websocket_feed_success(mock_resolve, mock_upstox_client, _mock_lock):
     UpstoxService.ACCESS_TOKEN = "token"
     mock_resolve.side_effect = lambda sym: f"key_{sym}"
 
@@ -206,6 +219,12 @@ async def test_start_websocket_feed_success(mock_resolve, mock_upstox_client):
     assert UpstoxService.STREAMER == mock_streamer
     mock_streamer.connect.assert_called_once()
     mock_streamer.on.assert_called()
+
+    # Verify stop_websocket_feed releases the distributed streamer lock cleanly.
+    with patch("app.core.distributed_lock.RedisDistributedLock.release", new_callable=AsyncMock) as mock_release:
+        await UpstoxService.stop_websocket_feed()
+        mock_release.assert_awaited_once()
+        assert UpstoxService._STREAMER_LOCK is None
 
 @pytest.mark.asyncio
 @patch("app.services.upstox_service.UpstoxService.resolve_symbol")
@@ -292,22 +311,26 @@ def test_on_message_ff(mock_run_coroutine):
 
 @pytest.mark.asyncio
 @patch("app.database.redis_client.get_redis_client")
-@patch("app.services.upstox_service.UpstoxService.enrich_tick_with_indicators")
+@patch("app.services.upstox_service.spawn_once")
 @patch("app.services.paper_trading.PaperTradingService.check_and_execute_limit_orders")
 @patch("app.database.connection.async_session_factory")
-async def test_publish_tick_to_redis(mock_session_factory, mock_check_orders, mock_enrich, mock_get_redis):
+async def test_publish_tick_to_redis(mock_session_factory, mock_check_orders, mock_spawn_once, mock_get_redis):
     mock_redis = AsyncMock()
     mock_get_redis.return_value = mock_redis
 
-    mock_enrich.return_value = {"symbol": "RELIANCE", "price": 100, "enriched": True}
-
     mock_session = AsyncMock()
+    pending_res = MagicMock()
+    pending_res.scalar_one_or_none.return_value = "order-1"
+    mock_session.execute = AsyncMock(return_value=pending_res)
     mock_session_factory.return_value.__aenter__.return_value = mock_session
 
     tick = {"symbol": "RELIANCE", "price": 100}
     await UpstoxService.publish_tick_to_redis(tick)
 
-    mock_enrich.assert_called_once_with(tick)
+    # Indicator computation is throttled off the hot tick path into a background task.
+    mock_spawn_once.assert_called_once()
+    coro = mock_spawn_once.call_args.args[1]
+    coro.close()
     mock_redis.publish.assert_called_once()
     mock_check_orders.assert_called_once_with(mock_session, "RELIANCE", Decimal("100"))
 
@@ -361,7 +384,7 @@ async def test_resolve_symbol_no_token():
 @pytest.mark.asyncio
 async def test_resolve_symbol_api_error():
     UpstoxService.ACCESS_TOKEN = 'token'
-    with patch('app.services.upstox_service.httpx.AsyncClient.get', side_effect=Exception('API Error')):
+    with patch('httpx.AsyncClient.get', side_effect=Exception('API Error')):
         assert await UpstoxService.resolve_symbol('UNKNOWN') is None
 
 @pytest.mark.asyncio

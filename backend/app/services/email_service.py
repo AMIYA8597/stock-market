@@ -5,23 +5,14 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.circuit_breaker import CircuitOpenError, get_circuit_breaker
 from app.core.config import get_settings
-from app.models.operational import AuditLog as EmailJob
+from app.core.http_client import get_http_client
+from app.models.email_job import EmailJob
 
-# Optional email background task – use a local logger if Celery/RQ is not installed
-try:
-    from tasks.email_tasks import send_email_task  # type: ignore
-except ModuleNotFoundError:
-
-    class OfflineLogTask:
-        def delay(self, job_id, to_email, template, payload):
-            import logging
-
-            logging.getLogger(__name__).info(
-                f"Offline mode: simulated sending email to {to_email} with template {template}"
-            )
-
-    send_email_task = OfflineLogTask()
+# Defer Celery import inside enqueue helpers to avoid circular imports during
+# worker bootstrap (email_tasks imports send_transactional_email from here).
+send_email_task = None
 
 
 TEMPLATES: dict[str, str] = {
@@ -97,68 +88,61 @@ async def _send_via_smtp(to_email: str, subject: str, body: str) -> None:
 
 
 async def _send_via_resend(to_email: str, subject: str, body: str) -> None:
-    import httpx
-
-    # Only EMAIL_FROM: the legacy SENDGRID_FROM_EMAIL may hold an address verified
-    # with SendGrid (or none at all) that Resend would reject.
     sender = settings.EMAIL_FROM or RESEND_TEST_SENDER
-    async with httpx.AsyncClient(timeout=10.0) as http_client:
-        resp = await http_client.post(
-            RESEND_API_URL,
-            headers={
-                "Authorization": f"Bearer {settings.RESEND_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "from": f"NeuroQuant <{sender}>",
-                "to": [to_email],
-                "subject": subject,
-                "text": body,
-            },
-        )
-        resp.raise_for_status()
+    http_client = get_http_client(timeout_seconds=10.0)
+    resp = await http_client.post(
+        RESEND_API_URL,
+        headers={
+            "Authorization": f"Bearer {settings.RESEND_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "from": f"NeuroQuant <{sender}>",
+            "to": [to_email],
+            "subject": subject,
+            "text": body,
+        },
+    )
+    resp.raise_for_status()
 
 
 async def _send_via_sendgrid(to_email: str, subject: str, body: str) -> None:
-    import httpx
-
     sender = _configured_sender()
     if not sender:
         raise EmailDeliveryError(
             "SendGrid sender not configured (set EMAIL_FROM to a verified sender)"
         )
-    async with httpx.AsyncClient(timeout=10.0) as http_client:
-        resp = await http_client.post(
-            SENDGRID_API_URL,
-            headers={
-                "Authorization": f"Bearer {settings.SENDGRID_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "personalizations": [{"to": [{"email": to_email}]}],
-                "from": {"email": sender, "name": "NeuroQuant"},
-                "subject": subject,
-                "content": [{"type": "text/plain", "value": body}],
-            },
-        )
-        resp.raise_for_status()
+    http_client = get_http_client(timeout_seconds=10.0)
+    resp = await http_client.post(
+        SENDGRID_API_URL,
+        headers={
+            "Authorization": f"Bearer {settings.SENDGRID_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "personalizations": [{"to": [{"email": to_email}]}],
+            "from": {"email": sender, "name": "NeuroQuant"},
+            "subject": subject,
+            "content": [{"type": "text/plain", "value": body}],
+        },
+    )
+    resp.raise_for_status()
 
 
-async def send_otp_email(to_email: str, code: str, purpose: str) -> None:
-    """Send an OTP code by email synchronously.
-
-    Providers are tried in order - SMTP (e.g. Gmail), then Resend, then
-    SendGrid - skipping any without credentials and moving on when one fails. This intentionally bypasses
-    the enqueue_email/Celery path above: that path silently no-ops whenever
-    `tasks.email_tasks` isn't importable, which is acceptable for best-effort
-    notifications but not for a code the user is actively waiting on.
-    """
+async def send_transactional_email(
+    to_email: str,
+    subject: str,
+    body: str,
+    *,
+    purpose: str = "transactional",
+) -> None:
+    """Send an email across configured providers with circuit-breaker failover."""
     import logging
 
     from app.core.test_state import is_test_mode
 
     if is_test_mode():
-        return  # tests inject/know the code directly; never send real email in CI
+        return
 
     providers = []
     if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
@@ -172,19 +156,72 @@ async def send_otp_email(to_email: str, code: str, purpose: str) -> None:
             "Email delivery is not configured (SMTP / RESEND_API_KEY / SENDGRID_API_KEY missing)"
         )
 
-    subject = OTP_SUBJECTS.get(purpose, "Your NeuroQuant verification code")
-    body = _render_otp_body(purpose, code, settings.OTP_EXPIRE_MINUTES)
     log = logging.getLogger(__name__)
     last_exc: Exception | None = None
     for name, send in providers:
+        breaker = get_circuit_breaker(
+            f"email:{name}", failure_threshold=3, recovery_timeout_seconds=60.0
+        )
         try:
+            breaker.ensure_allowed()
             await send(to_email, subject, body)
+            breaker.record_success()
             return
+        except CircuitOpenError as exc:
+            log.warning(f"{name} email delivery skipped (circuit open): {exc}")
+            last_exc = exc
         except Exception as exc:
-            # Never include `code` in this log line.
-            log.error(f"{name} OTP delivery failed for purpose={purpose}: {exc}")
+            breaker.record_failure()
+            # Never include body/code in this log line.
+            log.error(f"{name} email delivery failed for purpose={purpose}: {exc}")
             last_exc = exc
     raise EmailDeliveryError("Failed to send verification email") from last_exc
+
+
+async def send_otp_email(to_email: str, code: str, purpose: str) -> None:
+    """Send an OTP code immediately using configured providers."""
+    subject = OTP_SUBJECTS.get(purpose, "Your NeuroQuant verification code")
+    body = _render_otp_body(purpose, code, settings.OTP_EXPIRE_MINUTES)
+    await send_transactional_email(to_email, subject, body, purpose=purpose)
+
+
+async def enqueue_otp_email(to_email: str, code: str, purpose: str) -> bool:
+    """Offload OTP email delivery to the ``email`` Celery queue with retries/DLQ.
+
+    Falls back to direct ``send_otp_email()`` only when broker dispatch fails
+    so users waiting on a reset/resend code are not silently dropped.
+    """
+    import logging
+
+    from app.core.test_state import is_test_mode
+
+    if is_test_mode():
+        return True
+
+    from app.core.celery_app import celery_app
+
+    if celery_app.conf.task_always_eager:
+        await send_otp_email(to_email, code, purpose)
+        return True
+
+    try:
+        from app.tasks.email_tasks import send_otp_email_task
+
+        send_otp_email_task.delay(
+            to_email=to_email,
+            purpose=purpose,
+            payload={
+                "otp_code": code,
+                "expires_minutes": settings.OTP_EXPIRE_MINUTES,
+            },
+        )
+        return True
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "otp_email_enqueue_failed_falling_back purpose=%s err=%s", purpose, type(exc).__name__
+        )
+        await send_otp_email(to_email, code, purpose)
+        return False
 
 
 async def enqueue_email(
@@ -208,7 +245,12 @@ async def enqueue_email(
     import logging
 
     try:
-        send_email_task.delay(str(job.id), to_email, template, payload)
+        task_ref = send_email_task
+        if task_ref is None:
+            from app.tasks.email_tasks import (
+                send_email_task as task_ref,  # type: ignore[assignment]
+            )
+        task_ref.delay(str(job.id), to_email, template, payload)
     except Exception as e:
         logging.getLogger(__name__).warning(
             f"Failed to enqueue email task (Broker might be down): {e}"
@@ -222,8 +264,15 @@ def render_template(template: str, payload: dict[str, object]) -> str:
     return body.format(**payload)
 
 
-def mark_email_job_state(job: EmailJob, status: str, error: str | None = None) -> None:
+def mark_email_job_state(
+    job: EmailJob,
+    status: str,
+    error: str | None = None,
+    *,
+    last_error: str | None = None,
+    attempts: int | None = None,
+) -> None:
     job.status = status
-    job.last_error = error
-    job.attempts += 1
+    job.last_error = last_error if last_error is not None else error
+    job.attempts = attempts if attempts is not None else (job.attempts or 0) + 1
     job.updated_at = datetime.now(UTC)

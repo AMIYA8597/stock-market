@@ -143,7 +143,7 @@ async def get_ensemble_data(
         return {
             "symbol": norm_symbol,
             "consensus_direction": ens.get("direction", "NEUTRAL"),
-            "consensus_confidence": float(ens.get("confidence", 0.5)),
+            "consensus_confidence": float(ens.get("confidence", 0.0)),
             "models": models,
         }
     except Exception as e:
@@ -246,10 +246,7 @@ async def get_mtf_prediction_endpoint(
 @router.get("/model-inventory")
 async def model_inventory():
     """Return honest inventory of all ML models and their training status."""
-    from pathlib import Path
-
-    MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
-    ARTIFACT_DIR = Path(__file__).parent.parent.parent / "data" / "artifacts"
+    from app.core.artifact_store import ARTIFACT_DIR, MODEL_DIR
 
     models = {
         "xgboost": {

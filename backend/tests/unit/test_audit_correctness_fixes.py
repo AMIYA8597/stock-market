@@ -74,37 +74,61 @@ def jwks_state(monkeypatch):
     sec._jwks_cache.clear()
 
 
-def test_unreachable_jwks_endpoint_is_not_hit_on_every_request(monkeypatch, jwks_state):
+@pytest.mark.asyncio
+async def test_unreachable_jwks_endpoint_is_not_hit_on_every_request(monkeypatch, jwks_state):
     """Legacy HS256 projects have no JWKS endpoint. The previous code re-fetched
     it synchronously on every authenticated request, blocking the event loop."""
     calls = {"n": 0}
 
-    def fake_get(url, timeout):
-        calls["n"] += 1
-        raise httpx.ConnectError("no jwks here")
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
 
-    monkeypatch.setattr(httpx, "get", fake_get)
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            calls["n"] += 1
+            raise httpx.ConnectError("no jwks here")
+
+    monkeypatch.setattr(sec, "get_http_client", lambda **kwargs: FakeAsyncClient())
     for _ in range(5):
-        assert sec._fetch_jwks() is None
+        assert await sec._fetch_jwks_async() is None
     assert calls["n"] == 1
 
 
-def test_successful_jwks_fetch_is_cached(monkeypatch, jwks_state):
+@pytest.mark.asyncio
+async def test_successful_jwks_fetch_is_cached(monkeypatch, jwks_state):
     calls = {"n": 0}
 
     class Resp:
+        status_code = 200
+
         def raise_for_status(self):
             return None
 
         def json(self):
             return {"keys": [{"kid": "k1", "alg": "ES256"}]}
 
-    def fake_get(url, timeout):
-        calls["n"] += 1
-        return Resp()
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
 
-    monkeypatch.setattr(httpx, "get", fake_get)
-    first = sec._fetch_jwks()
-    second = sec._fetch_jwks()
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            calls["n"] += 1
+            return Resp()
+
+    monkeypatch.setattr(sec, "get_http_client", lambda **kwargs: FakeAsyncClient())
+    first = await sec._fetch_jwks_async()
+    second = await sec._fetch_jwks_async()
     assert first is not None and second is not None
     assert calls["n"] == 1

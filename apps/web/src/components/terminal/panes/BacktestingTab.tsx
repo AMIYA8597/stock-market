@@ -1,8 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createLogger } from "@neuroquant/ui";
 import { contractsApi } from "@/lib/contracts-api";
+
+const log = createLogger("BacktestingTab");
 import { safeFormat } from "@/lib/formatters";
+
+const MAX_POLL_ATTEMPTS = 40;
+const POLL_INTERVAL_MS = 1500;
 
 interface BacktestStats {
   win_rate: number;
@@ -22,50 +28,109 @@ export default function BacktestingTab({ symbol }: BacktestingTabProps): JSX.Ele
   const [slowPeriod, setSlowPeriod] = useState<number>(21);
   const [backtestStats, setBacktestStats] = useState<BacktestStats | null>(null);
   const [backtestLoading, setBacktestLoading] = useState<boolean>(false);
+  const [backtestError, setBacktestError] = useState<string | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [timedOut, setTimedOut] = useState<boolean>(false);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef<boolean>(true);
+
+  const clearPollTimer = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearPollTimer();
+    };
+  }, [clearPollTimer]);
+
+  const pollBacktestStatus = useCallback(
+    (jobId: string, attempt = 0) => {
+      clearPollTimer();
+      pollTimerRef.current = setTimeout(async () => {
+        if (!mountedRef.current) return;
+        try {
+          const statusRes = await contractsApi.getBacktestStatus(jobId);
+          if (!mountedRef.current) return;
+          if (
+            statusRes.status === "COMPLETED" ||
+            statusRes.status === "DONE" ||
+            statusRes.status === "SUCCESS"
+          ) {
+            const results = await contractsApi.getBacktestResults(jobId);
+            if (!mountedRef.current) return;
+            setBacktestStats({
+              win_rate: results.metrics.win_rate,
+              total_trades: results.metrics.num_trades,
+              profit_factor: results.metrics.profit_factor,
+              max_drawdown: results.metrics.max_drawdown,
+              sharpe_ratio: results.metrics.sharpe,
+            });
+            setBacktestLoading(false);
+            setTimedOut(false);
+            setBacktestError(null);
+          } else if (statusRes.status === "FAILED") {
+            setBacktestLoading(false);
+            setBacktestStats(null);
+            setTimedOut(false);
+            setBacktestError(statusRes.error_message || "Backtest failed on backend.");
+            log.error("Backtest failed on backend");
+          } else if (attempt + 1 < MAX_POLL_ATTEMPTS) {
+            pollBacktestStatus(jobId, attempt + 1);
+          } else {
+            setBacktestLoading(false);
+            setTimedOut(true);
+            setBacktestError("Backtest is still running and polling timed out.");
+            log.error("Backtest polling timed out", { jobId });
+          }
+        } catch (e) {
+          if (!mountedRef.current) return;
+          log.error("Backtest status check failed", e);
+          setBacktestLoading(false);
+          setBacktestError(e instanceof Error ? e.message : "Failed to check backtest status.");
+        }
+      }, attempt === 0 ? 1000 : POLL_INTERVAL_MS);
+    },
+    [clearPollTimer],
+  );
 
   const handleRunBacktest = async () => {
     if (!symbol) return;
+    clearPollTimer();
     setBacktestLoading(true);
     setBacktestStats(null);
+    setBacktestError(null);
+    setTimedOut(false);
+    setActiveJobId(null);
     try {
       const runRes = await contractsApi.runBacktest({
         symbol,
         strategy_name: strategy,
         parameters: { fast_period: fastPeriod, slow_period: slowPeriod },
       });
-
-      let attempts = 0;
-      const checkStatus = async () => {
-        const statusRes = await contractsApi.getBacktestStatus(runRes.job_id);
-        if (statusRes.status === "COMPLETED" || statusRes.status === "SUCCESS") {
-          const results = await contractsApi.getBacktestResults(runRes.job_id);
-          setBacktestStats({
-            win_rate: results.metrics.win_rate,
-            total_trades: results.metrics.num_trades,
-            profit_factor: results.metrics.profit_factor,
-            max_drawdown: results.metrics.max_drawdown,
-            sharpe_ratio: results.metrics.sharpe,
-          });
-          setBacktestLoading(false);
-        } else if (statusRes.status === "FAILED") {
-          setBacktestLoading(false);
-          setBacktestStats(null);
-          console.error("Backtest failed on backend");
-        } else if (attempts < 5) {
-          attempts++;
-          setTimeout(checkStatus, 1500);
-        } else {
-          setBacktestLoading(false);
-          setBacktestStats(null);
-          console.error("Backtest timed out");
-        }
-      };
-      setTimeout(checkStatus, 1000);
+      if (!mountedRef.current) return;
+      setActiveJobId(runRes.job_id);
+      pollBacktestStatus(runRes.job_id, 0);
     } catch (e) {
-      console.error(e);
+      if (!mountedRef.current) return;
+      log.error("Backtest request error", e);
       setBacktestLoading(false);
       setBacktestStats(null);
+      setBacktestError(e instanceof Error ? e.message : "Backtest request failed.");
     }
+  };
+
+  const handleRetryPoll = () => {
+    if (!activeJobId) return;
+    setBacktestLoading(true);
+    setTimedOut(false);
+    setBacktestError(null);
+    pollBacktestStatus(activeJobId, 0);
   };
 
   return (
@@ -123,6 +188,21 @@ export default function BacktestingTab({ symbol }: BacktestingTabProps): JSX.Ele
           </button>
         </div>
       </div>
+
+      {backtestError ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(255,59,92,0.35)] bg-[rgba(255,59,92,0.08)] px-2.5 py-1.5 text-[10px] font-mono text-[#FF3B5C]">
+          <span>{backtestError}</span>
+          {timedOut && activeJobId ? (
+            <button
+              type="button"
+              onClick={handleRetryPoll}
+              className="rounded border border-[#FF3B5C]/50 px-2 py-0.5 text-[9px] font-bold uppercase hover:bg-[rgba(255,59,92,0.15)]"
+            >
+              Retry Status Check
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {backtestStats && (
         <div className="mt-1 rounded border border-[var(--nq-border)] glass-panel fade-in p-2">

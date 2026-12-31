@@ -1,4 +1,7 @@
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 import pandas as pd
 
@@ -52,6 +55,6 @@ class TimeGPTWrapper:
         try:
             return self.nixtla.forecast(df=df, h=horizon, freq="1D")
         except Exception as e:
-            print(f"TimeGPT API Error (expected if dummy key): {e}")
+            logger.warning("TimeGPT API error (expected if dummy key): %s", e)
             return pd.DataFrame()
 

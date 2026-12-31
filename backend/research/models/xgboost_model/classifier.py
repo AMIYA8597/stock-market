@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import pickle
 from pathlib import Path
 from typing import Any
 
@@ -63,10 +62,10 @@ class XGBoostDirectionalClassifier:
             "news_volume",
             "sentiment_pos_neg_ratio",
             "market_sentiment_index",
-            "sentiment_momentum_3d",
+            "sentiment_mom_3",
             # Phase A2 features
             "regime_state",
-            "garch_vol",
+            "ewma_garch_vol",
         ]
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> XGBoostDirectionalClassifier:
@@ -98,10 +97,12 @@ class XGBoostDirectionalClassifier:
             verbosity=0,
         )
 
-        # Calibrate probabilities
+        # Calibrate probabilities with purged/embargoed chronological CV
         if self.calibration:
             from sklearn.model_selection import TimeSeriesSplit
-            tscv = TimeSeriesSplit(n_splits=3)
+            n_splits = 3
+            gap = max(0, min(5, max(0, len(X_clean) // (n_splits + 2) - 1)))
+            tscv = TimeSeriesSplit(n_splits=n_splits, gap=gap)
             self.model = CalibratedClassifierCV(
                 estimator=self.base_model, method=self.calibration, cv=tscv
             )
@@ -180,7 +181,9 @@ class XGBoostDirectionalClassifier:
             return self.get_feature_importances(), 0.5
 
     def save(self, path: Path | str) -> None:
-        """Save model and scaler to a file."""
+        """Save model and scaler to a file with SHA-256 manifest."""
+        from app.core.artifact_integrity import safe_pickle_dump
+
         os.makedirs(os.path.dirname(path), exist_ok=True)
         state = {
             "scaler": self.scaler,
@@ -188,17 +191,17 @@ class XGBoostDirectionalClassifier:
             "model": self.model,
             "base_model": self.base_model,
         }
-        with open(path, "wb") as f:
-            pickle.dump(state, f)
+        safe_pickle_dump(state, path)
 
     @classmethod
     def load(cls, path: Path | str) -> XGBoostDirectionalClassifier | None:
-        """Load model and scaler from a file."""
+        """Load model and scaler from a file after SHA-256 verification."""
+        from app.core.artifact_integrity import safe_pickle_load
+
         if not os.path.exists(path):
             return None
         try:
-            with open(path, "rb") as f:
-                state = pickle.load(f)
+            state = safe_pickle_load(path)
 
             inst = cls()
             if isinstance(state, dict) and "model" in state:
@@ -210,6 +213,8 @@ class XGBoostDirectionalClassifier:
                 # If state is a raw XGBoostDirectionalClassifier instance
                 inst = state
             return inst
+        except ValueError:
+            raise
         except Exception as e:
             logger.error(f"Failed to load XGBoost model from {path}: {e}")
             return None

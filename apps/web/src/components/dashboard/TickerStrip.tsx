@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { ListEmptyState, Skeleton } from '@neuroquant/ui';
 import { contractsApi, type MarketIndex } from '@/lib/contracts-api';
 import { marketApi } from '@/lib/api-client';
 import { usePriceFeed } from '@/hooks/usePriceFeed';
@@ -71,18 +72,32 @@ const TickerStrip = (): JSX.Element => {
     };
   }, []);
 
+  // Track the symbol list as a primitive string so 30s price refreshes never
+  // reset the 120s sparkline polling interval.
+  const sparklineSymbolsKey = useMemo(() => {
+    return tickers
+      .map((item) => item.symbol)
+      .sort()
+      .join(',');
+  }, [tickers]);
+
   useEffect(() => {
+    if (!sparklineSymbolsKey) {
+      return;
+    }
+
     let mounted = true;
+    const symbolList = sparklineSymbolsKey.split(',');
 
     async function loadSparklines(): Promise<void> {
       try {
         const responses = await Promise.all(
-          tickers.map(async (item) => {
+          symbolList.map(async (symbol) => {
             try {
-              const history = await marketApi.getHistory(item.symbol, '1D');
-              return [item.symbol, history.bars.slice(-20).map((bar) => bar.close)] as const;
+              const history = await marketApi.getHistory(symbol, '1D');
+              return [symbol, history.bars.slice(-20).map((bar) => bar.close)] as const;
             } catch {
-              return [item.symbol, []] as const;
+              return [symbol, []] as const;
             }
           })
         );
@@ -112,7 +127,7 @@ const TickerStrip = (): JSX.Element => {
       mounted = false;
       clearInterval(sparklineIntervalId);
     };
-  }, [tickers]);
+  }, [sparklineSymbolsKey]);
 
   const contractAgeSeconds = lastUpdated ? Math.floor((Date.now() - lastUpdated) / 1000) : null;
   const contractState =
@@ -211,8 +226,20 @@ const TickerStrip = (): JSX.Element => {
                 </div>
               );
             })
+          ) : loading ? (
+            <div role="status" aria-label="Loading market ticker" className="flex items-center gap-3 py-1">
+              {Array.from({ length: 6 }, (_, idx) => (
+                <Skeleton key={`ticker-skel-${idx}`} className="h-12 w-40 shrink-0" />
+              ))}
+            </div>
           ) : (
-            <div className="py-4 text-sm text-[#8B9BB4]">{loading ? 'Loading market data...' : 'No market symbols available.'}</div>
+            <ListEmptyState
+              compact
+              variant="default"
+              title="No market symbols available"
+              description="Live market indices will appear once the quote feed connects."
+              className="w-full py-2"
+            />
           )}
         </div>
       </div>

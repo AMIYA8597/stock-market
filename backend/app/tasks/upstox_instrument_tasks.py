@@ -18,17 +18,16 @@ actual field names and this comment removed once confirmed.
 
 from __future__ import annotations
 
-import asyncio
 import gzip
 import json
 import logging
+from typing import Any
 
-import httpx
 from celery import shared_task
-from sqlalchemy import select
 
-from app.database.connection import get_db
-from app.models.market import Exchange, Instrument, InstrumentAlias
+from app.core.http_client import build_timeout, get_http_client
+from app.database.connection import async_session_factory
+from app.tasks.base import RetryingDLQTask, run_async_in_worker
 
 logger = logging.getLogger(__name__)
 
@@ -36,11 +35,15 @@ _INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/
 
 
 async def _fetch_upstox_nse_instruments() -> list[dict]:
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        resp = await client.get(_INSTRUMENTS_URL)
-        resp.raise_for_status()
-        raw = gzip.decompress(resp.content)
-        return json.loads(raw)
+    client = get_http_client(timeout_seconds=60.0)
+    resp = await client.get(
+        _INSTRUMENTS_URL,
+        timeout=build_timeout(60.0, connect_seconds=10.0, pool_seconds=5.0),
+    )
+    resp.raise_for_status()
+    raw = gzip.decompress(resp.content)
+    parsed: list[dict[str, Any]] = json.loads(raw)
+    return parsed
 
 
 def _is_nse_equity(item: dict) -> bool:
@@ -50,91 +53,29 @@ def _is_nse_equity(item: dict) -> bool:
 
 
 async def _sync_upstox_instruments_async(create_missing: bool = True) -> dict:
+    from app.services.instrument_seeder import upsert_instruments_from_rows
+
     instruments = await _fetch_upstox_nse_instruments()
     equities = [item for item in instruments if _is_nse_equity(item)]
 
-    matched = 0
-    skipped_no_instrument = 0
-    already_aliased = 0
-    created_instruments = 0
-
-    async for session in get_db():
-        result = await session.execute(select(Exchange).where(Exchange.code == "NSE"))
-        exchange = result.scalar_one_or_none()
-        if not exchange:
-            exchange = Exchange(
-                code="NSE", name="National Stock Exchange", country="IN", timezone="Asia/Kolkata"
-            )
-            session.add(exchange)
-            await session.flush()
-
-        for item in equities:
-            trading_symbol = item.get("trading_symbol") or item.get("tradingsymbol")
-            instrument_key = item.get("instrument_key")
-            if not trading_symbol or not instrument_key:
-                continue
-
-            inst_result = await session.execute(
-                select(Instrument).where(Instrument.canonical_symbol == trading_symbol)
-            )
-            instrument = inst_result.scalar_one_or_none()
-
-            if not instrument:
-                if not create_missing:
-                    skipped_no_instrument += 1
-                    continue
-                instrument = Instrument(
-                    canonical_symbol=trading_symbol,
-                    display_name=item.get("name") or trading_symbol,
-                    exchange_id=exchange.id,
-                    market_segment="EQ",
-                    asset_class="equity",
-                    isin=item.get("isin"),
-                    is_active=True,
-                )
-                session.add(instrument)
-                await session.flush()
-                created_instruments += 1
-
-            alias_result = await session.execute(
-                select(InstrumentAlias).where(
-                    InstrumentAlias.provider == "upstox",
-                    InstrumentAlias.provider_symbol == instrument_key,
-                )
-            )
-            if alias_result.scalar_one_or_none():
-                already_aliased += 1
-                continue
-
-            session.add(
-                InstrumentAlias(
-                    instrument_id=instrument.id,
-                    provider="upstox",
-                    alias_type="instrument_key",
-                    provider_symbol=instrument_key,
-                    is_primary=True,
-                )
-            )
-            matched += 1
-
+    async with async_session_factory() as session:
+        summary = await upsert_instruments_from_rows(
+            session,
+            exchange_code="NSE",
+            items=equities,
+            create_missing=create_missing,
+        )
         await session.commit()
 
-    result = {
-        "total_upstox_equities": len(equities),
-        "new_aliases_created": matched,
-        "already_aliased": already_aliased,
-        "new_instruments_created": created_instruments,
-        "skipped_no_instrument": skipped_no_instrument,
-    }
-    logger.info(f"upstox_instrument_sync_complete {result}")
-    return result
+    logger.info(f"upstox_instrument_sync_complete {summary}")
+    return dict(summary)
 
 
-@shared_task(name="market_data.sync_upstox_instruments")
-def sync_upstox_instruments(create_missing: bool = True):
-    try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    return loop.run_until_complete(_sync_upstox_instruments_async(create_missing=create_missing))
+@shared_task(
+    name="market_data.sync_upstox_instruments",
+    base=RetryingDLQTask,
+    bind=True,
+    max_retries=3,
+)
+def sync_upstox_instruments(self: Any, create_missing: bool = True) -> dict[str, Any]:
+    return dict(run_async_in_worker(_sync_upstox_instruments_async(create_missing=create_missing)))

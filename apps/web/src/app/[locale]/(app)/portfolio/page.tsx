@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { paperTradingApi, portfolioApi } from "@/lib/api-client";
 import { usePriceFeed } from "@/hooks/usePriceFeed";
 import { AuthGuard } from "@/components/auth/AuthGuard";
+import { LazyInView, ListEmptyState, SkeletonTable } from "@neuroquant/ui";
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, Line, PieChart, Pie, Cell } from "recharts";
 
 const CURRENCY_FORMATTER = new Intl.NumberFormat("en-IN", {
@@ -139,7 +140,9 @@ export default function PortfolioPage(): JSX.Element {
 
       <div className="mt-6">
         {isLoading ? (
-          <div className="py-12 text-center text-sm text-[var(--nq-text-secondary)]">Loading...</div>
+          <div className="py-4">
+            <SkeletonTable rows={5} columns={5} label="Loading portfolio" />
+          </div>
         ) : activeTab === "holdings" ? (
           <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
             {/* Holdings Table */}
@@ -157,7 +160,13 @@ export default function PortfolioPage(): JSX.Element {
                 <tbody className="divide-y divide-[var(--nq-border)]">
                   {positionsData.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-[var(--nq-text-muted)]">No active holdings.</td>
+                      <td colSpan={5} className="py-4">
+                        <ListEmptyState
+                          compact
+                          title="No active holdings"
+                          description="Open the Terminal to place a paper trade and build your portfolio."
+                        />
+                      </td>
                     </tr>
                   ) : (
                     positionsData.map((pos) => {
@@ -185,7 +194,7 @@ export default function PortfolioPage(): JSX.Element {
             <div className="rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)] p-4">
               <h3 className="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--nq-text-secondary)]">Allocation</h3>
               {allocationSeries.length > 0 ? (
-                <div className="h-[200px]">
+                <LazyInView className="h-[200px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Tooltip contentStyle={{ background: "rgba(12, 16, 24, 0.96)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 8 }} />
@@ -196,7 +205,7 @@ export default function PortfolioPage(): JSX.Element {
                       </Pie>
                     </PieChart>
                   </ResponsiveContainer>
-                </div>
+                </LazyInView>
               ) : (
                 <div className="flex h-[200px] items-center justify-center text-sm text-[var(--nq-text-muted)]">No allocation data</div>
               )}
@@ -210,7 +219,7 @@ export default function PortfolioPage(): JSX.Element {
                  ? "Current holdings revalued over recent sessions vs NIFTY 50 (dashed)."
                  : "Current holdings revalued over recent sessions. Benchmark (NIFTY 50) data unavailable — not shown."}
              </p>
-             <div className="h-[400px] w-full">
+             <LazyInView className="h-[400px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={equitySeries}>
                     <defs>
@@ -234,7 +243,7 @@ export default function PortfolioPage(): JSX.Element {
                     ) : null}
                   </AreaChart>
                 </ResponsiveContainer>
-             </div>
+             </LazyInView>
           </div>
         )}
       </div>

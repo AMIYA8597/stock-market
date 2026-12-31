@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, get_db
@@ -139,6 +141,25 @@ def compute_risk_metrics(
         "benchmark_volatility": bench_vol,
     }
 
+async def _fetch_initial_capital(db: AsyncSession, user_id: str) -> float:
+    """Return the user's recorded starting capital from PaperAccount (0.0 if absent)."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.models.ledger import PaperAccount
+
+    try:
+        uid = uuid.UUID(str(user_id))
+    except ValueError:
+        return 0.0
+    res = await db.execute(
+        select(PaperAccount.starting_balance).where(PaperAccount.user_id == uid).limit(1)
+    )
+    starting_balance = res.scalar_one_or_none()
+    return float(starting_balance) if starting_balance is not None else 0.0
+
+
 @router.get(
     "",
     summary="List portfolios for user",
@@ -150,23 +171,8 @@ async def list_portfolios(
     if not current_user:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
-    import uuid
-
-    from sqlalchemy import select
-
-    from app.models.paper_trading import PaperWallet
-
-    uid = uuid.UUID(str(current_user.id))
-    deposits_res = await db.execute(
-        select(PaperWallet.balance).where(PaperWallet.user_id == uid)
-    )
-    # scalar_one() raises when a brand-new user has no PaperWallet row yet
-    # (nothing to fall back to via `or 0.0` if it never returns) - that was
-    # a 500 on every first /portfolio call for a freshly created account.
-    balance = deposits_res.scalar_one_or_none()
-    initial_cap = float(balance) if balance is not None else 0.0
-
     holdings = await get_holdings(current_user=current_user, db=db)
+    initial_cap = await _fetch_initial_capital(db, str(current_user.id))
 
     return [
         {
@@ -242,17 +248,21 @@ async def get_holdings(
         total_invested = Decimal("0.0")
         total_current_value = Decimal("0.0")
 
+        # Batch-fetch live quotes for all held symbols in one call instead of N sequential calls.
+        symbols = list({position.symbol for position in rows})
+        try:
+            batch_quotes = await MarketDataService.get_batch_quotes(symbols)
+        except Exception:
+            batch_quotes = {}
+
         for position in rows:
             ticker = position.symbol
             qty = Decimal(str(position.quantity))
             avg_p = Decimal(str(position.avg_buy_price))
 
-            try:
-                quote = await MarketDataService.get_quote(ticker)
-                curr_p_val = quote.get("price")
-                curr_p = Decimal(str(curr_p_val)) if curr_p_val else avg_p
-            except Exception:
-                curr_p = avg_p
+            quote = batch_quotes.get(ticker) or batch_quotes.get(ticker.upper())
+            curr_p_val = quote.get("price") if isinstance(quote, dict) else None
+            curr_p = Decimal(str(curr_p_val)) if curr_p_val else avg_p
 
             unrealized_pnl = (curr_p - avg_p) * qty
             unrealized_pnl_pct = (curr_p - avg_p) / avg_p if avg_p > 0 else Decimal("0.0")
@@ -320,20 +330,24 @@ async def get_performance(
         now = datetime.now(UTC)
         points: list[PerformancePoint] = []
 
-        # Determine base portfolio values for the last 10 days
-        # We will fetch 1mo history for each holding
-        histories = {}
-        for h in holdings_res.holdings:
-            try:
-                hist = await MarketDataService.get_history(h.symbol, interval="1d", period="1mo")
-                histories[h.symbol] = hist
-            except Exception:
-                pass
+        # Fetch all holding histories and the benchmark concurrently instead of sequentially.
+        import asyncio as _asyncio
 
-        try:
-            bench_hist = await MarketDataService.get_history("^NSEI", interval="1d", period="1mo")
-        except Exception:
-            bench_hist = []
+        holding_symbols = [h.symbol for h in holdings_res.holdings]
+        fetch_results = await _asyncio.gather(
+            *(
+                MarketDataService.get_history(sym, interval="1d", period="1mo")
+                for sym in [*holding_symbols, "^NSEI"]
+            ),
+            return_exceptions=True,
+        )
+        histories = {}
+        for sym, res in zip(holding_symbols, fetch_results[:-1], strict=False):
+            if not isinstance(res, BaseException):
+                histories[sym] = res
+
+        raw_bench = fetch_results[-1] if fetch_results else []
+        bench_hist = [] if isinstance(raw_bench, BaseException) else raw_bench
 
         # Find the last 10 valid market dates from the benchmark
         # Extract dates as strings to match
@@ -482,72 +496,96 @@ async def post_transaction(
     request: TransactionRequest,
     current_user: dict | None = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> TransactionResponse:
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> Any:
     """Execute a BUY/SELL paper transaction via the real paper-trading ledger.
 
     Delegates to PaperTradingService.place_order so this endpoint shares the
     same wallet/position bookkeeping and risk guardrails (daily loss circuit
     breaker, 50%-of-equity order cap, margin check) as the rest of the paper
     trading surface, instead of maintaining a second, parallel ledger.
+    Supports ``Idempotency-Key`` so retries never duplicate trades.
     """
-    try:
-        from app.services.paper_trading import PaperTradingService
+    from app.core.idempotency import run_idempotent
 
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Unauthorized")
-        user_id_str = str(current_user.id)
-        tx_type = request.type.upper()
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    user_id_str = str(current_user.id)
 
-        if tx_type not in {"BUY", "SELL"}:
-            raise HTTPException(
-                status_code=400,
-                detail=ErrorResponse.create(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    message="type must be BUY or SELL.",
-                ).dict(),
-            )
-
-        symbol_ticker = request.symbol.upper().strip()
-
+    async def _op() -> TransactionResponse:
         try:
-            order = await PaperTradingService.place_order(
-                db=db,
-                user_id=user_id_str,
-                symbol=symbol_ticker,
-                side=tx_type,
-                quantity=float(request.quantity),
-                order_type="MARKET",
-            )
-        except ValueError as ve:
-            raise HTTPException(
-                status_code=400,
-                detail=ErrorResponse.create(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    message=str(ve),
-                ).dict(),
-            ) from ve
+            from app.services.paper_trading import PaperTradingService
 
-        return TransactionResponse(
-            transaction_id=str(order.id),
-            symbol=symbol_ticker,
-            type=tx_type,
-            quantity=Decimal(str(order.quantity)),
-            price=Decimal(str(order.price)) if order.price is not None else request.price,
-            net_amount=Decimal(str(abs(order.net_amount))).quantize(Decimal("0.01")),
-            timestamp=order.timestamp,
-            portfolio_updated=True,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=ErrorResponse.create(
-                code=ErrorCode.INTERNAL_SERVER_ERROR,
-                message=f"Transaction failed: {str(exc)}"[:500],
-            ).dict(),
-        ) from exc
+            tx_type = request.type.upper()
+
+            if tx_type not in {"BUY", "SELL"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail=ErrorResponse.create(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        message="type must be BUY or SELL.",
+                    ).dict(),
+                )
+
+            symbol_ticker = request.symbol.upper().strip()
+
+            try:
+                order = await PaperTradingService.place_order(
+                    db=db,
+                    user_id=user_id_str,
+                    symbol=symbol_ticker,
+                    side=tx_type,
+                    quantity=float(request.quantity),
+                    order_type="MARKET",
+                )
+            except ValueError as ve:
+                raise HTTPException(
+                    status_code=400,
+                    detail=ErrorResponse.create(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        message=str(ve),
+                    ).dict(),
+                ) from ve
+
+            if order.price is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail=ErrorResponse.create(
+                        code=ErrorCode.SERVICE_UNAVAILABLE,
+                        message="Server-side market execution price is unavailable.",
+                    ).dict(),
+                )
+
+            return TransactionResponse(
+                transaction_id=str(order.id),
+                symbol=symbol_ticker,
+                type=tx_type,
+                quantity=Decimal(str(order.quantity)),
+                price=Decimal(str(order.price)),
+                net_amount=Decimal(str(abs(order.net_amount))).quantize(Decimal("0.01")),
+                timestamp=order.timestamp,
+                portfolio_updated=True,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail=ErrorResponse.create(
+                    code=ErrorCode.INTERNAL_SERVER_ERROR,
+                    message=f"Transaction failed: {str(exc)}"[:500],
+                ).dict(),
+            ) from exc
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/portfolio/transaction",
+        actor_key=f"user:{user_id_str}",
+        raw_key=idempotency_key,
+        payload=request.model_dump(mode="json"),
+        operation=_op,
+    )
 
 
 @router.get(
@@ -893,34 +931,48 @@ async def post_optimize(
         port_vol = float(np.sqrt(max(weights_arr.T @ cov_ann @ weights_arr, 1e-12)))
         port_sharpe = port_ret / port_vol if port_vol > 0 else 0.0
 
-        # Construct efficient frontier (exactly 100 points, as required by tests)
-        frontier = []
-        for ra in np.linspace(0.1, 10.0, 100):
-            w_step = optimize_mean_variance(
-                exp_returns=exp_returns, cov=cov_ann, risk_aversion=ra, max_weight=max_w
-            )
-            w_step = np.clip(w_step, 0.0, 1.0)
-            if w_step.sum() > 0:
-                w_step = w_step / w_step.sum()
-            else:
-                w_step = np.ones(N) / N
-
-            ret_step = float(w_step.T @ exp_returns)
-            vol_step = float(np.sqrt(max(w_step.T @ cov_ann @ w_step, 1e-12)))
-            sharpe_step = ret_step / vol_step if vol_step > 0 else 0.0
-
-            weights_dict = {
-                universe[idx]: Decimal(str(safe_round(w_step[idx], 4))) for idx in range(N)
-            }
-
-            frontier.append(
-                EfficientFrontierPoint(
-                    expected_return=Decimal(str(safe_round(ret_step, 4))),
-                    expected_volatility=Decimal(str(safe_round(vol_step, 4))),
-                    sharpe_ratio=Decimal(str(safe_round(sharpe_step, 4))),
-                    weights=weights_dict,
+        # Construct efficient frontier off the event loop (capped at 100 points).
+        def _compute_frontier(
+            exp_ret: np.ndarray,
+            cov_m: np.ndarray,
+            max_weight: float,
+            syms: list[str],
+            n_points: int = 100,
+        ) -> list[EfficientFrontierPoint]:
+            capped = max(2, min(n_points, 100))
+            n_assets = len(syms)
+            pts: list[EfficientFrontierPoint] = []
+            for ra in np.linspace(0.1, 10.0, capped):
+                w_step = optimize_mean_variance(
+                    exp_returns=exp_ret, cov=cov_m, risk_aversion=ra, max_weight=max_weight
                 )
-            )
+                w_step = np.clip(w_step, 0.0, 1.0)
+                if w_step.sum() > 0:
+                    w_step = w_step / w_step.sum()
+                else:
+                    w_step = np.ones(n_assets) / n_assets
+
+                ret_step = float(w_step.T @ exp_ret)
+                vol_step = float(np.sqrt(max(w_step.T @ cov_m @ w_step, 1e-12)))
+                sharpe_step = ret_step / vol_step if vol_step > 0 else 0.0
+
+                weights_dict = {
+                    syms[idx]: Decimal(str(safe_round(w_step[idx], 4))) for idx in range(n_assets)
+                }
+
+                pts.append(
+                    EfficientFrontierPoint(
+                        expected_return=Decimal(str(safe_round(ret_step, 4))),
+                        expected_volatility=Decimal(str(safe_round(vol_step, 4))),
+                        sharpe_ratio=Decimal(str(safe_round(sharpe_step, 4))),
+                        weights=weights_dict,
+                    )
+                )
+            return pts
+
+        frontier = await asyncio.to_thread(
+            _compute_frontier, exp_returns, cov_ann, max_w, universe, 100
+        )
 
         return OptimizationResponse(
             method=request.method,
@@ -958,22 +1010,7 @@ async def get_portfolio(
     if not current_user:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
-    import uuid
-
-    from sqlalchemy import select
-
-    from app.models.paper_trading import PaperWallet
-
-    uid = uuid.UUID(str(current_user.id))
-    deposits_res = await db.execute(
-        select(PaperWallet.balance).where(PaperWallet.user_id == uid)
-    )
-    # scalar_one() raises when a brand-new user has no PaperWallet row yet
-    # (nothing to fall back to via `or 0.0` if it never returns) - that was
-    # a 500 on every first /portfolio call for a freshly created account.
-    balance = deposits_res.scalar_one_or_none()
-    initial_cap = float(balance) if balance is not None else 0.0
-
+    initial_cap = await _fetch_initial_capital(db, str(current_user.id))
     holdings = await get_holdings(current_user=current_user, db=db)
 
     return {

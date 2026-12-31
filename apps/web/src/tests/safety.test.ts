@@ -29,7 +29,9 @@ describe('Safety Guard Rails', () => {
     const p3 = '\\?\\?\\s*0\\.5';
     const p4 = 'return\\s+0\\.85';
     const p5 = 'console\\.' + 'log';
-    const pattern = new RegExp([p1, p2, p3, p4, p5].join('|'));
+    const p6 = 'confidence\\s*:\\s*0\\.5\\b';
+    const p7 = 'Quant' + 'Edge';
+    const pattern = new RegExp([p1, p2, p3, p4, p5, p6, p7].join('|'));
 
     for (const file of files) {
       if (file.includes('safety.test.ts')) continue;

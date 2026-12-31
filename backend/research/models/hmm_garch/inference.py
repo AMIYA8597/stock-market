@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,6 +10,8 @@ import numpy as np
 
 from research.models.hmm_garch.hmm import StudentTHMM
 from research.models.hmm_garch.regime_detector import RegimeDetectionResult, detect_regime
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -167,8 +170,7 @@ class InferenceEngine:
             try:
                 results[symbol] = self.predict(ohlcv, train=train)
             except Exception as e:
-                # Log and continue with other symbols
-                print(f"Warning: Prediction failed for {symbol}: {e}")
+                logger.warning("Prediction failed for %s: %s", symbol, e)
                 continue
         return results
 

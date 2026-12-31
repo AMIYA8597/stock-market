@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import pickle
 from pathlib import Path
 
 import pandas as pd
@@ -44,12 +43,14 @@ class ClassicalDirectionalClassifier:
         return pd.Series(probs, index=X.index)
 
     def save(self, path: Path | str) -> None:
-        with open(path, 'wb') as f:
-            pickle.dump(self, f)
+        from app.core.artifact_integrity import safe_pickle_dump
+
+        safe_pickle_dump(self, path)
 
     @classmethod
     def load(cls, path: Path | str):
+        from app.core.artifact_integrity import safe_pickle_load
+
         if not Path(path).exists():
             return None
-        with open(path, 'rb') as f:
-            return pickle.load(f)
+        return safe_pickle_load(path)

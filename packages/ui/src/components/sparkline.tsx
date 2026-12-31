@@ -10,6 +10,7 @@ export interface SparklineProps {
   strokeWidth?: number;
   positive?: boolean;
   className?: string;
+  label?: string;
 }
 
 export function Sparkline({
@@ -19,24 +20,26 @@ export function Sparkline({
   strokeWidth = 1.5,
   positive,
   className,
+  label,
 }: SparklineProps) {
-  if (data.length < 2) return null;
+  const gradientId = React.useId();
+  const validData = data.filter((v) => Number.isFinite(v));
+  if (validData.length < 2) return null;
 
-  const isUp = positive ?? data[data.length - 1]! > data[0]!;
-  const min = Math.min(...data);
-  const max = Math.max(...data);
+  const isUp = positive ?? validData[validData.length - 1]! >= validData[0]!;
+  const min = Math.min(...validData);
+  const max = Math.max(...validData);
   const range = max - min || 1;
   const padding = 1;
 
-  const points = data.map((val, i) => {
-    const x = padding + (i / (data.length - 1)) * (width - 2 * padding);
+  const points = validData.map((val, i) => {
+    const x = padding + (i / (validData.length - 1)) * (width - 2 * padding);
     const y = padding + (1 - (val - min) / range) * (height - 2 * padding);
     return `${x},${y}`;
   });
 
   const polylinePoints = points.join(" ");
 
-  // Create gradient fill path
   const firstPoint = points[0]!;
   const lastPoint = points[points.length - 1]!;
   const fillPath = `M${firstPoint} ${points.map((p) => `L${p}`).join(" ")} L${lastPoint.split(",")[0]},${height} L${firstPoint.split(",")[0]},${height} Z`;
@@ -46,10 +49,13 @@ export function Sparkline({
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
       className={cn("overflow-visible", className)}
     >
       <defs>
-        <linearGradient id={`spark-grad-${isUp ? "up" : "down"}`} x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
           <stop
             offset="0%"
             stopColor={isUp ? "var(--nq-bull)" : "var(--nq-bear)"}
@@ -62,10 +68,7 @@ export function Sparkline({
           />
         </linearGradient>
       </defs>
-      <path
-        d={fillPath}
-        fill={`url(#spark-grad-${isUp ? "up" : "down"})`}
-      />
+      <path d={fillPath} fill={`url(#${gradientId})`} />
       <polyline
         points={polylinePoints}
         fill="none"

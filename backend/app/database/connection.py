@@ -27,28 +27,37 @@ settings = get_settings()
 
 
 # ─── Engine Configuration ────────────────────────────────────────────────
-def _get_engine_kwargs() -> dict:
-    kwargs = {
+def _is_postgres_url(url: str) -> bool:
+    lower = url.lower()
+    return lower.startswith("postgresql") or lower.startswith("postgres://")
+
+
+def _get_engine_kwargs(db_url: str | None = None, *, app_name: str = "neuroquant-api") -> dict:
+    target_url = db_url if db_url is not None else settings.DATABASE_URL
+    kwargs: dict = {
         "echo": settings.DEBUG,
         "echo_pool": settings.DEBUG,
     }
 
-    # The asyncpg-specific connect_args below (server_settings, ssl,
-    # statement_cache_size, ...) are meaningless — and rejected outright —
-    # for the sqlite+aiosqlite driver used by the documented local-dev
-    # fallback (README.md / LOCAL_SETUP.md). Only apply them for Postgres.
-    is_postgres = settings.DATABASE_URL.startswith("postgresql")
+    is_postgres = _is_postgres_url(target_url)
 
     if is_postgres:
-        connect_args = {
-            "server_settings": {"application_name": "neuroquant-api"},
-            "command_timeout": 15.0,  # roughly equivalent to statement_timeout for asyncpg
-            # Bounds the initial TCP/SSL handshake itself (distinct from
-            # command_timeout, which only bounds a query once connected).
-            # Without this, a DB host that's unreachable at boot (down,
-            # firewalled, wrong network route) hangs FastAPI's startup
-            # lifespan forever instead of logging the warning already
-            # written for this case below and letting the app continue.
+        is_supabase_pooler = "pooler.supabase.com" in target_url or ":6543" in target_url
+        use_null_pool = settings.DB_POOL_MODE == "transaction" or ":6543" in target_url
+
+        server_settings: dict[str, str] = {"application_name": app_name}
+        # Only pass Postgres GUC timeouts directly when not behind a transaction pooler
+        # (PgBouncer/Supavisor transaction mode can reject non-standard startup params).
+        if not use_null_pool and not is_supabase_pooler:
+            stmt_ms = max(1000, int(getattr(settings, "DB_STATEMENT_TIMEOUT_MS", 15000)))
+            server_settings["statement_timeout"] = str(stmt_ms)
+            server_settings["lock_timeout"] = "5000"
+            server_settings["idle_in_transaction_session_timeout"] = "30000"
+
+        command_timeout = max(1.0, float(getattr(settings, "DB_STATEMENT_TIMEOUT_MS", 15000)) / 1000.0)
+        connect_args: dict = {
+            "server_settings": server_settings,
+            "command_timeout": command_timeout,
             "timeout": 10.0,
         }
         if settings.DB_SSL_REQUIRED:
@@ -56,22 +65,19 @@ def _get_engine_kwargs() -> dict:
             # True (full verification via ssl.create_default_context()):
             # Supabase's connection pooler (PgBouncer/Supavisor) presents a
             # certificate chain that terminates in a self-signed cert not
-            # in the public CA trust store, so strict verification always
-            # fails with CERTIFICATE_VERIFY_FAILED against it.
+            # in the public CA trust store.
             connect_args["ssl"] = "require"
 
-        is_supabase_pooler = (
-            "pooler.supabase.com" in settings.DATABASE_URL or ":6543" in settings.DATABASE_URL
-        )
-        if settings.DB_POOL_MODE == "transaction" or is_supabase_pooler:
+        if use_null_pool or is_supabase_pooler:
             connect_args["statement_cache_size"] = 0
             connect_args["prepared_statement_cache_size"] = 0
 
-        if settings.DB_POOL_MODE == "transaction":
+        if use_null_pool:
             kwargs["poolclass"] = NullPool
         else:
-            kwargs["pool_size"] = getattr(settings, "DB_POOL_SIZE", 5)
-            kwargs["max_overflow"] = getattr(settings, "DB_MAX_OVERFLOW", 5)
+            kwargs["pool_size"] = getattr(settings, "DB_POOL_SIZE", 10)
+            kwargs["max_overflow"] = getattr(settings, "DB_MAX_OVERFLOW", 10)
+            kwargs["pool_timeout"] = getattr(settings, "DB_POOL_TIMEOUT", 10)
             kwargs["pool_pre_ping"] = True
             kwargs["pool_recycle"] = (
                 min(getattr(settings, "DB_POOL_RECYCLE", 300), 300)
@@ -144,7 +150,30 @@ async_session_factory = async_sessionmaker(
     autocommit=False,
 )
 
-logger.debug("database_session_factory_created")
+# Optional read-replica engine for offloading read-heavy queries.
+# Falls back transparently to the primary engine when READ_DATABASE_URL is unset.
+_read_db_url = getattr(settings, "READ_DATABASE_URL", "").strip()
+read_engine = (
+    create_async_engine(
+        _normalize_async_db_url(_read_db_url),
+        **_get_engine_kwargs(_read_db_url, app_name="neuroquant-api-read"),
+    )
+    if _read_db_url
+    else engine
+)
+read_session_factory = (
+    async_sessionmaker(
+        read_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+        autocommit=False,
+    )
+    if _read_db_url
+    else async_session_factory
+)
+
+logger.debug("database_session_factory_created", read_replica_enabled=bool(_read_db_url))
 
 
 # ─── ORM Base Class ───────────────────────────────────────────────────────
@@ -174,24 +203,12 @@ class Base(DeclarativeBase):
     pass
 
 
-# ─── Connection Pool Event Handlers ────────────────────────────────────
-# Only register PostgreSQL-specific listeners if we're using PostgreSQL.
-# SQLite does not support SET, CREATE EXTENSION, etc.
-_is_postgres = True
-
-
 # ─── Session Dependency ────────────────────────────────────────────────
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
     """Get an async database session for dependency injection.
 
     DEPRECATED: Use get_db() from app.core.dependencies instead.
     This function is kept for backwards compatibility.
-
-    Yields:
-        AsyncSession: SQLAlchemy async session.
-
-    Raises:
-        Exception: Propagates any database errors.
     """
     from contextlib import suppress
 
@@ -199,21 +216,32 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
         try:
             yield session
             if session.in_transaction():
-                if session.new or session.dirty or session.deleted:
+                if (
+                    session.new
+                    or session.dirty
+                    or session.deleted
+                    or session.info.get("dirty_core_write")
+                ):
                     await session.commit()
                 else:
-                    try:
-                        await session.commit()
-                    except Exception:
-                        with suppress(Exception):
-                            await session.rollback()
+                    await session.rollback()
         except Exception:
             with suppress(Exception):
                 await session.rollback()
             raise
+
+
+async def get_read_session() -> AsyncGenerator[AsyncSession, None]:
+    """Yield a read-only database session (uses READ_DATABASE_URL when configured)."""
+    from contextlib import suppress
+
+    async with read_session_factory() as session:
+        try:
+            yield session
         finally:
-            with suppress(Exception):
-                await session.close()
+            if session.in_transaction():
+                with suppress(Exception):
+                    await session.rollback()
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

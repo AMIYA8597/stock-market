@@ -1,0 +1,17 @@
+# Next.js 14.2.35 advisories whose fixes exist only in Next.js 15.x / 16.x
+# (major-version upgrade deferred to a dedicated migration PR).
+# Mirrored with root package.json `pnpm.auditConfig.ignoreGhsas`.
+# All other HIGH/CRITICAL vulnerabilities, misconfigs, and secrets remain
+# strictly blocking (exit-code: 1) in Trivy CI.
+CVE-2026-44573
+CVE-2026-44578
+CVE-2026-64641
+CVE-2026-64645
+CVE-2026-64649
+CVE-2026-75604
+CVE-2026-94482
+GHSA-2464-fhr4-w9xw
+GHSA-2xp9-vwfh-vxw4
+GHSA-8h8q-6873-q5fj
+GHSA-h25m-26qc-wcjf
+GHSA-q4gf-8mx6-v5v3

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ForecastRequest(BaseModel):
     """Request to generate a price forecast."""
+
+    model_config = ConfigDict(extra="forbid")
 
     symbol: str
     horizons: list[str] = Field(

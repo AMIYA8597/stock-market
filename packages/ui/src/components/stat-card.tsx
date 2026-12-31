@@ -15,27 +15,37 @@ export interface StatCardProps {
 
 export function StatCard({ title, value, trend, icon: Icon, delay = 0 }: StatCardProps): JSX.Element {
   const isNumber = typeof trend === 'number';
-  const positive = isNumber 
-    ? (trend as number) >= 0 
+  const positive = isNumber
+    ? (trend as number) >= 0
     : (typeof trend === 'string' ? !trend.toLowerCase().includes('loss') : true);
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 18 }}
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.45, delay }}
-      whileHover={{ y: -4, scale: 1.02 }}
+      transition={{ duration: 0.2, delay: Math.min(delay, 0.2), ease: [0.22, 1, 0.36, 1] }}
     >
-      <Card className="h-full bg-[var(--ds-surface-1)]/90">
+      <Card interactive className="h-full bg-[var(--ds-surface-1)]/95">
         <CardContent className="p-5">
-          <div className="flex items-start justify-between">
-            <div>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
               <p className="text-xs uppercase tracking-[0.1em] text-[var(--ds-text-secondary)]">{title}</p>
-              <p className="mt-2 text-3xl font-semibold leading-none">{value}</p>
-              <div className={cn('mt-3 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold', positive ? 'bg-[rgba(20,184,109,0.18)] text-[var(--ds-color-success-500)]' : 'bg-[rgba(221,53,93,0.18)] text-[var(--ds-color-danger-500)]')}>
+              <p className="mt-2 font-mono text-3xl font-semibold leading-none tabular-nums text-[var(--ds-text-primary)]">{value}</p>
+              <div
+                className={cn(
+                  'mt-3 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums',
+                  positive
+                    ? 'bg-[rgba(20,184,109,0.16)] text-[var(--ds-color-success-500)]'
+                    : 'bg-[rgba(221,53,93,0.16)] text-[var(--ds-color-danger-500)]'
+                )}
+              >
                 {isNumber ? (
                   <>
-                    {positive ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
+                    {positive ? (
+                      <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
                     {positive ? '+' : ''}{(trend as number).toFixed(1)}%
                   </>
                 ) : (
@@ -43,8 +53,19 @@ export function StatCard({ title, value, trend, icon: Icon, delay = 0 }: StatCar
                 )}
               </div>
             </div>
-            <div className={cn('rounded-[var(--ds-radius-lg)] p-2.5', positive ? 'bg-[var(--ds-color-primary-400)]/18' : 'bg-[var(--ds-color-danger-500)]/18')}>
-              <Icon className={cn('h-5 w-5', positive ? 'text-[var(--ds-color-primary-300)]' : 'text-[var(--ds-color-danger-500)]')} />
+            <div
+              aria-hidden="true"
+              className={cn(
+                'shrink-0 rounded-[var(--ds-radius-lg)] p-2.5',
+                positive ? 'bg-[rgba(35,191,245,0.14)]' : 'bg-[rgba(221,53,93,0.14)]'
+              )}
+            >
+              <Icon
+                className={cn(
+                  'h-5 w-5',
+                  positive ? 'text-[var(--ds-color-primary-300)]' : 'text-[var(--ds-color-danger-500)]'
+                )}
+              />
             </div>
           </div>
         </CardContent>

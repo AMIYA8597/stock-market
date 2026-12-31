@@ -1,6 +1,8 @@
 """News and Sentiment endpoints router (GET /news/*)."""
 
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,16 +15,17 @@ router = APIRouter(prefix="/news", tags=["news"])
 
 
 @router.get("/{symbol}")
-async def get_news_for_symbol(symbol: str, db: AsyncSession = Depends(get_db)):
+async def get_news_for_symbol(
+    symbol: str,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    db: AsyncSession = Depends(get_db),
+):
     """Get scraped news and sentiment for a specific symbol."""
-    clean_symbol = symbol.split(".")[0].upper()
     norm_symbol = MarketDataService._normalize_symbol(symbol)
     try:
         inst_res = await db.execute(
-            select(Instrument).where(
-                (Instrument.canonical_symbol == norm_symbol)
-                | (Instrument.canonical_symbol.startswith(clean_symbol))
-            )
+            select(Instrument).where(Instrument.canonical_symbol == norm_symbol)
         )
         instrument = inst_res.scalars().first()
     except Exception:
@@ -35,7 +38,8 @@ async def get_news_for_symbol(symbol: str, db: AsyncSession = Depends(get_db)):
         select(NewsSentiment)
         .where(NewsSentiment.symbol_id == instrument.id)
         .order_by(NewsSentiment.published_at.desc())
-        .limit(50)
+        .offset(offset)
+        .limit(limit)
     )
     articles = news_res.scalars().all()
 

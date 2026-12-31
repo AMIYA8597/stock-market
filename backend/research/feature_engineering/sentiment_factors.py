@@ -39,16 +39,21 @@ class SentimentFactorsBuilder(FeatureBuilder):
             for col in sentiment_cols:
                 data[col] = data[col].shift(1).fillna(0.0)
 
-        score = data["sentiment_score"].astype(float)
-        # We add 3-day momentum:
-        data["sentiment_ewm_7"] = score.ewm(span=7, adjust=False).mean()
-        data["sentiment_ewm_21"] = score.ewm(span=21, adjust=False).mean()
-        data["sentiment_vol_21"] = score.rolling(21, min_periods=5).std()
-        data["sentiment_z_21"] = (score - score.rolling(21, min_periods=5).mean()) / score.rolling(
-            21, min_periods=5
-        ).std().replace(0, pd.NA)
+        # Compute rolling/EWMA features strictly per symbol to prevent cross-ticker bleed
+        def _build_per_group(g: pd.DataFrame) -> pd.DataFrame:
+            score = g["sentiment_score"].astype(float)
+            g["sentiment_ewm_7"] = score.ewm(span=7, adjust=False).mean()
+            g["sentiment_ewm_21"] = score.ewm(span=21, adjust=False).mean()
+            roll_mean = score.rolling(21, min_periods=5).mean()
+            roll_std = score.rolling(21, min_periods=5).std()
+            g["sentiment_vol_21"] = roll_std
+            g["sentiment_z_21"] = (score - roll_mean) / roll_std.replace(0, pd.NA)
+            g["sentiment_mom_3"] = score - score.shift(3)
+            return g
 
-        # 3-day sentiment momentum
-        data["sentiment_mom_3"] = score - score.shift(3)
+        if "symbol" in data.columns:
+            data = data.groupby("symbol", group_keys=False).apply(_build_per_group)
+        else:
+            data = _build_per_group(data)
 
         return data

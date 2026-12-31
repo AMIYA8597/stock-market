@@ -18,8 +18,12 @@ class BaseRepository[ModelType: Base]:
         result = await self.session.execute(select(self.model).where(self.model.id == id))
         return result.scalars().first()
 
-    async def get_all(self) -> list[ModelType]:
-        result = await self.session.execute(select(self.model))
+    async def get_all(self, *, limit: int = 100, offset: int = 0) -> list[ModelType]:
+        bounded_limit = min(max(1, limit), 200)
+        bounded_offset = max(0, offset)
+        result = await self.session.execute(
+            select(self.model).offset(bounded_offset).limit(bounded_limit)
+        )
         return list(result.scalars().all())
 
     def add(self, obj: ModelType) -> ModelType:

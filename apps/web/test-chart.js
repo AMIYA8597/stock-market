@@ -1,3 +1,4 @@
+const path = require('path');
 const puppeteer = require('puppeteer');
 const fs = require('fs');
 
@@ -27,7 +28,7 @@ const fs = require('fs');
   await new Promise(r => setTimeout(r, 5000));
 
   // Take screenshot
-  const screenshotPath = 'C:\\Users\\USER\\.gemini\\antigravity\\brain\\755e8706-7fdd-45f4-a4b9-2abab251020b\\chart_render.png';
+  const screenshotPath = process.env.CHART_SCREENSHOT_PATH || path.join(__dirname, 'chart_render.png');
   await page.screenshot({ path: screenshotPath });
   console.log(`Screenshot saved to ${screenshotPath}`);
 

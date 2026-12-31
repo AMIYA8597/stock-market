@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import torch
@@ -10,6 +11,8 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 
 from research.models.tft.architecture import TemporalFusionTransformer
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -112,12 +115,8 @@ def train_tft(
         epoch_loss = 0.0
         n_batches = 0
 
-        # Shuffle data for better generalization
-        perm = torch.randperm(
-            n, device=device if device.startswith("cuda") else torch.device("cpu")
-        )
-        if device.startswith("cuda"):
-            perm = perm.to(device)
+        # Keep index tensor on the same device as x_hist/x_fut/y before slicing
+        perm = torch.randperm(n, device=x_hist.device)
 
         for start in range(0, n, cfg.batch_size):
             end = min(start + cfg.batch_size, n)
@@ -149,8 +148,12 @@ def train_tft(
         losses.append(avg_loss)
 
         if (epoch + 1) % max(1, cfg.epochs // 10) == 0:
-            print(
-                f"Epoch {epoch + 1}/{cfg.epochs}, Loss: {avg_loss:.6f}, LR: {scheduler.get_last_lr()[0]:.6e}"
+            logger.info(
+                "Epoch %d/%d, Loss: %.6f, LR: %.6e",
+                epoch + 1,
+                cfg.epochs,
+                avg_loss,
+                scheduler.get_last_lr()[0],
             )
 
     return losses

@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { Badge, Card, CardHeader, CardTitle } from "@neuroquant/ui";
+import { Badge, Card, CardHeader, CardTitle, LazyInView } from "@neuroquant/ui";
 import { portfolioApi } from "@/lib/api-client";
 import {
   SimpleDonutChart,
@@ -25,23 +25,31 @@ export default function PortfolioOptimizerRoutePage(): JSX.Element {
 }
 
 function PortfolioOptimizerPage(): JSX.Element {
-  const [method, setMethod] = useState<"hrp" | "max_sharpe" | "min_volatility" | "efficient_risk">("max_sharpe");
-  const [targetReturn, setTargetReturn] = useState<number>(0.15);
+  const [method, setMethod] = useState<"hrp" | "black_litterman" | "cvar" | "mean_variance">("hrp");
+  const [useMlViews, setUseMlViews] = useState<boolean>(true);
   
   const { data: portfolios, isLoading: isLoadingPortfolios } = useQuery({
     queryKey: ["portfolios"],
     queryFn: () => portfolioApi.list()
   });
 
-  const portfolioId = portfolios?.[0]?.id;
+  const activePortfolio = portfolios?.[0];
+  const portfolioId = activePortfolio?.id;
+  const universe = useMemo(
+    () => (activePortfolio?.holdings ?? []).map((h) => h.symbol).filter(Boolean),
+    [activePortfolio?.holdings],
+  );
 
   const optimizeMutation = useMutation({
     mutationFn: () => {
       if (!portfolioId) throw new Error("No portfolio available.");
+      if (universe.length < 2) {
+        throw new Error("Add at least 2 holdings to your portfolio before running the optimizer.");
+      }
       return portfolioApi.optimize({
-        portfolio_id: portfolioId,
+        universe,
         method,
-        target_return: method === "efficient_risk" ? targetReturn : undefined,
+        use_ml_views: useMlViews,
       });
     }
   });
@@ -52,7 +60,10 @@ function PortfolioOptimizerPage(): JSX.Element {
     if (!result || !result.weights) {
       return [] as Array<[string, number]>;
     }
-    return Object.entries(result.weights).sort((a, b) => b[1] - a[1]);
+    const entries: Array<[string, number]> = Array.isArray(result.weights)
+      ? result.weights.map((item: { symbol: string; weight: number | string }) => [item.symbol, Number(item.weight)])
+      : Object.entries(result.weights).map(([symbol, weight]) => [symbol, Number(weight)]);
+    return entries.filter(([, w]) => Number.isFinite(w)).sort((a, b) => b[1] - a[1]);
   }, [result]);
 
   const donutSlices = useMemo<DonutSlice[]>(() => {
@@ -140,31 +151,24 @@ function PortfolioOptimizerPage(): JSX.Element {
               <select
                 className="w-full rounded-[1rem] border border-white/10 bg-[var(--nq-bg-base)] px-3 py-2 text-[var(--nq-text-primary)] outline-none transition focus:border-[var(--nq-accent)]"
                 value={method}
-                onChange={(event) => setMethod(event.target.value as any)}
+                onChange={(event) => setMethod(event.target.value as "hrp" | "black_litterman" | "cvar" | "mean_variance")}
               >
-                <option value="max_sharpe">Max Sharpe</option>
-                <option value="min_volatility">Min Volatility</option>
-                <option value="efficient_risk">Efficient Risk</option>
                 <option value="hrp">HRP</option>
+                <option value="black_litterman">Black-Litterman</option>
+                <option value="cvar">CVaR</option>
+                <option value="mean_variance">Mean-Variance</option>
               </select>
             </label>
 
-            {method === "efficient_risk" && (
-              <div className="rounded-[1rem] border border-white/10 bg-[rgba(255,255,255,0.04)] p-3 text-xs">
-                <label className="mb-2 flex items-center justify-between">
-                  <span className="text-[var(--nq-text-secondary)]">Target Return</span>
-                  <span>{formatPercent(targetReturn)}</span>
-                </label>
-                <input
-                  type="range"
-                  min={1}
-                  max={50}
-                  value={Math.round(targetReturn * 100)}
-                  onChange={(event) => setTargetReturn(Number(event.target.value) / 100)}
-                  className="w-full"
-                />
-              </div>
-            )}
+            <label className="flex items-center gap-2 rounded-[1rem] border border-white/10 bg-[rgba(255,255,255,0.04)] p-3 text-xs text-[var(--nq-text-secondary)]">
+              <input
+                type="checkbox"
+                checked={useMlViews}
+                onChange={(event) => setUseMlViews(event.target.checked)}
+                className="rounded border-white/20"
+              />
+              <span>Incorporate ML signal views</span>
+            </label>
 
             <button
               className="w-full rounded-[1rem] bg-[linear-gradient(135deg,var(--nq-accent),#69f5ff)] px-4 py-2 text-sm font-semibold text-[#061219] shadow-[0_14px_28px_rgba(0,212,245,0.28)] transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-70"
@@ -226,27 +230,27 @@ function PortfolioOptimizerPage(): JSX.Element {
                   <div className="flex justify-between border-b border-white/5 pb-2">
                     <span className="text-[var(--nq-text-secondary)]">Exp. Return</span>
                     <span className="font-semibold text-[var(--nq-bull)]">
-                      {formatPercent(result.expected_return)}
+                      {formatPercent(Number(result.expected_return ?? 0))}
                     </span>
                   </div>
                   <div className="flex justify-between border-b border-white/5 pb-2">
                     <span className="text-[var(--nq-text-secondary)]">Exp. Volatility</span>
                     <span className="font-semibold text-[var(--nq-accent-cyan)]">
-                      {formatPercent(result.expected_volatility)}
+                      {formatPercent(Number(result.expected_volatility ?? 0))}
                     </span>
                   </div>
                   <div className="flex justify-between border-b border-white/5 pb-2">
                     <span className="text-[var(--nq-text-secondary)]">Sharpe Ratio</span>
                     <span className="font-semibold text-[var(--nq-text-primary)]">
-                      {result.sharpe_ratio?.toFixed(3)}
+                      {Number.isFinite(Number(result.sharpe_ratio)) ? Number(result.sharpe_ratio).toFixed(3) : "--"}
                     </span>
                   </div>
                 </div>
               </div>
               <div className="mt-6 flex justify-center">
-                 <div className="h-[200px] w-full max-w-[200px]">
+                 <LazyInView className="h-[200px] w-full max-w-[200px]">
                   {donutSlices.length > 0 && <SimpleDonutChart data={donutSlices} />}
-                 </div>
+                 </LazyInView>
               </div>
             </Card>
           </section>

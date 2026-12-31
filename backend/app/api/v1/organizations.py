@@ -2,17 +2,18 @@ import hashlib
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import require_role
+from app.core.dependencies import get_rate_limiter
+from app.core.rbac import Permission, can_manage_role_transition, require_permission
 from app.core.security import (
     RequestContext,
     get_current_context,
-    invalidate_auth_context_cache,
 )
 from app.database.connection import get_db
 from app.models.identity import ApiKey, Invitation, Organization, OrgMember, User
@@ -38,15 +39,20 @@ class OrganizationResponse(BaseModel):
 
 @router.get("", response_model=list[OrganizationResponse])
 async def list_user_organizations(
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db)
 ):
-    # Returns all organizations the user is a member of
+    # Returns organizations the user is a member of (paginated)
     user_id = uuid.UUID(ctx.user_id)
     result = await db.execute(
         select(Organization, OrgMember)
         .join(OrgMember, OrgMember.organization_id == Organization.id)
         .where(OrgMember.user_id == user_id, OrgMember.status == "active")
+        .order_by(Organization.name.asc())
+        .offset(offset)
+        .limit(limit)
     )
     rows = result.all()
     return [
@@ -71,7 +77,9 @@ class MemberResponse(BaseModel):
 @router.get("/{org_id}/members", response_model=list[MemberResponse])
 async def list_members(
     org_id: str,
-    ctx: RequestContext = Depends(require_role("ADMIN")),
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    ctx: RequestContext = Depends(require_permission(Permission.ORG_MEMBERS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db)
 ):
     if ctx.organization_id != org_id:
@@ -81,6 +89,9 @@ async def list_members(
         select(OrgMember, User)
         .join(User, User.id == OrgMember.user_id)
         .where(OrgMember.organization_id == uuid.UUID(org_id))
+        .order_by(User.email.asc())
+        .offset(offset)
+        .limit(limit)
     )
     rows = result.all()
     return [
@@ -103,72 +114,89 @@ class InviteRequest(BaseModel):
 async def invite_member(
     org_id: str,
     payload: InviteRequest,
-    ctx: RequestContext = Depends(require_role("ADMIN")),
-    db: AsyncSession = Depends(get_db)
+    ctx: RequestContext = Depends(require_permission(Permission.ORG_MEMBERS_INVITE, require_org=True)),
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    _rate_limit: None = Depends(get_rate_limiter(requests=20, window=60)),
 ):
     if ctx.organization_id != org_id:
         raise HTTPException(status_code=403, detail="Cross-organization access denied")
 
-    from app.api.v1.admin import VALID_ORG_ROLES
+    from app.core.idempotency import run_idempotent
 
-    role = payload.role.upper().strip()
-    if role not in VALID_ORG_ROLES:
-        raise HTTPException(status_code=400, detail=f"role must be one of {sorted(VALID_ORG_ROLES)}")
-    if role == "OWNER" and ctx.organization_role != "OWNER":
-        raise HTTPException(status_code=403, detail="Only the organization owner can invite an owner.")
+    async def _op() -> dict:
+        from app.api.v1.admin import VALID_ORG_ROLES
 
-    email = _normalize_email(payload.email)
-    org_uuid = uuid.UUID(org_id)
-    now = datetime.now(UTC)
+        role = payload.role.upper().strip()
+        if role not in VALID_ORG_ROLES:
+            raise HTTPException(
+                status_code=400, detail=f"role must be one of {sorted(VALID_ORG_ROLES)}"
+            )
+        allowed, reason = can_manage_role_transition(ctx.organization_role, None, role)
+        if not allowed:
+            raise HTTPException(status_code=403, detail=reason)
 
-    already_member = await db.execute(
-        select(OrgMember.id)
-        .join(User, User.id == OrgMember.user_id)
-        .where(OrgMember.organization_id == org_uuid, func.lower(User.email) == email)
-    )
-    if already_member.first():
-        raise HTTPException(status_code=409, detail="User is already a member")
+        email = _normalize_email(payload.email)
+        org_uuid = uuid.UUID(org_id)
+        now = datetime.now(UTC)
 
-    # A pending invitation that has expired must not block a fresh one.
-    existing = await db.execute(
-        select(Invitation).where(
-            Invitation.organization_id == org_uuid,
-            func.lower(Invitation.email) == email,
-            Invitation.status == "pending",
+        already_member = await db.execute(
+            select(OrgMember.id)
+            .join(User, User.id == OrgMember.user_id)
+            .where(OrgMember.organization_id == org_uuid, func.lower(User.email) == email)
         )
+        if already_member.first():
+            raise HTTPException(status_code=409, detail="User is already a member")
+
+        # A pending invitation that has expired must not block a fresh one.
+        existing = await db.execute(
+            select(Invitation).where(
+                Invitation.organization_id == org_uuid,
+                func.lower(Invitation.email) == email,
+                Invitation.status == "pending",
+            )
+        )
+        for inv in existing.scalars().all():
+            if _as_utc(inv.expires_at) > now:
+                raise HTTPException(status_code=409, detail="Invitation already pending")
+            inv.status = "expired"
+
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+
+        invitation = Invitation(
+            organization_id=org_uuid,
+            inviter_id=uuid.UUID(ctx.user_id),
+            email=email,
+            role=role,
+            token_hash=token_hash,
+            status="pending",
+            expires_at=now + INVITATION_TTL,
+        )
+        db.add(invitation)
+        await db.commit()
+
+        # No invitation email is sent: the platform has no outbound mail
+        # configured. The inviting admin gets the code exactly once (only its
+        # SHA-256 is stored) and shares it; the invitee redeems it with
+        # POST /organizations/invitations/accept while signed in with this email.
+        return {
+            "success": True,
+            "message": "Invitation created. No email was sent; share this one-time code with the invitee.",
+            "invitation_id": str(invitation.id),
+            "email_sent": False,
+            "token": token,
+            "expires_at": invitation.expires_at.isoformat(),
+        }
+
+    return await run_idempotent(
+        db,
+        scope=f"POST:/api/v1/organizations/{org_id}/invitations",
+        actor_key=f"org:{org_id}:user:{ctx.user_id}",
+        raw_key=idempotency_key,
+        payload=payload.model_dump(mode="json"),
+        operation=_op,
     )
-    for inv in existing.scalars().all():
-        if _as_utc(inv.expires_at) > now:
-            raise HTTPException(status_code=409, detail="Invitation already pending")
-        inv.status = "expired"
-
-    token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-
-    invitation = Invitation(
-        organization_id=org_uuid,
-        inviter_id=uuid.UUID(ctx.user_id),
-        email=email,
-        role=role,
-        token_hash=token_hash,
-        status="pending",
-        expires_at=now + INVITATION_TTL,
-    )
-    db.add(invitation)
-    await db.commit()
-
-    # No invitation email is sent: the platform has no outbound mail
-    # configured. The inviting admin gets the code exactly once (only its
-    # SHA-256 is stored) and shares it; the invitee redeems it with
-    # POST /organizations/invitations/accept while signed in with this email.
-    return {
-        "success": True,
-        "message": "Invitation created. No email was sent; share this one-time code with the invitee.",
-        "invitation_id": str(invitation.id),
-        "email_sent": False,
-        "token": token,
-        "expires_at": invitation.expires_at.isoformat(),
-    }
 
 
 class InvitationResponse(BaseModel):
@@ -189,7 +217,9 @@ def _effective_status(inv: Invitation, now: datetime) -> str:
 @router.get("/{org_id}/invitations", response_model=list[InvitationResponse])
 async def list_invitations(
     org_id: str,
-    ctx: RequestContext = Depends(require_role("ADMIN")),
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    ctx: RequestContext = Depends(require_permission(Permission.ORG_MEMBERS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db),
 ):
     """Invitations of the caller's organization. Codes are never returned again."""
@@ -199,6 +229,8 @@ async def list_invitations(
         select(Invitation)
         .where(Invitation.organization_id == uuid.UUID(org_id))
         .order_by(Invitation.created_at.desc())
+        .offset(offset)
+        .limit(limit)
     )
     now = datetime.now(UTC)
     return [
@@ -218,7 +250,7 @@ async def list_invitations(
 async def revoke_invitation(
     org_id: str,
     invitation_id: str,
-    ctx: RequestContext = Depends(require_role("ADMIN")),
+    ctx: RequestContext = Depends(require_permission(Permission.ORG_MEMBERS_INVITE, require_org=True)),
     db: AsyncSession = Depends(get_db),
 ):
     if ctx.organization_id != org_id:
@@ -251,6 +283,7 @@ async def accept_invitation(
     payload: AcceptInvitationRequest,
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
+    _rate_limit: None = Depends(get_rate_limiter(requests=15, window=60)),
 ):
     """Redeem an invitation code. The signed-in user's email must match the invite."""
     if not ctx.user_id:
@@ -260,7 +293,9 @@ async def accept_invitation(
         raise HTTPException(status_code=401, detail="Sign in to accept an invitation")
 
     token_hash = hashlib.sha256(payload.token.strip().encode()).hexdigest()
-    result = await db.execute(select(Invitation).where(Invitation.token_hash == token_hash))
+    result = await db.execute(
+        select(Invitation).where(Invitation.token_hash == token_hash).with_for_update()
+    )
     inv = result.scalars().first()
     # Same answer for unknown codes and other people's codes so codes cannot be probed.
     if inv is None or _normalize_email(inv.email) != _normalize_email(user.email):
@@ -294,7 +329,9 @@ async def accept_invitation(
     inv.accepted_by_id = user.id
     inv.accepted_at = now
     await db.commit()
-    invalidate_auth_context_cache()
+    from app.core.security import invalidate_auth_context_cache_distributed
+
+    await invalidate_auth_context_cache_distributed(str(user.auth_id))
     return {
         "success": True,
         "organization_id": str(inv.organization_id),
@@ -302,57 +339,116 @@ async def accept_invitation(
     }
 
 # API Keys
+ALLOWED_API_KEY_SCOPES: frozenset[str] = frozenset({
+    "market:read",
+    "signals:read",
+    "predictions:read",
+    "portfolio:read",
+    "portfolio:write",
+    "paper:read",
+    "paper:write",
+    "alerts:read",
+    "alerts:write",
+    "backtests:read",
+    "backtests:write",
+    "research:read",
+    "watchlists:read",
+    "watchlists:write",
+    "org:read",
+})
+
+
+def _validate_api_key_scopes(raw_scopes: str) -> str:
+    tokens = [
+        tok.strip().lower()
+        for part in raw_scopes.split(",")
+        for tok in part.split()
+        if tok.strip()
+    ]
+    if not tokens:
+        raise HTTPException(status_code=400, detail="At least one valid API key scope is required.")
+    invalid = sorted({t for t in tokens if t not in ALLOWED_API_KEY_SCOPES})
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported API key scope(s): {', '.join(invalid)}.",
+        )
+    return ",".join(dict.fromkeys(tokens))
+
+
 class ApiKeyCreate(BaseModel):
-    name: str
-    scopes: str
+    name: str = Field(..., min_length=1, max_length=120)
+    scopes: str = Field(..., min_length=1, max_length=500)
 
 @router.post("/{org_id}/api-keys")
 async def create_api_key(
     org_id: str,
     payload: ApiKeyCreate,
-    ctx: RequestContext = Depends(require_role("ADMIN")),
-    db: AsyncSession = Depends(get_db)
+    ctx: RequestContext = Depends(require_permission(Permission.ORG_API_KEYS_WRITE, require_org=True)),
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    _rate_limit: None = Depends(get_rate_limiter(requests=10, window=60)),
 ):
     if ctx.organization_id != org_id:
         raise HTTPException(status_code=403, detail="Cross-organization access denied")
 
-    raw_key = secrets.token_urlsafe(32)
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    prefix = raw_key[:8]
+    normalized_scopes = _validate_api_key_scopes(payload.scopes)
 
-    api_key = ApiKey(
-        organization_id=uuid.UUID(org_id),
-        created_by_id=uuid.UUID(ctx.user_id),
-        prefix=prefix,
-        key_hash=key_hash,
-        name=payload.name,
-        scopes=payload.scopes,
-        status="active"
-    )
-    db.add(api_key)
-    await db.commit()
+    from app.core.idempotency import run_idempotent
 
-    return {
-        "success": True,
-        "data": {
-            "id": str(api_key.id),
-            "key": raw_key, # Show only once!
-            "prefix": prefix,
-            "scopes": api_key.scopes
+    async def _op() -> dict:
+        raw_key = secrets.token_urlsafe(32)
+        key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
+        prefix = raw_key[:8]
+
+        api_key = ApiKey(
+            organization_id=uuid.UUID(org_id),
+            created_by_id=uuid.UUID(ctx.user_id),
+            prefix=prefix,
+            key_hash=key_hash,
+            name=payload.name,
+            scopes=normalized_scopes,
+            status="active",
+        )
+        db.add(api_key)
+        await db.commit()
+
+        return {
+            "success": True,
+            "data": {
+                "id": str(api_key.id),
+                "key": raw_key,  # Show only once!
+                "prefix": prefix,
+                "scopes": api_key.scopes,
+            },
         }
-    }
+
+    return await run_idempotent(
+        db,
+        scope=f"POST:/api/v1/organizations/{org_id}/api-keys",
+        actor_key=f"org:{org_id}:user:{ctx.user_id}",
+        raw_key=idempotency_key,
+        payload=payload.model_dump(mode="json"),
+        operation=_op,
+    )
 
 @router.get("/{org_id}/api-keys")
 async def list_api_keys(
     org_id: str,
-    ctx: RequestContext = Depends(require_role("ADMIN")),
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    ctx: RequestContext = Depends(require_permission(Permission.ORG_API_KEYS_READ, require_org=True)),
     db: AsyncSession = Depends(get_db)
 ):
     if ctx.organization_id != org_id:
         raise HTTPException(status_code=403, detail="Cross-organization access denied")
 
     result = await db.execute(
-        select(ApiKey).where(ApiKey.organization_id == uuid.UUID(org_id), ApiKey.status == "active")
+        select(ApiKey)
+        .where(ApiKey.organization_id == uuid.UUID(org_id), ApiKey.status == "active")
+        .order_by(ApiKey.created_at.desc())
+        .offset(offset)
+        .limit(limit)
     )
     keys = result.scalars().all()
 
@@ -377,13 +473,32 @@ class OrganizationCreate(BaseModel):
 async def create_organization(
     payload: OrganizationCreate,
     ctx: RequestContext = Depends(get_current_context),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
-    user_id = uuid.UUID(ctx.user_id)
-    org = Organization(name=payload.name, slug=payload.slug)
-    db.add(org)
-    await db.flush()
-    member = OrgMember(organization_id=org.id, user_id=user_id, role="OWNER", status="active")
-    db.add(member)
-    await db.commit()
-    return OrganizationResponse(id=str(org.id), name=org.name, slug=org.slug, role="OWNER")
+    from app.core.idempotency import run_idempotent
+
+    async def _op() -> OrganizationResponse:
+        user_id = uuid.UUID(ctx.user_id)
+        org = Organization(name=payload.name, slug=payload.slug)
+        db.add(org)
+        await db.flush()
+        member = OrgMember(organization_id=org.id, user_id=user_id, role="OWNER", status="active")
+        db.add(member)
+        await db.commit()
+        from app.core.security import invalidate_auth_context_cache_distributed
+
+        user_auth_id = getattr(getattr(ctx, "user", None), "auth_id", None)
+        await invalidate_auth_context_cache_distributed(
+            str(user_auth_id) if user_auth_id else str(ctx.user_id)
+        )
+        return OrganizationResponse(id=str(org.id), name=org.name, slug=org.slug, role="OWNER")
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/organizations",
+        actor_key=f"user:{ctx.user_id}",
+        raw_key=idempotency_key,
+        payload=payload.model_dump(mode="json"),
+        operation=_op,
+    )
