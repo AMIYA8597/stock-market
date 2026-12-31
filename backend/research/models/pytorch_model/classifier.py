@@ -72,9 +72,9 @@ class LSTMDirectionalClassifier:
             "news_volume",
             "sentiment_pos_neg_ratio",
             "market_sentiment_index",
-            "sentiment_momentum_3d",
+            "sentiment_mom_3",
             "regime_state",
-            "garch_vol",
+            "ewma_garch_vol",
         ]
 
     def _create_dataset(self, X: np.ndarray, y: np.ndarray | None = None) -> tuple:
@@ -133,14 +133,14 @@ class LSTMDirectionalClassifier:
         X_clean = X[self.features].fillna(0)  # Simple fill for sequences
         y_clean = y.loc[X_clean.index]
 
-        n_seq_est = len(X_clean) - self.seq_len
+        n_seq_est = len(X_clean) - self.window_size
         if n_seq_est < 10:
             logger.warning("Not enough data to train LSTM, skipping.")
             return self
 
         # Fit StandardScaler strictly on the training slice (no validation leakage)
         val_count = max(1, int(n_seq_est * 0.2))
-        train_end = min(len(X_clean), (n_seq_est - val_count) + self.seq_len)
+        train_end = min(len(X_clean), (n_seq_est - val_count) + self.window_size)
         self.scaler.fit(X_clean.iloc[:train_end].values)
         X_scaled = self.scaler.transform(X_clean.values)
 

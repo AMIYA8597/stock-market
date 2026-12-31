@@ -216,7 +216,12 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
         try:
             yield session
             if session.in_transaction():
-                if session.new or session.dirty or session.deleted:
+                if (
+                    session.new
+                    or session.dirty
+                    or session.deleted
+                    or session.info.get("dirty_core_write")
+                ):
                     await session.commit()
                 else:
                     await session.rollback()

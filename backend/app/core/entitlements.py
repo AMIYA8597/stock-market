@@ -181,6 +181,10 @@ def require_quota(feature_key: str, increment: int = 1) -> Callable:
                             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                             detail=f"Quota exceeded for '{feature_key}' (limit {quota_limit}).",
                         )
+                    # Mark session dirty so get_session() commits this Core SQL upsert
+                    # even on endpoints that do not mutate any ORM objects.
+                    if isinstance(getattr(db, "info", None), dict):
+                        db.info["dirty_core_write"] = True
                     await db.flush()
                 else:
                     counter = UsageCounter(

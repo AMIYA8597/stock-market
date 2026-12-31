@@ -19,6 +19,18 @@ function clearClientCachesAndSockets(): void {
   clearBrowserQueryClient();
 }
 
+async function clearHttpOnlySessionCookies(): Promise<void> {
+  try {
+    await fetch("/api/internal/auth/session", {
+      method: "DELETE",
+      credentials: "include",
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (e) {
+    log.error("Failed to clear HttpOnly session cookies", e);
+  }
+}
+
 interface AuthState {
   user: UserProfile | null;
   isAuthenticated: boolean;
@@ -48,6 +60,7 @@ export const useAuthStore = create<AuthState>()(
         } catch (e) {
           log.error("Backend logout failed", e);
         }
+        await clearHttpOnlySessionCookies();
         try {
           const supabase = createClient();
           await supabase.auth.signOut();
@@ -74,6 +87,7 @@ export const useAuthStore = create<AuthState>()(
           log.error("fetchProfile failed", err);
           if (err instanceof ApiError && err.status === 401) {
             clearClientCachesAndSockets();
+            await clearHttpOnlySessionCookies();
             const supabase = createClient();
             await supabase.auth.signOut();
             set({ user: null, isAuthenticated: false, isLoading: false, error: "Session expired. Please log in again." });

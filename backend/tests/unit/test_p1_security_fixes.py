@@ -194,6 +194,69 @@ async def test_require_quota_increments_and_rejects_429():
     assert exc.value.status_code == 429
 
 
+@pytest.mark.asyncio
+async def test_require_quota_postgres_upsert_marks_session_dirty_and_rejects_429():
+    org_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+
+    ent = PlanEntitlement(
+        plan_id=uuid.uuid4(), feature_key="backtests", is_enabled=True, quota_limit=2
+    )
+
+    class _Res:
+        def __init__(self, obj):
+            self._obj = obj
+
+        def scalars(self):
+            return self
+
+        def first(self):
+            return self._obj
+
+    class _PgBind:
+        dialect = types.SimpleNamespace(name="postgresql")
+
+    class _PgDB:
+        def __init__(self, upsert_row):
+            self.items = [ent, None, upsert_row]
+            self.flushed = 0
+            self.info = {}
+
+        def get_bind(self):
+            return _PgBind()
+
+        async def execute(self, _stmt):
+            return _Res(self.items.pop(0))
+
+        async def flush(self):
+            self.flushed += 1
+
+    ctx = RequestContext(user_id=str(user_id), organization_id=str(org_id))
+    dep = entitlements.require_quota("backtests", increment=1)
+
+    db_ok = _PgDB(upsert_row=(1, 2))
+    assert await dep(ctx=ctx, db=db_ok) is ctx
+    assert db_ok.info.get("dirty_core_write") is True
+    assert db_ok.flushed == 1
+
+    db_full = _PgDB(upsert_row=None)
+    with pytest.raises(HTTPException) as exc:
+        await dep(ctx=ctx, db=db_full)
+    assert exc.value.status_code == 429
+
+
+def test_pytorch_lstm_fit_uses_window_size_not_seq_len():
+    import pandas as pd
+
+    from research.models.pytorch_model.classifier import LSTMDirectionalClassifier
+
+    clf = LSTMDirectionalClassifier(window_size=5)
+    df = pd.DataFrame({"ret_1d": [0.01] * 8})
+    y = pd.Series([1, 0] * 4)
+    # Must return cleanly without AttributeError on missing `self.seq_len`.
+    assert clf.fit(df, y) is clf
+
+
 def test_csrf_sec_fetch_site_fallback():
     s = types.SimpleNamespace(
         is_production=True,
