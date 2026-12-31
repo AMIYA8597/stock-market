@@ -1,0 +1,23 @@
+# Keep local secrets and caches out of gateway Docker images.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+keys/
+*.p12
+*.pfx
+*.jks
+*credentials*.json
+*service-account*.json
+*.db
+*.sqlite
+*.sqlite3
+
+.git
+__pycache__
+*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.venv

@@ -75,9 +75,9 @@ Managed with **pnpm workspaces + Turborepo**.
 ├── services/gateway/                # A skeleton FastAPI app (health-check only). Not wired
 │                                    #   into anything else — see §12.
 │
-├── Dockerfile                       # Backend image, Poetry-based, port 7860 (Hugging Face Spaces target)
-├── backend/Dockerfile               # Backend image, pip-based, port 7860
-├── Dockerfile.web                   # Frontend image, port 3000
+├── Dockerfile                       # Multi-stage lean backend image (python:3.12.9-slim, requirements-core.txt, port 7860)
+├── backend/Dockerfile               # Multi-stage lean backend image (python:3.12.9-slim, PROMETHEUS_MULTIPROC_DIR, port 7860)
+├── Dockerfile.web                   # Multi-stage Next.js standalone image (node:22.14-slim, port 3000)
 ├── docker-compose.dev.yml           # Postgres + Redis only, for local dev parity — no compose file
 │                                    #   runs the whole stack end-to-end (see §11)
 └── docker-compose.test.yml          # Postgres for CI
@@ -105,11 +105,11 @@ Managed with **pnpm workspaces + Turborepo**.
 
 | Tool | Version | Notes |
 |---|---|---|
-| Node.js | ≥ 20 | |
-| pnpm | ≥ 8 (pinned to `8.15.6` via `packageManager`) | `corepack enable` will get you the right version automatically |
-| Python | ≥ 3.12 | `backend/pyproject.toml` enforces this |
-| Redis | any recent version | **Optional** for local dev — install it or run it via Docker if you want real caching/rate-limiting instead of the in-memory fallback |
-| A Supabase project | free tier is fine | Required for auth to work at all — see §5 |
+| Node.js | ≥ 20 (CI & Docker: `22`) | |
+| pnpm | `8.15.6` (`packageManager`) | `corepack enable` will get you the right version automatically |
+| Python | ≥ 3.12 (CI & Docker: `3.12`) | `backend/pyproject.toml` enforces this |
+| PostgreSQL | `17` | Used in CI, K8s StatefulSet, and production Supabase |
+| Redis | `7` (optional locally) | Used in CI (`redis:7`), K8s StatefulSet (`redis:7.2.7-alpine`), and production |
 
 Nothing else is required to get a working local instance. Everything else (Postgres, broker APIs, payment provider, extra data providers) is optional and documented per-variable in the `.env.example` files.
 
@@ -211,28 +211,24 @@ Then run migrations with Alembic:
 cd backend
 alembic upgrade head
 ```
-The migration set is intentionally small (2 revisions as of this writing) — most of the schema is created via `Base.metadata.create_all` (see `create_all_for_tests()` in `app/database/connection.py`), which is what `scripts/init_dev_db.py` calls. Alembic is there for the migrations that do exist and for future schema changes; it isn't yet the only source of truth for the schema.
+Alembic migrations under `backend/alembic/versions/` (including RLS policies in `backend/alembic/rls.sql`) are the single source of truth for PostgreSQL schema and row-level security. `Base.metadata.create_all` is used only for fast SQLite unit/integration tests.
 
 ## 8. Testing
 
 **Backend**
 ```bash
 cd backend
-source .venv/bin/activate
-python -m pytest -q
+ruff check .
+pytest tests/ -q
 ```
-As of this writing: 210 tests passing. One integration test (`tests/integration/test_websocket.py::test_ws_prices_subscription`) is a known order-dependent flake — it fails only when run as part of the full suite and passes standalone; not something to chase if you see it once.
-
-Lint: `ruff check .` (from `backend/`).
+Current suite covers unit, integration, OpenAPI contract drift (`test_openapi_contract.py`), ML anti-leakage (`test_anti_leakage.py`, `test_feature_leakage.py`, `tests/leakage/test_leakage.py`), meta invariants (`tests/meta/test_no_gaming.py`), and live PostgreSQL 17 RLS isolation (`tests/integration/test_postgres_rls.py`, enforced in CI with `REQUIRE_POSTGRES_RLS_TESTS=1` against free GitHub Actions `postgres:17` + `redis:7` service containers).
 
 **Frontend**
 ```bash
 cd apps/web
-pnpm run type-check     # tsc --noEmit
-pnpm run build          # full production build — the strongest signal something is actually broken
-pnpm run lint           # next lint (pre-existing warnings exist in a handful of older files; don't let unrelated ones block you)
-pnpm run test           # vitest run
+pnpm typecheck && pnpm lint && pnpm test && pnpm build
 ```
+(On non-Developer-Mode Windows hosts without symlink privileges, pass `NEXT_DISABLE_STANDALONE=1 pnpm build`; Docker/Linux/CI always builds `output: 'standalone'`.)
 
 **Everything, backend + frontend, from repo root:**
 ```bash
@@ -274,11 +270,11 @@ In `ENVIRONMENT=development`, `task_always_eager` is enabled, meaning Celery tas
 
 There is **no single `docker-compose up` that stands up the entire production stack** — don't trust older docs (or memory) claiming otherwise. What actually exists:
 
-- `Dockerfile` (repo root): backend image built with Poetry, listens on port `7860` — sized for Hugging Face Spaces, which expects that port.
-- `backend/Dockerfile`: an alternative backend image, pip-based, also port `7860`.
-- `Dockerfile.web`: frontend image (Next.js standalone-style build), port `3000`.
-- `docker-compose.dev.yml`: Postgres + Redis only, for local dev parity with a production-like database — not the app itself.
-- `docker-compose.test.yml`: Postgres for CI.
+- `Dockerfile` (repo root) & `backend/Dockerfile`: multi-stage lean backend images (`python:3.12.9-slim`, `requirements-core.txt`, runtime stage strips `build-essential`/`libpq-dev`, configures `PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus_multiproc`, listens on port `7860`, non-root `appuser`, `HEALTHCHECK` on `/healthz`).
+- `Dockerfile.web`: multi-stage Next.js `output: 'standalone'` image (`node:22.14-slim`), copies only `.next/standalone`, `.next/static`, and `public/`, non-root `node` user, port `3000`, `HEALTHCHECK`.
+- `infrastructure/k8s/`: hardened manifests (`postgres:17.4` & `redis:7.2.7-alpine` `StatefulSet`s with PVCs, `NetworkPolicy`, `ClusterIP` frontend behind Ingress, read-only non-root Celery workers, ML worker PDB, no `:latest` tags, no deprecated Ingress `configuration-snippet`).
+- `infrastructure/prometheus/` & `infrastructure/otel/`: 100% free OSS observability (`structlog` unified JSON logging with PII/secret scrubbing, Prometheus with Bearer auth + Alertmanager OSS wiring, OpenTelemetry Collector with TLS + Bearer auth + `debug` exporter disabled in prod).
+- `.github/workflows/deploy-backend.yml`: builds `backend/Dockerfile`, runs `alembic upgrade head`, deploys `--no-traffic` candidate, runs fail-closed `deploy_health_gate.py monitor --require-metrics`, promotes on pass, and auto-rolls back on any failure/degradation/P95/5xx breach.
 
 In practice, deploy the backend and frontend as separate services (e.g., backend to a container host or Hugging Face Spaces, frontend to Vercel or its own container), each with its own env vars set per §5, both pointed at the same Supabase project. If you want a genuine one-command full-stack `docker-compose.yml`, it doesn't exist yet — write and test one deliberately rather than assuming one is already there.
 

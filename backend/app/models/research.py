@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
@@ -15,7 +15,7 @@ class Dataset(Base):
     row_count: Mapped[int | None] = mapped_column(Integer)
     feature_set_id: Mapped[str | None] = mapped_column(String(255))
     source_snapshot: Mapped[str | None] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 class Experiment(Base):
     __tablename__ = "experiments"
@@ -23,7 +23,7 @@ class Experiment(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     dataset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("datasets.id"))
     status: Mapped[str] = mapped_column(String(50))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class ModelRegistry(Base):
@@ -37,7 +37,7 @@ class ModelRegistry(Base):
     artifact_object_path: Mapped[str | None] = mapped_column(String(500))
     artifact_sha256: Mapped[str | None] = mapped_column(String(255))
     artifact_size: Mapped[int | None] = mapped_column(Integer)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -48,7 +48,7 @@ class Prediction(Base):
     instrument_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instruments.id"), nullable=False, index=True)
     prediction_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     predicted_value: Mapped[str | None] = mapped_column(String)
-    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, index=True)
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True)
 
 class ModelExplanation(Base):
     """Per-prediction explainability payload (feature attributions, plain-
@@ -61,4 +61,4 @@ class ModelExplanation(Base):
         ForeignKey("predictions.id", ondelete="CASCADE"), nullable=False, index=True
     )
     explanation_data: Mapped[dict] = mapped_column(JSON, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))

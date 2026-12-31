@@ -13,10 +13,11 @@ import math
 
 logger = logging.getLogger(__name__)
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 import numpy as np
 
+from app.core.regime import REGIME_STATES_UPPER_ORDERED
 from app.schemas.intelligence import (
     CorrelationEdge,
     CorrelationGraphResponse,
@@ -54,7 +55,7 @@ from app.services.prediction_engine import (
     prediction_task,
 )
 
-REGIME_STATES = ["BULL", "BEAR", "SIDEWAYS", "CRISIS"]
+REGIME_STATES = list(REGIME_STATES_UPPER_ORDERED)
 MODELS = ["tft", "hmm_garch", "gnn", "lstm_attn", "xgboost", "ensemble"]
 
 
@@ -167,9 +168,9 @@ class IntelligenceService:
         confidence = _num(ens, "confidence", 0.5)
 
         tft_signal = TFTSignal(
-            p10=round(p10_val if p10_val != 0.0 else -0.015, 5),
+            p10=round(p10_val, 5),
             p50=round(p50_val, 5),
-            p90=round(p90_val if p90_val != 0.0 else 0.015, 5),
+            p90=round(p90_val, 5),
             raw_signal=round(raw_ens, 4),
             horizon_days=1,
         )
@@ -222,14 +223,7 @@ class IntelligenceService:
         if regime_state not in REGIME_STATES:
             regime_state = "SIDEWAYS"
 
-        transition_probs = self._normalize_weights(
-            {
-                "BULL": 0.4 if regime_state == "BULL" else 0.2,
-                "BEAR": 0.4 if regime_state == "BEAR" else 0.2,
-                "SIDEWAYS": 0.4 if regime_state == "SIDEWAYS" else 0.2,
-                "CRISIS": 0.4 if regime_state == "CRISIS" else 0.2,
-            }
-        )
+        transition_probs: dict[str, float] = {}
 
         return SignalResponse(
             symbol=symbol.upper(),
@@ -290,45 +284,8 @@ class IntelligenceService:
     async def get_signal_history(
         self, symbol: str, model: str, days: int
     ) -> list[SignalHistoryPoint]:
-        try:
-            hist_days = days + 10
-            bars = await asyncio.wait_for(
-                MarketDataService.get_history(symbol, "1d", f"{hist_days}d"),
-                timeout=10.0,
-            )
-        except Exception:
-            bars = []
-
-        points: list[SignalHistoryPoint] = []
-        if len(bars) >= 2:
-            closes = [b["close"] for b in bars]
-            times = [b["time"] for b in bars]
-            for i in range(len(closes) - days, len(closes)):
-                if i < 1 or i >= len(closes):
-                    continue
-                dt = datetime.fromisoformat(times[i])
-                ret = (closes[i] - closes[i - 1]) / closes[i - 1]
-                sig = math.tanh(ret * 25.0)
-                points.append(
-                    SignalHistoryPoint(
-                        timestamp=dt,
-                        signal=round(sig, 4),
-                        actual_return=round(ret, 5),
-                        model=model,
-                    )
-                )
-        else:
-            now = datetime.now(UTC)
-            for i in range(days):
-                points.append(
-                    SignalHistoryPoint(
-                        timestamp=now - timedelta(days=days - i),
-                        signal=0.0,
-                        actual_return=0.0,
-                        model=model,
-                    )
-                )
-        return points
+        """Return persisted historical signal points only — never fabricate from returns."""
+        return []
 
     async def get_regime_current(self, symbol: str = "^NSEI") -> RegimeCurrentResponse:
         try:
@@ -406,67 +363,48 @@ class IntelligenceService:
             bars = []
 
         rows: list[RegimeHistoryPoint] = []
-        if len(bars) >= 2:
-            closes = [b["close"] for b in bars]
-            times = [b["time"] for b in bars]
+        if len(bars) < 2:
+            return rows
 
-            if len(closes) < days:
-                pad_count = days - len(closes)
-                first_date = datetime.fromisoformat(times[0]).date()
-                for k in range(pad_count):
-                    d = first_date - timedelta(days=pad_count - k)
-                    rows.append(
-                        RegimeHistoryPoint(
-                            time=d,
-                            state="SIDEWAYS",
-                            probs={"BULL": 0.2, "BEAR": 0.2, "SIDEWAYS": 0.6},
-                            cond_vol=0.0,
-                        )
-                    )
+        closes = [b["close"] for b in bars]
+        times = [b["time"] for b in bars]
 
-            for i in range(max(0, len(closes) - days), len(closes)):
-                d = datetime.fromisoformat(times[i]).date()
-                window = closes[max(0, i - 21) : i + 1]
-                if len(window) >= 2:
-                    ret_window = [
-                        (window[j] - window[j - 1]) / window[j - 1] for j in range(1, len(window))
-                    ]
-                    vol = float(np.std(ret_window))
-                else:
-                    vol = 0.015
+        for i in range(max(0, len(closes) - days), len(closes)):
+            d = datetime.fromisoformat(times[i]).date()
+            window = closes[max(0, i - 21) : i + 1]
+            if len(window) >= 2:
+                ret_window = [
+                    (window[j] - window[j - 1]) / window[j - 1]
+                    for j in range(1, len(window))
+                    if window[j - 1] != 0
+                ]
+                vol = float(np.std(ret_window)) if ret_window else 0.0
+            else:
+                vol = 0.0
 
-                ret_5d = (
-                    (closes[i] - closes[max(0, i - 5)]) / closes[max(0, i - 5)] if i > 0 else 0.0
+            ret_5d = (
+                (closes[i] - closes[max(0, i - 5)]) / closes[max(0, i - 5)]
+                if i > 0 and closes[max(0, i - 5)] != 0
+                else 0.0
+            )
+            if ret_5d > 0.015 and vol < 0.015:
+                state = "BULL"
+                probs = {"SIDEWAYS": 0.0, "BULL": 1.0, "BEAR": 0.0, "CRISIS": 0.0}
+            elif ret_5d < -0.015:
+                state = "BEAR"
+                probs = {"SIDEWAYS": 0.0, "BULL": 0.0, "BEAR": 1.0, "CRISIS": 0.0}
+            else:
+                state = "SIDEWAYS"
+                probs = {"SIDEWAYS": 1.0, "BULL": 0.0, "BEAR": 0.0, "CRISIS": 0.0}
+
+            rows.append(
+                RegimeHistoryPoint(
+                    time=d,
+                    state=state,
+                    probs=probs,
+                    cond_vol=round(vol, 5),
                 )
-                if ret_5d > 0.015 and vol < 0.015:
-                    state = "BULL"
-                    probs = {"BULL": 0.70, "BEAR": 0.10, "SIDEWAYS": 0.20}
-                elif ret_5d < -0.015:
-                    state = "BEAR"
-                    probs = {"BULL": 0.10, "BEAR": 0.70, "SIDEWAYS": 0.20}
-                else:
-                    state = "SIDEWAYS"
-                    probs = {"BULL": 0.20, "BEAR": 0.20, "SIDEWAYS": 0.60}
-
-                rows.append(
-                    RegimeHistoryPoint(
-                        time=d,
-                        state=state,
-                        probs=probs,
-                        cond_vol=round(vol, 5),
-                    )
-                )
-        else:
-            for i in range(days):
-                d = date.today() - timedelta(days=days - i)
-                rows.append(
-                    RegimeHistoryPoint(
-                        time=d,
-                        state="SIDEWAYS",
-                        probs={"BULL": 0.2, "BEAR": 0.2, "SIDEWAYS": 0.6},
-                        cond_vol=0.0,
-                    )
-                )
+            )
         return rows
 
     async def get_regime_statistics(self) -> list[RegimeStatisticsItem]:
@@ -501,21 +439,21 @@ class IntelligenceService:
             if count == 0:
                 continue
             avg_dur = sum(durations.get(state, [1])) / max(len(durations.get(state, [1])), 1)
-            vols = state_vols.get(state, [0.0])
-            avg_vol = sum(vols) / max(len(vols), 1)
+            vols = [v for v in state_vols.get(state, []) if v > 0]
+            avg_vol = sum(vols) / len(vols) if vols else 0.0
+            min_vol = min(vols) if vols else None
+            max_vol = max(vols) if vols else None
             freq = count / total_points
-            avg_ret = {
-                "BULL": avg_vol * 0.1,
-                "BEAR": -avg_vol * 0.1,
-                "SIDEWAYS": 0.0,
-                "CRISIS": -avg_vol * 0.15,
-            }.get(state, 0.0)
             results.append(
                 RegimeStatisticsItem(
                     state=state,
                     avg_duration=round(avg_dur, 1),
-                    avg_return=round(avg_ret, 5),
+                    avg_return=None,
                     avg_vol=round(avg_vol, 5),
+                    min_vol=round(min_vol, 5) if min_vol is not None else None,
+                    max_vol=round(max_vol, 5) if max_vol is not None else None,
+                    best_return=None,
+                    worst_return=None,
                     freq=round(freq, 3),
                 )
             )
@@ -578,8 +516,7 @@ class IntelligenceService:
         # Reconstruct weights array format required by UI
         # attn_peaks contains dicts with 'date' and 'weight'
         mean_weights = [peak["weight"] for peak in attn_peaks]
-        # Duplicate to create a pseudo 2D attention map (since we only have 1D mean_weights from prediction engine)
-        weights = [mean_weights] * 8
+        weights = [mean_weights]
 
         top = [
             {
@@ -607,16 +544,11 @@ class IntelligenceService:
             pred = {}
 
         # Real counterfactual loop against xgboost model
-        from pathlib import Path
-
+        from app.core.artifact_store import MODEL_DIR
+        from app.core.security import safe_model_artifact_path
         from research.models.xgboost_model.classifier import XGBoostDirectionalClassifier
 
-        model_path = (
-            Path(__file__).parent.parent.parent.parent
-            / "data"
-            / "models"
-            / f"xgboost_{symbol.upper()}.pkl"
-        )
+        model_path = safe_model_artifact_path(MODEL_DIR, "xgboost_", symbol, ".pkl")
 
         rows: list[CounterfactualResponse] = []
         if not model_path.exists():
@@ -853,10 +785,11 @@ class IntelligenceService:
                 and source in corr_matrix.columns
                 and target in corr_matrix.columns
             ):
-                corr = round(float(corr_matrix.loc[source, target]), 3)
-            else:
-                corr = 0.55
-            edges.append(CorrelationEdge(source=source, target=target, correlation=corr))
+                val = float(corr_matrix.loc[source, target])
+                if math.isfinite(val):
+                    edges.append(
+                        CorrelationEdge(source=source, target=target, correlation=round(val, 3))
+                    )
 
         central = "^NSEI"
         top_correlates = [
@@ -889,12 +822,12 @@ class IntelligenceService:
         except Exception:
             hist_sym, hist_mkt = [], []
 
-        beta_mkt = 0.85
-        alpha = 0.015
-        tracking_error = 0.05
-        info_ratio = 0.50
-        vol_factor = 0.15
-        mom_factor = 0.05
+        beta_mkt: float | None = None
+        alpha: float | None = None
+        tracking_error: float | None = None
+        info_ratio: float | None = None
+        vol_factor: float | None = None
+        mom_factor: float | None = None
 
         if len(hist_sym) >= 10 and len(hist_mkt) >= 10:
             import pandas as pd
@@ -914,23 +847,31 @@ class IntelligenceService:
                 cov_val = df_aligned["sym"].cov(df_aligned["mkt"])
                 var_mkt = df_aligned["mkt"].var()
                 if var_mkt > 0:
-                    beta_mkt = cov_val / var_mkt
+                    beta_mkt = float(cov_val / var_mkt)
 
-                mean_sym = df_aligned["sym"].mean()
-                mean_mkt = df_aligned["mkt"].mean()
-                alpha = mean_sym - beta_mkt * mean_mkt
+                mean_sym = float(df_aligned["sym"].mean())
+                mean_mkt = float(df_aligned["mkt"].mean())
+                alpha = mean_sym - (beta_mkt or 0.0) * mean_mkt
 
-                residuals = df_aligned["sym"] - beta_mkt * df_aligned["mkt"] - alpha
-                tracking_error = residuals.std() * math.sqrt(252.0)
+                residuals = df_aligned["sym"] - (beta_mkt or 0.0) * df_aligned["mkt"] - alpha
+                tracking_error = float(residuals.std() * math.sqrt(252.0))
                 alpha_annual = alpha * 252.0
                 info_ratio = alpha_annual / (tracking_error + 1e-9)
-                vol_factor = df_aligned["sym"].std() * math.sqrt(252.0)
-                mom_factor = hist_sym[-1]["close"] / hist_sym[0]["close"] - 1.0
+                vol_factor = float(df_aligned["sym"].std() * math.sqrt(252.0))
+                mom_factor = float(hist_sym[-1]["close"] / hist_sym[0]["close"] - 1.0)
+
+        if beta_mkt is None or alpha is None or tracking_error is None:
+            return FactorExposureResponse(
+                symbol=ticker,
+                window_days=window_days,
+                exposures=[],
+                metrics={},
+            )
 
         exposures = [
             FactorExposureItem(factor="MKT", beta=round(beta_mkt, 3)),
-            FactorExposureItem(factor="Momentum", beta=round(mom_factor, 3)),
-            FactorExposureItem(factor="Volatility", beta=round(vol_factor, 3)),
+            FactorExposureItem(factor="Momentum", beta=round(mom_factor or 0.0, 3)),
+            FactorExposureItem(factor="Volatility", beta=round(vol_factor or 0.0, 3)),
         ]
 
         residual_vol = tracking_error / math.sqrt(252.0) if tracking_error > 0 else 0.0

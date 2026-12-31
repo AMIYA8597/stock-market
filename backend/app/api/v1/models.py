@@ -6,7 +6,6 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 
 import numpy as np
 from fastapi import APIRouter, Depends
@@ -14,6 +13,8 @@ from scipy.stats import ks_2samp
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# Canonical model directory from artifact_store
+from app.core.artifact_store import MODEL_DIR
 from app.core.dependencies import get_db
 from app.models.prediction import MLPrediction
 from app.schemas.monitor import (
@@ -25,9 +26,6 @@ from app.schemas.monitor import (
     ModelDriftMetrics,
     WeightsHistoryResponse,
 )
-
-# Directory where model artefacts and optional back‑test metrics live
-MODEL_DIR = Path(__file__).resolve().parents[4] / "data" / "models"
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/monitor", tags=["monitoring"])
@@ -46,14 +44,7 @@ def get_dynamic_ensemble_weights() -> dict[str, float]:
             raise ValueError("No coefficients found")
     except Exception as exc:
         logger.warning("Failed to load EnsembleMetaLearner: %s", exc)
-        return {
-            "xgboost": 0.25,
-            "hmm_garch": 0.15,
-            "tft": 0.20,
-            "lstm_attn": 0.20,
-            "gnn": 0.10,
-            "pattern": 0.10,
-        }
+        return {}
 
     raw = {
         "xgboost": coefs.get("xgboost", 0.0),
@@ -81,42 +72,20 @@ async def _load_backtest_metrics() -> dict:
         return {}
 
 
-async def _query_model_metrics(
-    db: AsyncSession,
+def _compute_model_metrics_from_rows(
     model_name: str,
-    fallback_accuracy: Decimal,
-    fallback_rmse: float,
-    fallback_coverage: float,
+    preds: list[tuple[object, object, object]],
+    fallback_coverage: float = 0.0,
 ) -> ModelAccuracyMetrics | None:
-    """Return accuracy metrics for *model_name* if recent predictions exist.
-    If no predictions are available, ``None`` is returned – the endpoint will then
-    omit the model from the response rather than fabricating numbers.
-    """
-    db_name = "lstm_attn" if model_name == "lstm_attention" else model_name
-    stmt = (
-        select(MLPrediction)
-        .where(
-            MLPrediction.model_name == db_name,
-            MLPrediction.actual_return.isnot(None),
-        )
-        .order_by(MLPrediction.time.desc())
-        .limit(1000)
-    )
-    try:
-        res = await db.execute(stmt)
-        preds = res.scalars().all()
-    except Exception as exc:
-        logger.warning("DB fetch failed for %s: %s", model_name, exc)
-        preds = []
     if not preds:
         return None
 
     tp = fp = tn = fn = 0
     sq_err = []
-    for p in preds:
-        sig = float(p.raw_signal) if p.raw_signal is not None else 0.0
-        act = float(p.actual_return)
-        p50 = float(p.p50_return) if p.p50_return is not None else 0.0
+    for raw_signal, actual_return, p50_return in preds:
+        sig = float(raw_signal) if raw_signal is not None else 0.0  # type: ignore[arg-type]
+        act = float(actual_return)  # type: ignore[arg-type]
+        p50 = float(p50_return) if p50_return is not None else 0.0  # type: ignore[arg-type]
         sq_err.append((p50 - act) ** 2)
         if sig > 0:
             if act > 0:
@@ -137,9 +106,9 @@ async def _query_model_metrics(
     if total == 0:
         return None
     hit_rate = Decimal(str(round((tp + tn) / total, 4)))
-    precision = tp / (tp + fp) if (tp + fp) else 0.5
-    recall = tp / (tp + fn) if (tp + fn) else 0.5
-    f1 = (2 * precision * recall) / (precision + recall) if (precision + recall) else 0.5
+    precision = tp / (tp + fp) if (tp + fp) else 0.0
+    recall = tp / (tp + fn) if (tp + fn) else 0.0
+    f1 = (2 * precision * recall) / (precision + recall) if (precision + recall) else 0.0
     rmse = float(np.sqrt(np.mean(sq_err)))
     return ModelAccuracyMetrics(
         model_name=model_name,
@@ -154,13 +123,106 @@ async def _query_model_metrics(
     )
 
 
+async def _query_model_metrics_batch(
+    db: AsyncSession,
+    model_names: list[str],
+) -> dict[str, ModelAccuracyMetrics]:
+    """Fetch up to 1,000 recent scored rows per model in a single column-projected query."""
+    if not model_names:
+        return {}
+
+    from sqlalchemy import func  # noqa: PLC0415
+
+    db_to_api = {
+        ("lstm_attn" if name == "lstm_attention" else name): name
+        for name in model_names
+    }
+    ranked = (
+        select(
+            MLPrediction.model_name,
+            MLPrediction.raw_signal,
+            MLPrediction.actual_return,
+            MLPrediction.p50_return,
+            func.row_number()
+            .over(partition_by=MLPrediction.model_name, order_by=MLPrediction.time.desc())
+            .label("_rn"),
+        )
+        .where(
+            MLPrediction.model_name.in_(list(db_to_api.keys())),
+            MLPrediction.actual_return.isnot(None),
+        )
+        .subquery()
+    )
+    stmt = select(
+        ranked.c.model_name,
+        ranked.c.raw_signal,
+        ranked.c.actual_return,
+        ranked.c.p50_return,
+    ).where(ranked.c._rn <= 1000)
+
+    grouped: dict[str, list[tuple[object, object, object]]] = {}
+    try:
+        res = await db.execute(stmt)
+        for db_name, raw_signal, actual_return, p50_return in res.all():
+            grouped.setdefault(str(db_name), []).append((raw_signal, actual_return, p50_return))
+    except Exception as exc:
+        logger.warning("Batched DB fetch failed for model accuracy: %s", exc)
+        return {}
+
+    metrics_out: dict[str, ModelAccuracyMetrics] = {}
+    for db_name, api_name in db_to_api.items():
+        computed = _compute_model_metrics_from_rows(api_name, grouped.get(db_name, []))
+        if computed is not None:
+            metrics_out[api_name] = computed
+    return metrics_out
+
+
+async def _query_model_metrics(
+    db: AsyncSession,
+    model_name: str,
+    fallback_accuracy: Decimal,
+    fallback_rmse: float,
+    fallback_coverage: float,
+) -> ModelAccuracyMetrics | None:
+    """Return accuracy metrics for *model_name* if recent predictions exist.
+    If no predictions are available, ``None`` is returned – the endpoint will then
+    omit the model from the response rather than fabricating numbers.
+    """
+    _ = (fallback_accuracy, fallback_rmse)
+    db_name = "lstm_attn" if model_name == "lstm_attention" else model_name
+    stmt = (
+        select(
+            MLPrediction.raw_signal,
+            MLPrediction.actual_return,
+            MLPrediction.p50_return,
+        )
+        .where(
+            MLPrediction.model_name == db_name,
+            MLPrediction.actual_return.isnot(None),
+        )
+        .order_by(MLPrediction.time.desc())
+        .limit(1000)
+    )
+    try:
+        res = await db.execute(stmt)
+        preds = [(r[0], r[1], r[2]) for r in res.all()]
+    except Exception as exc:
+        logger.warning("DB fetch failed for %s: %s", model_name, exc)
+        preds = []
+    return _compute_model_metrics_from_rows(model_name, preds, fallback_coverage)
+
+
 @router.get("/model-accuracy", response_model=ModelAccuracyResponse)
 async def get_model_accuracy(db: AsyncSession = Depends(get_db)) -> ModelAccuracyResponse:
     now = datetime.now(UTC)
     metrics = await _load_backtest_metrics()
 
+    model_names = ["tft", "hmm_garch", "xgboost", "lstm_attention"]
+    missing_from_json = [name for name in model_names if not metrics.get(name)]
+    db_metrics = await _query_model_metrics_batch(db, missing_from_json)
+
     rows: list[ModelAccuracyMetrics] = []
-    for name in ["tft", "hmm_garch", "xgboost", "lstm_attention"]:
+    for name in model_names:
         # First try: load from backtest metrics JSON (written by training pipeline)
         bt = metrics.get(name, {})
         if bt:
@@ -181,8 +243,8 @@ async def get_model_accuracy(db: AsyncSession = Depends(get_db)) -> ModelAccurac
             )
             continue
 
-        # Second try: compute from live DB predictions
-        result = await _query_model_metrics(db, name, Decimal("0"), 0.0, 0.0)
+        # Second try: batched live DB predictions
+        result = db_metrics.get(name)
         if result is not None:
             rows.append(result)
         # If neither source available: omit model from response (do NOT fabricate numbers)
@@ -222,9 +284,9 @@ async def get_model_accuracy(db: AsyncSession = Depends(get_db)) -> ModelAccurac
 @router.get("/drift", response_model=DriftResponse)
 async def get_drift_detection(db: AsyncSession = Depends(get_db)) -> DriftResponse:
     now = datetime.now(UTC)
-    # Try DB‑driven drift first (XGBoost predictions)
+    # Try DB‑driven drift first (XGBoost predictions, column-projected)
     stmt = (
-        select(MLPrediction)
+        select(MLPrediction.p50_return, MLPrediction.actual_return)
         .where(
             MLPrediction.model_name == "xgboost",
             MLPrediction.actual_return.isnot(None),
@@ -235,13 +297,13 @@ async def get_drift_detection(db: AsyncSession = Depends(get_db)) -> DriftRespon
     )
     try:
         res = await db.execute(stmt)
-        preds = res.scalars().all()
+        preds = res.all()
     except Exception as exc:
         logger.warning("DB query failed for drift: %s", exc)
         preds = []
 
     if len(preds) >= 42:
-        resid = [float(p.p50_return - p.actual_return) for p in preds]
+        resid = [float(p50 - act) for p50, act in preds]
         resid.reverse()
         mid = len(resid) // 2
         baseline, current = np.array(resid[:mid]), np.array(resid[mid:])
@@ -266,11 +328,21 @@ async def get_drift_detection(db: AsyncSession = Depends(get_db)) -> DriftRespon
     else:
         return DriftResponse(models=[], overall_drift_detected=False, generated_at=now)
 
-    # Last retraining timestamp derived from XGBoost artefact
-    xgb_path = MODEL_DIR / "xgboost_RELIANCE.NS.pkl"
-    if xgb_path.is_file():
+    # Last retraining timestamp derived from the most recently trained XGBoost artefact
+    xgb_candidates = sorted(
+        MODEL_DIR.glob("xgboost_*.pkl"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not xgb_candidates:
+        xgb_candidates = sorted(
+            MODEL_DIR.glob("xgboost_*.ubj"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    if xgb_candidates:
         try:
-            last_retrain = datetime.fromtimestamp(xgb_path.stat().st_mtime, UTC)
+            last_retrain = datetime.fromtimestamp(xgb_candidates[0].stat().st_mtime, UTC)
         except Exception:
             last_retrain = now
     else:

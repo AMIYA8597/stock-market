@@ -1,10 +1,65 @@
 import { test, expect } from '@playwright/test';
 import { injectSession, mockSupabaseUser, fakeAccessToken } from './helpers/session';
 
-test('terminal UI should render correctly', async ({ page }) => {
-  await page.goto('/terminal');
-  // Mock test asserting DOM structure for Terminal UI
-  await expect(page.locator('body')).toBeVisible();
+test('authenticated terminal UI renders watchlist and real signal data', async ({ page, context }) => {
+  await mockSupabaseUser(page, { email: 'terminal-main@example.com' });
+  await page.route(/\/api\/v1\//, (route) => {
+    const url = route.request().url();
+    if (/\/users\/profile/.test(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'u-term-0', email: 'terminal-main@example.com', full_name: 'Terminal Trader', role: 'user' }),
+      });
+    }
+    if (/\/watchlist/.test(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ symbols: ['RELIANCE'] }),
+      });
+    }
+    if (/\/signals\/bulk/.test(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            symbol: 'RELIANCE',
+            timestamp: new Date().toISOString(),
+            is_fallback: false,
+            ensemble: { signal: 'BUY', direction: 'BUY', confidence: 0.74, kelly_fraction: 0.1 },
+            models: {},
+            model_weights: {},
+            regime: { state: 'BULL', probs: { bull: 0.7 }, transition_probs: {} },
+          },
+        ]),
+      });
+    }
+    if (/\/(predictions|signals)\/RELIANCE/.test(url)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          symbol: 'RELIANCE',
+          timestamp: new Date().toISOString(),
+          is_fallback: false,
+          ensemble: { signal: 'BUY', direction: 'BUY', confidence: 0.74, kelly_fraction: 0.1 },
+          models: {},
+          model_weights: {},
+          regime: { state: 'BULL', probs: { bull: 0.7 }, transition_probs: {} },
+        }),
+      });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+  await injectSession(context, { access_token: fakeAccessToken('terminal-main@example.com') });
+
+  await page.goto('/en/terminal');
+
+  await expect(page).not.toHaveURL(/\/login/);
+  await expect(page.getByText('RELIANCE').first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Loading terminal feed...')).toHaveCount(0);
 });
 
 // Production 2026-12-07: /signals/bulk took 21-25 s and every signal came back

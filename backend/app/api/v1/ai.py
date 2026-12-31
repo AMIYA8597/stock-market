@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import uuid
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_db, get_rate_limiter
+from app.core.dependencies import get_db, get_rate_limiter, require_platform_admin
 from app.core.security import RequestContext, get_current_context
-from app.services.ai_service import ServiceUnavailableError, predict, train_model
+from app.services.ai_service import ServiceUnavailableError, predict
 
 logger = logging.getLogger(__name__)
 
@@ -16,38 +19,74 @@ router = APIRouter(prefix="/ai", tags=["ai"])
 
 
 def _require_org_admin(ctx: RequestContext) -> None:
-    # Training rewrites shared model artifacts for every user, so it is an
-    # organization-admin action. Previously it was reachable anonymously.
-    if ctx.organization_role not in ("OWNER", "ADMIN"):
-        raise HTTPException(status_code=403, detail="Organization admin access is required.")
+    from app.core.rbac import Permission, enforce_permission
+
+    enforce_permission(ctx, Permission.ORG_MEMBERS_READ, require_org=True)
 
 
-@router.post("/train", status_code=status.HTTP_200_OK)
+@router.post("/train", status_code=status.HTTP_202_ACCEPTED)
 async def train_endpoint(
     ctx: RequestContext = Depends(get_current_context),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     _rate_limit: None = Depends(get_rate_limiter(requests=5, window=60)),
-) -> dict[str, object]:
-    """Run ensemble training synchronously and report what actually trained.
+) -> Any:
+    """Queue ensemble training on the ``ml`` background worker queue.
 
-    Returns 503 if the engine is unavailable. The response counts are measured
-    during this request; nothing is reported as started that did not run.
+    Returns ``202 Accepted`` with a ``job_id`` immediately instead of blocking
+    the HTTP worker across multi-symbol model training. Supports
+    ``Idempotency-Key`` so retries return the original queued job.
     """
-    _require_org_admin(ctx)
-    try:
-        summary = await train_model(db)
-    except ServiceUnavailableError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except Exception:
-        logger.exception("ai_train_failed")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Model training failed."
-        ) from None
-    return {
-        "status": "completed" if summary["trained"] > 0 else "no_models_trained",
-        "attempted": summary["attempted"],
-        "trained": summary["trained"],
-    }
+    require_platform_admin(ctx)
+    from app.core.idempotency import run_idempotent
+
+    async def _op() -> dict[str, object]:
+        job_id = str(uuid.uuid4())
+        try:
+            from app.tasks.ai_tasks import train_ensemble_task
+
+            task = train_ensemble_task.delay(job_id)
+        except Exception as exc:
+            logger.exception("ai_train_enqueue_failed")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Training queue is currently unavailable.",
+            ) from exc
+
+        return {
+            "status": "queued",
+            "job_id": job_id,
+            "task_id": getattr(task, "id", None),
+            "queue": "ml",
+        }
+
+    return await run_idempotent(
+        db,
+        scope="POST:/api/v1/ai/train",
+        actor_key=f"user:{ctx.user_id}",
+        raw_key=idempotency_key,
+        payload={},
+        operation=_op,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+
+
+@router.get("/train/{job_id}")
+async def train_job_status(
+    job_id: str,
+    ctx: RequestContext = Depends(get_current_context),
+) -> dict[str, object]:
+    """Return status of a queued AI ensemble training job from Redis."""
+    require_platform_admin(ctx)
+    import json
+
+    from app.database.redis_client import get_redis_client
+
+    redis = await get_redis_client()
+    raw = await redis.get(f"nq:ai:train:{job_id}")
+    if not raw:
+        raise HTTPException(status_code=404, detail="Training job not found.")
+    return json.loads(raw) if isinstance(raw, (str, bytes)) else raw
 
 
 class PredictRequest(BaseModel):
@@ -60,9 +99,14 @@ async def predict_endpoint(
     db: AsyncSession = Depends(get_db),
     _rate_limit: None = Depends(get_rate_limiter(requests=5, window=60)),
 ) -> dict:
-    """Run inference. Returns 503 if model not trained."""
+    """Run inference with a strict timeout. Returns 503 if unavailable."""
     try:
-        return await predict(db, payload.model_dump())
+        return await asyncio.wait_for(predict(db, payload.model_dump()), timeout=15.0)
+    except TimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Prediction timed out; please retry shortly.",
+        ) from None
     except ServiceUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except Exception:

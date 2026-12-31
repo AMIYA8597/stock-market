@@ -9,9 +9,9 @@ from pydantic import BaseModel, Field
 class RegimeCurrentResponse(BaseModel):
     """GET /regime/current response."""
 
-    state: str = Field(..., description="bull|bear|sideways|crisis")
+    state: str = Field(..., description="sideways|bull|bear|crisis")
     state_index: int = Field(..., ge=0, le=3)
-    probs: list[Decimal] = Field(..., description="[P(bull), P(bear), P(sideways), P(crisis)]")
+    probs: list[Decimal] = Field(..., description="[P(sideways), P(bull), P(bear), P(crisis)]")
     transition_matrix: list[list[Decimal]] | None = Field(default=None, description="4x4 A matrix")
     cond_vol_1d: Decimal = Field(..., gt=0, description="conditional volatility 1-day")
     cond_vol_5d: Decimal = Field(..., gt=0)
@@ -51,12 +51,12 @@ class RegimeStatistics(BaseModel):
     state_index: int
     avg_duration_days: Decimal = Field(...)
     frequency_pct: Decimal = Field(...)
-    avg_daily_return: Decimal = Field(...)
-    avg_volatility: Decimal = Field(..., gt=0)
-    min_volatility: Decimal = Field(..., gt=0)
-    max_volatility: Decimal = Field(..., gt=0)
-    best_daily_return: Decimal = Field(...)
-    worst_daily_return: Decimal = Field(...)
+    avg_daily_return: Decimal | None = Field(default=None)
+    avg_volatility: Decimal | None = Field(default=None, gt=0)
+    min_volatility: Decimal | None = Field(default=None, gt=0)
+    max_volatility: Decimal | None = Field(default=None, gt=0)
+    best_daily_return: Decimal | None = Field(default=None)
+    worst_daily_return: Decimal | None = Field(default=None)
 
 
 class RegimeStatisticsResponse(BaseModel):

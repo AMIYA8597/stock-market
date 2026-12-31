@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { motion } from "framer-motion";
+import { Skeleton } from "@neuroquant/ui";
 import {
   contractsApi,
   type CounterfactualResponse,
@@ -169,10 +170,10 @@ export default function ExplainabilityPage(): JSX.Element {
             ))}
             {topTimesteps.length === 0 ? <span className="text-xs text-[var(--nq-text-secondary)]">No timestep metadata.</span> : null}
           </div>
-          <div className="relative grid grid-cols-20 gap-[2px] sm:gap-[3px]">
+          <div className="relative grid grid-cols-[repeat(20,minmax(0,1fr))] gap-[2px] sm:gap-[3px]">
             {loading && (
-              <div className="absolute inset-0 flex items-center justify-center bg-[var(--nq-bg-card)]/50 backdrop-blur-sm z-10">
-                <div className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--nq-border)] border-t-[var(--nq-accent-cyan)]" />
+              <div className="col-span-full py-2">
+                <Skeleton className="h-28 w-full rounded" />
               </div>
             )}
             {attentionGrid.map((cell) => {

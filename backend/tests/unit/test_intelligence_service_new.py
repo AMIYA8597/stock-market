@@ -81,8 +81,7 @@ async def test_get_signal_history(mock_history, service):
         {"time": "2024-01-03T00:00:00", "close": 110},
     ]
     res = await service.get_signal_history("AAPL", "tft", 2)
-    assert len(res) == 2
-    assert res[0].model == "tft"
+    assert res == []
 
 
 @patch("app.services.intelligence_service.MarketDataService.get_history", new_callable=AsyncMock)
@@ -90,7 +89,7 @@ async def test_get_signal_history(mock_history, service):
 async def test_get_signal_history_exception(mock_history, service):
     mock_history.side_effect = Exception("error")
     res = await service.get_signal_history("AAPL", "tft", 2)
-    assert len(res) == 2
+    assert res == []
 
 
 @patch("app.services.intelligence_service.get_full_prediction", new_callable=AsyncMock)

@@ -1,11 +1,13 @@
+import { SkeletonChart, SkeletonList, SkeletonPageHeader } from "@neuroquant/ui";
+
 export default function LoadingBacktestLabPage(): JSX.Element {
   return (
-    <main className="min-h-screen bg-[var(--nq-bg-base)] p-6 text-[var(--nq-text-primary)]">
-      <div className="h-8 w-56 animate-pulse rounded bg-[rgba(255,255,255,0.08)]" />
-      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[2fr_3fr]">
-        <div className="h-96 animate-pulse rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)]" />
-        <div className="h-96 animate-pulse rounded border border-[var(--nq-border)] bg-[var(--nq-bg-card)]" />
+    <div role="status" aria-label="Loading backtest lab" className="space-y-6 pb-8">
+      <SkeletonPageHeader />
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[2fr_3fr]">
+        <SkeletonList rows={6} withTrailing={false} label="Loading parameters" />
+        <SkeletonChart height={360} label="Loading backtest chart" />
       </div>
-    </main>
+    </div>
   );
 }

@@ -1,12 +1,40 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 import { useAuth } from "@/hooks/useAuth";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription, Button, Badge } from "@neuroquant/ui";
+import { Link } from "@/i18n/navigation";
+import { paymentsApi } from "@/lib/api-client";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription, Badge } from "@neuroquant/ui";
 import { User, Mail, Shield, CreditCard, LogOut } from "lucide-react";
 
 export default function ProfilePage() {
   const { user, logout } = useAuth();
+  const [planName, setPlanName] = useState<string | null>(null);
+  const [planStatus, setPlanStatus] = useState<string | null>(null);
+  const [planLoading, setPlanLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    let active = true;
+    paymentsApi
+      .getSubscription()
+      .then((sub) => {
+        if (!active) return;
+        setPlanName(sub?.plan_name ?? "No active plan");
+        setPlanStatus(sub?.status ?? null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setPlanName(null);
+        setPlanStatus(null);
+      })
+      .finally(() => {
+        if (active) setPlanLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <AuthGuard>
@@ -73,18 +101,23 @@ export default function ProfilePage() {
                   <p className="text-xs uppercase tracking-wider text-[var(--nq-text-tertiary)]">Current Plan</p>
                   <div className="mt-1 flex items-center gap-2">
                     <Badge variant="default" className="text-[10px] uppercase bg-[var(--nq-accent)] text-black font-bold">
-                      FREE
+                      {planLoading ? "Loading..." : planName ?? "Unavailable"}
                     </Badge>
-                    <span className="text-xs text-[var(--nq-text-secondary)]">Active</span>
+                    {planStatus ? (
+                      <span className="text-xs capitalize text-[var(--nq-text-secondary)]">{planStatus}</span>
+                    ) : null}
                   </div>
                 </div>
               </div>
               <p className="text-sm text-[var(--nq-text-secondary)]">
-                Upgrade to PRO for AI signals, real-time data, and advanced portfolio analytics.
+                Review plan tiers, invoices, and subscription status on the Billing page.
               </p>
-              <Button variant="outline" className="w-full">
+              <Link
+                href="/billing"
+                className="inline-flex h-10 w-full items-center justify-center rounded-[var(--ds-radius-lg)] border border-[var(--ds-border-subtle)] bg-[var(--ds-surface-2)] px-4 text-sm font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-surface-3)]"
+              >
                 Manage Billing
-              </Button>
+              </Link>
             </CardContent>
           </Card>
 
@@ -95,10 +128,14 @@ export default function ProfilePage() {
               <CardDescription>Sign out of your account on this device.</CardDescription>
             </CardHeader>
             <CardContent>
-              <Button variant="destructive" onClick={logout} className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={logout}
+                className="inline-flex items-center gap-2 rounded-[var(--ds-radius-lg)] bg-[var(--ds-color-danger-500)] px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90"
+              >
                 <LogOut className="h-4 w-4" />
                 Sign Out
-              </Button>
+              </button>
             </CardContent>
           </Card>
         </div>

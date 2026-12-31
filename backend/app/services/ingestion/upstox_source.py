@@ -198,12 +198,13 @@ async def _search_upstox_instrument_key(symbol: str, token: str, base_url: str) 
             "Accept": "application/json",
             "User-Agent": "NeuroQuant/2.0",
         }
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=10, connect=5, sock_read=8)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(
                 url,
                 params={"query": symbol},
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=10),
+                timeout=timeout,
             ) as resp:
                 if resp.status != 200:
                     return None
@@ -338,7 +339,31 @@ class UpstoxSource(MarketDataProvider):
             else (UpstoxService.ACCESS_TOKEN or getattr(settings, "UPSTOX_ANALYTICS_TOKEN", None))
         )
         self.base_url = (base_url or settings.UPSTOX_BASE_URL).rstrip("/")
-        self.timeout = aiohttp.ClientTimeout(total=timeout)
+        total = max(1.0, float(timeout))
+        self.timeout = aiohttp.ClientTimeout(
+            total=total,
+            connect=min(5.0, total),
+            sock_read=min(10.0, total),
+        )
+        self._session: aiohttp.ClientSession | None = None
+        self._session_loop_id: int | None = None
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        loop_id = id(asyncio.get_running_loop())
+        if (
+            self._session is None
+            or self._session.closed
+            or self._session_loop_id != loop_id
+        ):
+            self._session = aiohttp.ClientSession(timeout=self.timeout)
+            self._session_loop_id = loop_id
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+        self._session_loop_id = None
 
     def _headers(self) -> dict[str, str]:
         if not self.token:
@@ -352,25 +377,50 @@ class UpstoxSource(MarketDataProvider):
     @retry(
         retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
         stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
+        wait=wait_exponential(multiplier=1, min=1, max=8),
         reraise=True,
     )
     async def _get(self, path: str, params: dict | None = None) -> dict:
+        from app.core.circuit_breaker import (
+            CircuitOpenError,
+            get_circuit_breaker,
+            is_trip_worthy_http_status,
+        )
+
+        breaker = get_circuit_breaker("provider:upstox")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise DataUnavailableError(str(exc)) from exc
+
         url = f"{self.base_url}{path}"
-        async with aiohttp.ClientSession(timeout=self.timeout) as session:
+        try:
+            session = await self._get_session()
             async with session.get(url, headers=self._headers(), params=params) as response:
                 if response.status in (401, 403):
+                    breaker.record_failure(f"HTTP {response.status} from {self.name}")
                     raise UpstoxAuthError(
                         f"Upstox rejected the Analytics Token (HTTP {response.status})."
                     )
                 if response.status == 429:
+                    breaker.record_failure(f"HTTP 429 from {self.name}")
                     raise RateLimitExceededError(f"{self.name} rate limit exceeded.")
                 if response.status >= 400:
+                    if is_trip_worthy_http_status(response.status):
+                        breaker.record_failure(f"HTTP {response.status} from {self.name}")
+                    else:
+                        breaker.release_probe()
                     body = await response.text()
                     raise DataUnavailableError(
                         f"{self.name} returned HTTP {response.status}: {body[:200]}"
                     )
+                breaker.record_success()
                 return await response.json()
+        except (UpstoxAuthError, RateLimitExceededError, DataUnavailableError):
+            raise
+        except Exception as exc:
+            breaker.record_failure(exc)
+            raise
 
     @staticmethod
     def _parse_quote_entry(symbol: str, entry: dict) -> Quote:

@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 import pytz
 
-from app.data_platform.calendar import MarketCalendarService
+from app.services.market_status import MarketCalendarService
 
 
 def test_calendar_weekend():

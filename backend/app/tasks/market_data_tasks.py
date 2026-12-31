@@ -51,25 +51,31 @@ async def _seed_universe_async():
     async for session in get_db():
         count = 0
         exchange_cache: dict[str, Exchange] = {}
+        symbols = {item["symbol"] for item in universe}
+        existing_symbols: set[str] = set()
+        if symbols:
+            res = await session.execute(
+                select(Instrument.canonical_symbol).where(Instrument.canonical_symbol.in_(symbols))
+            )
+            existing_symbols = set(res.scalars().all())
         for item in universe:
-            stmt = select(Instrument).where(Instrument.canonical_symbol == item["symbol"])
-            result = await session.execute(stmt)
-            instrument = result.scalar_one_or_none()
-            if not instrument:
-                exchange_code = item["exchange"]
-                exchange = exchange_cache.get(exchange_code)
-                if not exchange:
-                    exchange = await _get_or_create_exchange(session, exchange_code)
-                    exchange_cache[exchange_code] = exchange
+            if item["symbol"] in existing_symbols:
+                continue
+            exchange_code = item["exchange"]
+            exchange = exchange_cache.get(exchange_code)
+            if not exchange:
+                exchange = await _get_or_create_exchange(session, exchange_code)
+                exchange_cache[exchange_code] = exchange
 
-                instrument = Instrument(
-                    canonical_symbol=item["symbol"],
-                    display_name=item["display_name"],
-                    exchange_id=exchange.id,
-                    is_active=True,
-                )
-                session.add(instrument)
-                count += 1
+            instrument = Instrument(
+                canonical_symbol=item["symbol"],
+                display_name=item["display_name"],
+                exchange_id=exchange.id,
+                is_active=True,
+            )
+            session.add(instrument)
+            existing_symbols.add(item["symbol"])
+            count += 1
         await session.commit()
         logger.info(f"Seeded {count} new instruments")
 
@@ -100,17 +106,20 @@ async def _backfill_historical_data_async(years: int = 5):
             try:
                 bars = await provider_manager.get_ohlcv(inst.canonical_symbol, "1d", start, end)
                 if bars:
-                    # In a real app we'd bulk upsert
-                    for bar in bars:
-                        # Check if exists
-                        exist_stmt = select(OHLCV).where(
+                    bar_times = {bar.time for bar in bars}
+                    exist_res = await session.execute(
+                        select(OHLCV.timestamp).where(
                             OHLCV.instrument_id == inst.id,
-                            OHLCV.timestamp == bar.time,
                             OHLCV.interval == "1d",
+                            OHLCV.timestamp.in_(bar_times),
                         )
-                        exist_res = await session.execute(exist_stmt)
-                        if not exist_res.scalar_one_or_none():
-                            ohlcv = OHLCV(
+                    )
+                    existing_times = set(exist_res.scalars().all())
+                    for bar in bars:
+                        if bar.time in existing_times:
+                            continue
+                        session.add(
+                            OHLCV(
                                 instrument_id=inst.id,
                                 timestamp=bar.time,
                                 interval="1d",
@@ -121,7 +130,8 @@ async def _backfill_historical_data_async(years: int = 5):
                                 volume=bar.volume,
                                 provider="multi_provider",
                             )
-                            session.add(ohlcv)
+                        )
+                        existing_times.add(bar.time)
                     await session.commit()
                 # Jitter to avoid hammering provider
                 await asyncio.sleep(random.uniform(0.5, 2.0))
@@ -153,22 +163,28 @@ async def _seed_crypto_universe_async():
     async for session in get_db():
         exchange = await _get_or_create_exchange(session, "BINANCE")
         count = 0
+        symbols = {item["symbol"] for item in universe}
+        existing_symbols: set[str] = set()
+        if symbols:
+            res = await session.execute(
+                select(Instrument.canonical_symbol).where(Instrument.canonical_symbol.in_(symbols))
+            )
+            existing_symbols = set(res.scalars().all())
         for item in universe:
-            stmt = select(Instrument).where(Instrument.canonical_symbol == item["symbol"])
-            result = await session.execute(stmt)
-            instrument = result.scalar_one_or_none()
-            if not instrument:
-                session.add(
-                    Instrument(
-                        canonical_symbol=item["symbol"],
-                        display_name=item["display_name"],
-                        exchange_id=exchange.id,
-                        asset_class="CRYPTO",
-                        currency=item["quote_asset"],
-                        is_active=True,
-                    )
+            if item["symbol"] in existing_symbols:
+                continue
+            session.add(
+                Instrument(
+                    canonical_symbol=item["symbol"],
+                    display_name=item["display_name"],
+                    exchange_id=exchange.id,
+                    asset_class="CRYPTO",
+                    currency=item["quote_asset"],
+                    is_active=True,
                 )
-                count += 1
+            )
+            existing_symbols.add(item["symbol"])
+            count += 1
         await session.commit()
         logger.info(f"Seeded {count} new crypto instruments")
 
@@ -204,27 +220,32 @@ async def _backfill_crypto_historical_data_async(years: int = 2):
                     inst.canonical_symbol, "1d", start, end
                 )
                 if bars:
-                    for bar in bars:
-                        exist_stmt = select(OHLCV).where(
+                    bar_times = {bar.time for bar in bars}
+                    exist_res = await session.execute(
+                        select(OHLCV.timestamp).where(
                             OHLCV.instrument_id == inst.id,
-                            OHLCV.timestamp == bar.time,
                             OHLCV.interval == "1d",
+                            OHLCV.timestamp.in_(bar_times),
                         )
-                        exist_res = await session.execute(exist_stmt)
-                        if not exist_res.scalar_one_or_none():
-                            session.add(
-                                OHLCV(
-                                    instrument_id=inst.id,
-                                    timestamp=bar.time,
-                                    interval="1d",
-                                    open=bar.open,
-                                    high=bar.high,
-                                    low=bar.low,
-                                    close=bar.close,
-                                    volume=bar.volume,
-                                    provider="binance",
-                                )
+                    )
+                    existing_times = set(exist_res.scalars().all())
+                    for bar in bars:
+                        if bar.time in existing_times:
+                            continue
+                        session.add(
+                            OHLCV(
+                                instrument_id=inst.id,
+                                timestamp=bar.time,
+                                interval="1d",
+                                open=bar.open,
+                                high=bar.high,
+                                low=bar.low,
+                                close=bar.close,
+                                volume=bar.volume,
+                                provider="binance",
                             )
+                        )
+                        existing_times.add(bar.time)
                     await session.commit()
                 await asyncio.sleep(random.uniform(0.2, 0.6))
             except Exception as e:

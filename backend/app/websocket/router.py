@@ -22,6 +22,62 @@ from app.websocket.connection_manager import get_connection_manager
 
 router = APIRouter(prefix="/ws")
 
+_MAX_SYMBOLS_PER_SOCKET = 50
+_ACTIVE_SYMBOLS_TTL_SECONDS = 300
+
+
+def _validate_ws_origin(websocket: WebSocket) -> bool:
+    """Validate WebSocket Origin header against configured CORS allowlist."""
+    origin = websocket.headers.get("origin")
+    if not origin:
+        return True
+    try:
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        allowed = {o.rstrip("/").lower() for o in (settings.BACKEND_CORS_ORIGINS or []) if o}
+        if not allowed:
+            return not settings.is_production
+        return origin.rstrip("/").lower() in allowed
+    except Exception:
+        return False
+
+
+async def _check_ws_origin_or_close(websocket: WebSocket) -> bool:
+    if _validate_ws_origin(websocket):
+        return True
+    await websocket.close(code=1008, reason="Origin not allowed")
+    return False
+
+
+async def _increment_active_symbol(redis_client, sym: str) -> None:
+    try:
+        count = await redis_client.hincrby("active_symbol_counts", sym, 1)
+        await redis_client.setex(f"active_symbol_hb:{sym}", _ACTIVE_SYMBOLS_TTL_SECONDS, "1")
+        if hasattr(redis_client, "expire"):
+            await redis_client.expire("active_symbol_counts", _ACTIVE_SYMBOLS_TTL_SECONDS * 2)
+        if count == 1:
+            await redis_client.sadd("active_symbols", sym)
+    except Exception:
+        pass
+
+
+async def _decrement_active_symbol(redis_client, sym: str) -> None:
+    try:
+        count = await redis_client.hincrby("active_symbol_counts", sym, -1)
+        if count <= 0:
+            await redis_client.srem("active_symbols", sym)
+            await redis_client.hdel("active_symbol_counts", sym)
+            await redis_client.delete(f"active_symbol_hb:{sym}")
+    except Exception:
+        pass
+
+
+def _symbol_channels(symbol: str) -> tuple[str, str]:
+    clean = symbol.upper().strip()
+    base = clean.split(".", 1)[0]
+    return f"market:{clean}", f"market:{base}"
+
 
 # Removed dead ws_portfolio_feed route (unused)
 # @router.websocket("/portfolio")
@@ -38,48 +94,48 @@ router = APIRouter(prefix="/ws")
 
 @router.websocket("/prices")
 async def ws_prices(websocket: WebSocket, ticket: str = ""):
+    if not await _check_ws_origin_or_close(websocket):
+        return
+    from app.database.redis_client import get_redis_client
     from app.websocket.ws_auth import authenticate_ws
 
     user_id = await authenticate_ws(websocket, ticket)
     if not user_id:
         return
-    """WebSocket route for live prices and signals."""
+
+    # Live ticks arrive via ConnectionManager's single shared Redis Pub/Sub
+    # listener (zero per-client Redis pubsub connections).
     manager = get_connection_manager()
     await manager.connect(websocket)
     subscribed_symbols: set[str] = set()
-
-    import json
-
-    from app.database.redis_client import get_redis_client
-
     redis_client = await get_redis_client()
-    pubsub = redis_client.pubsub()
-    await pubsub.subscribe("prices.ticks")
 
-    async def read_client_messages():
-        try:
-            while True:
-                payload = await websocket.receive_json()
-                action = str(payload.get("action", "")).lower()
-                symbols = [str(s).upper().strip() for s in payload.get("symbols", [])]
-                if action == "subscribe":
-                    logger.info(f"ws_prices: client subscribed to symbols={symbols}")
-                    for sym in symbols:
-                        if sym not in subscribed_symbols:
-                            subscribed_symbols.add(sym)
-                            await manager.subscribe(websocket, f"market:{sym}")
-                            count = await redis_client.hincrby("active_symbol_counts", sym, 1)
-                            if count == 1:
-                                await redis_client.sadd("active_symbols", sym)
+    try:
+        while True:
+            payload = await websocket.receive_json()
+            action = str(payload.get("action", "")).lower()
+            symbols = [str(s).upper().strip() for s in payload.get("symbols", []) if s]
+            if action == "subscribe":
+                remaining = max(0, _MAX_SYMBOLS_PER_SOCKET - len(subscribed_symbols))
+                new_syms = [s for s in symbols if s not in subscribed_symbols][:remaining]
+                for sym in new_syms:
+                    subscribed_symbols.add(sym)
+                    ch_exact, ch_base = _symbol_channels(sym)
+                    await manager.subscribe(websocket, ch_exact)
+                    if ch_base != ch_exact:
+                        await manager.subscribe(websocket, ch_base)
+                    await _increment_active_symbol(redis_client, sym)
 
-                        try:
-                            q = await MarketDataService.get_quote(sym)
+                if new_syms:
+                    try:
+                        quotes = await MarketDataService.get_batch_quotes(new_syms[:25])
+                        for sym, q in quotes.items():
                             if q and q.get("price") is not None:
                                 await manager.send_personal(
                                     websocket,
                                     {
                                         "type": "tick",
-                                        "symbol": q["symbol"],
+                                        "symbol": q.get("symbol", sym),
                                         "payload": {
                                             "price": float(q["price"]),
                                             "change": float(q.get("change", 0.0)),
@@ -89,73 +145,33 @@ async def ws_prices(websocket: WebSocket, ticket: str = ""):
                                         "source": q.get("source", "yfinance"),
                                     },
                                 )
-                        except Exception as q_err:
-                            logger.debug(f"Error sending initial quote snapshot for {sym}: {q_err}")
-                elif action == "unsubscribe":
-                    for sym in symbols:
-                        if sym in subscribed_symbols:
-                            subscribed_symbols.remove(sym)
-                            await manager.unsubscribe(websocket, f"market:{sym}")
-                            count = await redis_client.hincrby("active_symbol_counts", sym, -1)
-                            if count <= 0:
-                                await redis_client.srem("active_symbols", sym)
-                                await redis_client.hdel("active_symbol_counts", sym)
-                    logger.info(f"ws_prices: client unsubscribed from symbols={symbols}")
-        except Exception as e:
-            logger.debug(f"Error reading client message: {e}")
-
-    async def send_price_ticks():
-        try:
-            async for message in pubsub.listen():
-                if message.get("type") != "message":
-                    continue
-                payload_raw = message.get("data")
-                payload = json.loads(payload_raw) if isinstance(payload_raw, str) else payload_raw
-
-                symbol = str(payload.get("symbol", "")).upper().strip()
-                # Check normal symbol and symbol without exchange suffix (e.g. RELIANCE.NS vs RELIANCE)
-                symbol_base = symbol.split(".")[0]
-
-                if symbol in subscribed_symbols or symbol_base in subscribed_symbols:
-                    await manager.send_personal(websocket, payload)
-        except Exception as e:
-            logger.debug(f"Error sending ticks to client: {e}")
-
-    t1 = asyncio.create_task(read_client_messages())
-    t2 = asyncio.create_task(send_price_ticks())
-    try:
-        # read_client_messages() only exits once the client actually disconnects;
-        # send_price_ticks() only exits when a send to a dead socket fails, which
-        # can never happen if no ticks arrive (e.g. market closed) — wait for
-        # whichever finishes first and cancel the other, instead of gather()
-        # which would leak this connection (and its per-IP slot) forever.
-        await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+                    except Exception as q_err:
+                        logger.debug(f"Error sending initial quote snapshot: {q_err}")
+            elif action == "unsubscribe":
+                for sym in symbols:
+                    if sym in subscribed_symbols:
+                        subscribed_symbols.remove(sym)
+                        ch_exact, ch_base = _symbol_channels(sym)
+                        await manager.unsubscribe(websocket, ch_exact)
+                        if ch_base != ch_exact:
+                            await manager.unsubscribe(websocket, ch_base)
+                        await _decrement_active_symbol(redis_client, sym)
+    except WebSocketDisconnect:
+        pass
     except asyncio.CancelledError:
         pass
     except Exception as e:
         logger.debug(f"ws_prices connection error: {e}")
     finally:
-        t1.cancel()
-        t2.cancel()
-        try:
-            for sym in list(subscribed_symbols):
-                count = await redis_client.hincrby("active_symbol_counts", sym, -1)
-                if count <= 0:
-                    await redis_client.srem("active_symbols", sym)
-                    await redis_client.hdel("active_symbol_counts", sym)
-        except Exception as e:
-            logger.debug(f"Error decrementing active symbols on disconnect: {e}")
-
-        try:
-            await pubsub.unsubscribe("prices.ticks")
-            await pubsub.close()
-        except Exception:
-            pass
+        for sym in list(subscribed_symbols):
+            await _decrement_active_symbol(redis_client, sym)
         await manager.disconnect(websocket)
 
 
 @router.websocket("/signals")
 async def ws_signals(websocket: WebSocket, ticket: str = ""):
+    if not await _check_ws_origin_or_close(websocket):
+        return
     from app.websocket.ws_auth import authenticate_ws
 
     user_id = await authenticate_ws(websocket, ticket)
@@ -180,59 +196,64 @@ async def ws_signals(websocket: WebSocket, ticket: str = ""):
                 action = str(payload.get("action", "")).lower()
                 symbols = [str(s).upper() for s in payload.get("symbols", [])]
                 if action == "subscribe":
-                    subscribed_symbols.update(symbols)
+                    remaining = max(0, _MAX_SYMBOLS_PER_SOCKET - len(subscribed_symbols))
+                    new_syms = [s for s in symbols if s and s not in subscribed_symbols][:remaining]
+                    subscribed_symbols.update(new_syms)
                 elif action == "unsubscribe":
                     subscribed_symbols.difference_update(symbols)
             except TimeoutError:
                 pass
+            except WebSocketDisconnect:
+                break
             except Exception:
                 pass
 
-            for symbol in sorted(subscribed_symbols):
+            if subscribed_symbols:
                 from app.database.redis_client import cache_get, cache_set, get_redis
 
                 redis = await get_redis()
-                result = await cache_get(redis, f"ws:signal:{symbol}")
-                if not result:
-                    try:
-                        result = await get_full_prediction(symbol)
-                        if result and result.get("is_computed", False):
-                            from datetime import timedelta
+                for symbol in sorted(subscribed_symbols):
+                    result = await cache_get(redis, f"ws:signal:{symbol}")
+                    if not result:
+                        try:
+                            result = await get_full_prediction(symbol)
+                            if result and result.get("is_computed", False):
+                                from datetime import timedelta
 
-                            await cache_set(
-                                redis, f"ws:signal:{symbol}", result, ttl=timedelta(seconds=60)
+                                await cache_set(
+                                    redis, f"ws:signal:{symbol}", result, ttl=timedelta(seconds=60)
+                                )
+                        except Exception as e:
+                            logger.debug(
+                                "ws_signals_prediction_error symbol=%s error=%s", symbol, str(e)
                             )
-                    except Exception as e:
-                        logger.debug(
-                            "ws_signals_prediction_error symbol=%s error=%s", symbol, str(e)
-                        )
-                        result = None
+                            result = None
 
-                if not result or not result.get("is_computed", False):
-                    continue
+                    if not result or not result.get("is_computed", False):
+                        continue
 
-                ens = result.get("ensemble", {})
-                direction = ens.get("direction", "NEUTRAL")
-                signal_score = ens.get("raw_ensemble", 0.0)
-                confidence = ens.get("confidence", 0.5)
+                    ens = result.get("ensemble", {})
+                    direction = ens.get("direction", "NEUTRAL")
+                    signal_score = ens.get("raw_ensemble", 0.0)
+                    confidence = ens.get("confidence", 0.5)
 
-                try:
-                    await manager.send_personal(
-                        websocket,
-                        {
-                            "type": "signal",
-                            "symbol": symbol,
-                            "payload": {
-                                "signal": round(float(signal_score), 4),
-                                "confidence": round(float(confidence), 4),
-                                "direction": direction,
+                    try:
+                        await manager.send_personal(
+                            websocket,
+                            {
+                                "type": "signal",
+                                "symbol": symbol,
+                                "payload": {
+                                    "signal": round(float(signal_score), 4),
+                                    "confidence": round(float(confidence), 4),
+                                    "direction": direction,
+                                },
+                                "ts": datetime.now(UTC).isoformat(),
+                                "source": "system",
                             },
-                            "ts": datetime.now(UTC).isoformat(),
-                            "source": "system",
-                        },
-                    )
-                except Exception as e:
-                    logger.debug("ws_signals_send_error symbol=%s error=%s", symbol, str(e))
+                        )
+                    except Exception as e:
+                        logger.debug("ws_signals_send_error symbol=%s error=%s", symbol, str(e))
 
             # Rate-limit: avoid hammering the prediction engine
             await asyncio.sleep(5.0)
@@ -244,6 +265,8 @@ async def ws_signals(websocket: WebSocket, ticket: str = ""):
 
 @router.websocket("/alerts")
 async def ws_alerts(websocket: WebSocket, ticket: str = ""):
+    if not await _check_ws_origin_or_close(websocket):
+        return
     from app.websocket.ws_auth import authenticate_ws
 
     user_id = await authenticate_ws(websocket, ticket)
@@ -264,13 +287,14 @@ async def ws_alerts(websocket: WebSocket, ticket: str = ""):
 
 @router.websocket("/backtest-progress")
 async def ws_backtest_progress(websocket: WebSocket, ticket: str):
+    if not await _check_ws_origin_or_close(websocket):
+        return
     from uuid import UUID
 
     from sqlalchemy import select
 
     from app.database.connection import async_session_factory
     from app.models.backtest import BacktestJob
-    from app.tasks.backtest_tasks import BACKTEST_PROGRESS
     from app.websocket.ws_auth import authenticate_ws
 
     user_id_str = await authenticate_ws(websocket, ticket)
@@ -279,7 +303,9 @@ async def ws_backtest_progress(websocket: WebSocket, ticket: str):
 
     manager = get_connection_manager()
     await manager.connect(websocket)
-    channel = "backtest:progress"
+    # Tenant-isolated channel matching backtest_tasks.py (never broadcast one
+    # user's backtest progress to every connected client).
+    channel = f"backtest:{user_id_str}"
     await manager.subscribe(websocket, channel)
 
     subscribed_job_id = None
@@ -307,16 +333,23 @@ async def ws_backtest_progress(websocket: WebSocket, ticket: str):
                             pass
             except TimeoutError:
                 pass
+            except WebSocketDisconnect:
+                break
             except Exception:
                 pass
 
             if subscribed_job_id:
-                pct = BACKTEST_PROGRESS.get(subscribed_job_id)
+                from app.tasks.backtest_tasks import get_backtest_progress
+
+                pct = await get_backtest_progress(subscribed_job_id)
                 if pct is None:
                     try:
                         job_uuid = UUID(subscribed_job_id)
                         async with async_session_factory() as session:
-                            stmt = select(BacktestJob).where(BacktestJob.id == job_uuid)
+                            stmt = select(BacktestJob).where(
+                                BacktestJob.id == job_uuid,
+                                BacktestJob.user_id == UUID(user_id_str),
+                            )
                             res = await session.execute(stmt)
                             job = res.scalar_one_or_none()
                             if job:
@@ -355,7 +388,8 @@ async def ws_backtest_progress(websocket: WebSocket, ticket: str):
 
 @router.websocket("/stream")
 async def ws_stream(websocket: WebSocket, ticket: str = ""):
-    import json
+    if not await _check_ws_origin_or_close(websocket):
+        return
     import time
 
     from app.database.redis_client import cache_get, get_redis_client
@@ -370,36 +404,15 @@ async def ws_stream(websocket: WebSocket, ticket: str = ""):
     manager = get_connection_manager()
     await manager.connect(websocket)
 
-    # Subscribe to personal alerts when authenticated
     if user_id != "anonymous":
         await manager.subscribe(websocket, f"alerts:{user_id}")
-    await manager.subscribe(websocket, "signals:alerts")
+        await manager.subscribe(websocket, "signals:alerts")
 
-    # Track subscriptions for this unified connection
+    # Ticks fan out from ConnectionManager's single shared Redis Pub/Sub listener
+    # via "market:{SYMBOL}" channels (zero per-client Redis connections).
     subscribed_price_symbols: set[str] = set()
     subscribed_signal_symbols: set[str] = set()
     last_signal_sent_at: dict[str, float] = {}
-    pubsub = redis.pubsub()
-    await pubsub.subscribe("prices.ticks")
-
-    async def forward_price_ticks() -> None:
-        try:
-            async for message in pubsub.listen():
-                if message.get("type") != "message":
-                    continue
-                raw = message.get("data")
-                payload = json.loads(raw) if isinstance(raw, str) else raw
-                symbol = str(payload.get("symbol", "")).upper().split(".")[0]
-                all_subscribed = {
-                    item.split(".")[0]
-                    for item in (subscribed_price_symbols | subscribed_signal_symbols)
-                }
-                if symbol and symbol in all_subscribed:
-                    await manager.send_personal(websocket, payload)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.debug("ws_stream_price_forward_error error=%s", str(exc))
 
     async def send_initial_quotes(symbols: list[str]) -> None:
         try:
@@ -423,7 +436,6 @@ async def ws_stream(websocket: WebSocket, ticket: str = ""):
         except Exception as exc:
             logger.debug("ws_stream_initial_quotes_error error=%s", str(exc))
 
-    price_task = asyncio.create_task(forward_price_ticks())
     bg_tasks: set[asyncio.Task] = set()
 
     try:
@@ -436,35 +448,43 @@ async def ws_stream(websocket: WebSocket, ticket: str = ""):
 
                 if action == "subscribe":
                     if channel in ("prices", ""):
-                        new_price_syms = [s for s in symbols if s not in subscribed_price_symbols]
+                        remaining = max(0, _MAX_SYMBOLS_PER_SOCKET - len(subscribed_price_symbols))
+                        new_price_syms = [
+                            s for s in symbols if s not in subscribed_price_symbols
+                        ][:remaining]
                         for symbol in new_price_syms:
                             subscribed_price_symbols.add(symbol)
-                            await manager.subscribe(websocket, f"prices:{symbol}")
-                            try:
-                                count = await redis.hincrby("active_symbol_counts", symbol, 1)
-                                if count == 1:
-                                    await redis.sadd("active_symbols", symbol)
-                            except Exception:
-                                pass
+                            ch_exact, ch_base = _symbol_channels(symbol)
+                            await manager.subscribe(websocket, ch_exact)
+                            if ch_base != ch_exact:
+                                await manager.subscribe(websocket, ch_base)
+                            if user_id != "anonymous":
+                                await _increment_active_symbol(redis, symbol)
                         if new_price_syms:
                             t = asyncio.create_task(send_initial_quotes(new_price_syms))
                             bg_tasks.add(t)
                             t.add_done_callback(bg_tasks.discard)
                     if channel in ("signals", ""):
-                        subscribed_signal_symbols.update(symbols)
+                        remaining_sig = max(
+                            0, _MAX_SYMBOLS_PER_SOCKET - len(subscribed_signal_symbols)
+                        )
+                        for sym in symbols:
+                            if len(subscribed_signal_symbols) >= _MAX_SYMBOLS_PER_SOCKET:
+                                break
+                            subscribed_signal_symbols.add(sym)
+                            if remaining_sig <= 0:
+                                break
                 elif action == "unsubscribe":
                     if channel in ("prices", ""):
                         for symbol in symbols:
                             if symbol in subscribed_price_symbols:
                                 subscribed_price_symbols.remove(symbol)
-                                await manager.unsubscribe(websocket, f"prices:{symbol}")
-                                try:
-                                    count = await redis.hincrby("active_symbol_counts", symbol, -1)
-                                    if count <= 0:
-                                        await redis.srem("active_symbols", symbol)
-                                        await redis.hdel("active_symbol_counts", symbol)
-                                except Exception:
-                                    pass
+                                ch_exact, ch_base = _symbol_channels(symbol)
+                                await manager.unsubscribe(websocket, ch_exact)
+                                if ch_base != ch_exact:
+                                    await manager.unsubscribe(websocket, ch_base)
+                                if user_id != "anonymous":
+                                    await _decrement_active_symbol(redis, symbol)
                     if channel in ("signals", ""):
                         subscribed_signal_symbols.difference_update(symbols)
             except TimeoutError:
@@ -474,7 +494,6 @@ async def ws_stream(websocket: WebSocket, ticket: str = ""):
             except Exception:
                 pass
 
-            # Stream cached signals for subscribed symbols (throttled to every 15s per symbol)
             if subscribed_signal_symbols:
                 now_mono = time.monotonic()
                 for symbol in sorted(subscribed_signal_symbols):
@@ -513,20 +532,9 @@ async def ws_stream(websocket: WebSocket, ticket: str = ""):
     except WebSocketDisconnect:
         pass
     finally:
-        price_task.cancel()
         for t in list(bg_tasks):
             t.cancel()
-        try:
+        if user_id != "anonymous":
             for sym in list(subscribed_price_symbols):
-                count = await redis.hincrby("active_symbol_counts", sym, -1)
-                if count <= 0:
-                    await redis.srem("active_symbols", sym)
-                    await redis.hdel("active_symbol_counts", sym)
-        except Exception:
-            pass
-        try:
-            await pubsub.unsubscribe("prices.ticks")
-            await pubsub.close()
-        except Exception:
-            pass
+                await _decrement_active_symbol(redis, sym)
         await manager.disconnect(websocket)

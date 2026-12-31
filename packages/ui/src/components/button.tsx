@@ -3,17 +3,17 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from "../lib/utils";
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center whitespace-nowrap rounded-[var(--ds-radius-lg)] text-sm font-semibold ring-offset-0 transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-color-primary-300)] active:translate-y-[1px] active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50',
+  'inline-flex items-center justify-center whitespace-nowrap rounded-[var(--ds-radius-lg)] text-sm font-semibold ring-offset-0 transition-[background-color,border-color,color,box-shadow,transform,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-color-primary-300)] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 select-none',
   {
     variants: {
       variant: {
-        primary: 'bg-[var(--ds-color-primary-400)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:translate-y-[-1px] hover:bg-[var(--ds-color-primary-300)]',
-        default: 'bg-[var(--ds-color-primary-400)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:translate-y-[-1px] hover:bg-[var(--ds-color-primary-300)]',
-        secondary: 'bg-[var(--ds-surface-2)] text-[var(--ds-text-primary)] border border-[var(--ds-border-subtle)] hover:bg-[var(--ds-surface-3)]',
-        destructive: 'bg-[var(--ds-color-danger-500)] text-white shadow-[var(--ds-shadow-sm)] hover:translate-y-[-1px] hover:brightness-110',
-        buy: 'bg-[var(--ds-color-success-500)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:translate-y-[-1px] hover:brightness-110',
-        sell: 'bg-[var(--ds-color-danger-500)] text-white shadow-[var(--ds-shadow-sm)] hover:translate-y-[-1px] hover:brightness-110',
-        neutral: 'bg-[var(--ds-color-warning-500)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:translate-y-[-1px] hover:brightness-110',
+        primary: 'bg-[var(--ds-color-primary-400)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:bg-[var(--ds-color-primary-300)]',
+        default: 'bg-[var(--ds-color-primary-400)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:bg-[var(--ds-color-primary-300)]',
+        secondary: 'bg-[var(--ds-surface-2)] text-[var(--ds-text-primary)] border border-[var(--ds-border-subtle)] hover:bg-[var(--ds-surface-3)] hover:border-[var(--ds-border-strong)]',
+        destructive: 'bg-[var(--ds-color-danger-500)] text-white shadow-[var(--ds-shadow-sm)] hover:brightness-110',
+        buy: 'bg-[var(--ds-color-success-500)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:brightness-110',
+        sell: 'bg-[var(--ds-color-danger-500)] text-white shadow-[var(--ds-shadow-sm)] hover:brightness-110',
+        neutral: 'bg-[var(--ds-color-warning-500)] text-[var(--ds-text-invert)] shadow-[var(--ds-shadow-sm)] hover:brightness-110',
         ghost: 'text-[var(--ds-text-primary)] hover:bg-[var(--ds-surface-2)]',
         outline: 'border border-[var(--ds-border-strong)] bg-transparent text-[var(--ds-text-primary)] hover:bg-[var(--ds-surface-2)]',
       },
@@ -48,10 +48,13 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       {...props}
     >
       {isLoading ? (
-        <div className="flex items-center gap-2">
-          <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-          {children}
-        </div>
+        <span className="inline-flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"
+          />
+          <span>{children}</span>
+        </span>
       ) : (
         children
       )}

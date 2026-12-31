@@ -17,7 +17,7 @@ class FF5BetasBuilder(FeatureBuilder):
     name = "ff5_betas"
 
     def transform(self, frame: pd.DataFrame) -> pd.DataFrame:
-        data = frame.sort_values("time").copy()
+        data = frame.copy()
         if "ret_1d" not in data.columns:
             return data
 
@@ -26,19 +26,22 @@ class FF5BetasBuilder(FeatureBuilder):
             if factor not in data.columns:
                 data[factor] = 0.0
 
-        y = data["ret_1d"].astype(float).to_numpy()
-        x = data[factors].astype(float).to_numpy()
-        window = 126
+        def _fit_group(g: pd.DataFrame) -> pd.DataFrame:
+            g = g.sort_values("time").copy()
+            y = g["ret_1d"].astype(float).to_numpy()
+            x = g[factors].astype(float).to_numpy()
+            window = 126
+            betas = np.full((len(g), 5), np.nan)
+            for i in range(window - 1, len(g)):
+                y_w = y[i - window + 1 : i + 1]
+                x_w = x[i - window + 1 : i + 1]
+                x_design = np.column_stack([np.ones(len(x_w)), x_w])
+                coef, *_ = np.linalg.lstsq(x_design, y_w, rcond=None)
+                betas[i, :] = coef[1:]
+            for j, factor in enumerate(factors):
+                g[f"beta_{factor}"] = betas[:, j]
+            return g
 
-        betas = np.full((len(data), 5), np.nan)
-        for i in range(window - 1, len(data)):
-            y_w = y[i - window + 1 : i + 1]
-            x_w = x[i - window + 1 : i + 1]
-            x_design = np.column_stack([np.ones(len(x_w)), x_w])
-            coef, *_ = np.linalg.lstsq(x_design, y_w, rcond=None)
-            betas[i, :] = coef[1:]
-
-        for j, factor in enumerate(factors):
-            data[f"beta_{factor}"] = betas[:, j]
-
-        return data
+        if "symbol" in data.columns:
+            return data.groupby("symbol", group_keys=False).apply(_fit_group)
+        return _fit_group(data)

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -71,6 +71,10 @@ class Settings(BaseSettings):
         default="",
         description="Runtime DB URL for API (role nq_api)",
     )
+    READ_DATABASE_URL: str = Field(
+        default="",
+        description="Optional read-replica DB URL for read-heavy analytics/query endpoints",
+    )
     DIRECT_URL: str = Field(
         default="",
         description="Direct or session-mode DB URL for migrations and ORM tooling",
@@ -84,17 +88,33 @@ class Settings(BaseSettings):
     DB_POOL_MODE: str = Field(
         default="session", description="Connection pool mode: 'session' or 'transaction'"
     )
-    DB_POOL_SIZE: int = Field(default=5, description="SQLAlchemy connection pool size")
-    DB_MAX_OVERFLOW: int = Field(default=2, description="Maximum connections to overflow")
+    DB_POOL_SIZE: int = Field(default=10, description="SQLAlchemy connection pool size")
+    DB_MAX_OVERFLOW: int = Field(default=10, description="Maximum connections to overflow")
+    DB_POOL_TIMEOUT: int = Field(
+        default=10, description="Seconds to wait for a connection from the pool before failing"
+    )
     DB_POOL_RECYCLE: int = Field(default=1800, description="Recycle connections after N seconds")
     DB_SSL_REQUIRED: bool = Field(default=True, description="Require SSL for DB connection")
+    DB_STATEMENT_TIMEOUT_MS: int = Field(
+        default=15000, description="Postgres statement timeout in milliseconds"
+    )
 
     # ─── Redis ────────────────────────────────────────────────────────────
     REDIS_URL: str = Field(
         default="redis://localhost:6379/0",
         description="Redis connection URL for caching and session storage",
     )
-    REDIS_MAX_CONNECTIONS: int = Field(default=50, description="Maximum Redis connection pool size")
+    REDIS_MAX_CONNECTIONS: int = Field(default=100, description="Maximum Redis connection pool size")
+    REDIS_CONNECT_TIMEOUT: float = Field(
+        default=1.0, description="Redis TCP connect timeout in seconds"
+    )
+    REDIS_SOCKET_TIMEOUT: float = Field(
+        default=2.0, description="Redis command socket timeout in seconds"
+    )
+    REDIS_FALLBACK_RETRY_SECONDS: float = Field(
+        default=15.0,
+        description="Seconds to wait before retrying real Redis after falling back to InMemoryCache",
+    )
 
     # ─── Supabase / Authentication ────────────────────────────────────────
     SUPABASE_URL: str = Field(default="", description="Supabase project URL")
@@ -116,6 +136,47 @@ class Settings(BaseSettings):
     TOKEN_BLACKLIST_ENABLED: bool = Field(
         default=True, description="Enable JWT token blacklist on logout"
     )
+    COOKIE_DOMAIN: str = Field(
+        default="",
+        description="Cookie domain (empty = host-only cookie, recommended).",
+    )
+    COOKIE_SECURE: bool | None = Field(
+        default=None,
+        description="Force Secure flag on auth cookies. None = auto (True in production and on HTTPS).",
+    )
+    COOKIE_SAMESITE: Literal["lax", "strict"] = Field(
+        default="lax",
+        description="SameSite policy for auth cookies ('lax' or 'strict'; 'none' is disallowed).",
+    )
+    ACCESS_TOKEN_COOKIE_NAME: str = Field(
+        default="nq_access_token",
+        description="HttpOnly cookie name for access tokens.",
+    )
+    REFRESH_TOKEN_COOKIE_NAME: str = Field(
+        default="nq_refresh_token",
+        description="HttpOnly cookie name for refresh tokens.",
+    )
+    ACCESS_COOKIE_MAX_AGE_SECONDS: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        description="Maximum lifetime of the access-token cookie in seconds (default 1h, cap 24h).",
+    )
+    REFRESH_COOKIE_MAX_AGE_SECONDS: int = Field(
+        default=604800,
+        ge=300,
+        le=2592000,
+        description="Maximum lifetime of the refresh-token cookie in seconds (default 7d, cap 30d).",
+    )
+
+    @field_validator("COOKIE_SAMESITE", mode="before")
+    @classmethod
+    def validate_cookie_samesite(cls, v: Any) -> str:
+        if isinstance(v, str):
+            normalized = v.strip().lower()
+            if normalized in {"lax", "strict"}:
+                return normalized
+        raise ValueError("COOKIE_SAMESITE must be 'lax' or 'strict'.")
 
     # ─── Password Security ─────────────────────────────────────────────────
     PASSWORD_MIN_LENGTH: int = Field(default=12, description="Minimum password length")
@@ -127,8 +188,44 @@ class Settings(BaseSettings):
         default=True, description="Require at least one special character"
     )
     PASSWORD_HASH_ALGORITHM: str = Field(
-        default="argon2", description="Password hashing algorithm: argon2, bcrypt"
+        default="argon2id",
+        description="Password hashing algorithm (must be argon2 or argon2id).",
     )
+    ARGON2_MEMORY_COST_KIB: int = Field(
+        default=65536,
+        ge=19456,
+        description="Argon2id memory cost in KiB (default 64 MiB; OWASP floor 19 MiB).",
+    )
+    ARGON2_TIME_COST: int = Field(
+        default=3,
+        ge=2,
+        description="Argon2id iteration count (default 3; OWASP floor 2).",
+    )
+    ARGON2_PARALLELISM: int = Field(
+        default=4,
+        ge=1,
+        description="Argon2id parallelism/lanes (default 4).",
+    )
+    ARGON2_HASH_LEN: int = Field(
+        default=32,
+        ge=32,
+        description="Argon2id derived hash length in bytes (default 32).",
+    )
+    ARGON2_SALT_LEN: int = Field(
+        default=16,
+        ge=16,
+        description="Argon2id random salt length in bytes (default 16).",
+    )
+
+    @field_validator("PASSWORD_HASH_ALGORITHM", mode="after")
+    @classmethod
+    def validate_password_hash_algorithm(cls, v: str) -> str:
+        normalized = v.strip().lower()
+        if normalized not in {"argon2", "argon2id"}:
+            raise ValueError(
+                "PASSWORD_HASH_ALGORITHM must be 'argon2' or 'argon2id'; weak or legacy algorithms are disallowed."
+            )
+        return "argon2id"
 
     # ─── Field Encryption (Fernet) ────────────────────────────────────────
     FIELD_ENCRYPTION_KEY: str = Field(
@@ -167,12 +264,23 @@ class Settings(BaseSettings):
             "X-Organization-ID",
             "X-API-Key",
             "Idempotency-Key",
-            "Stripe-Signature",
+            "X-Razorpay-Signature",
+            "X-Correlation-ID",
+            "traceparent",
+            "tracestate",
         ],
         description="Allowed CORS headers",
     )
     ALLOWED_HOSTS: Annotated[list[str], NoDecode] = Field(
         default=[], description="Trusted hosts for Host header validation"
+    )
+    PLATFORM_ADMIN_EMAILS: Annotated[list[str], NoDecode] = Field(
+        default=[],
+        description="Explicit allowlist of verified user emails granted platform-wide admin access (SUPERADMIN).",
+    )
+    PLATFORM_ADMIN_USER_IDS: Annotated[list[str], NoDecode] = Field(
+        default=[],
+        description="Explicit allowlist of internal user UUIDs granted platform-wide admin access (SUPERADMIN).",
     )
     SECURITY_CSP_POLICY: str = Field(
         default="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: wss:; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
@@ -185,19 +293,31 @@ class Settings(BaseSettings):
         """Convert comma-separated string or JSON array to list."""
         if isinstance(v, str):
             if v.startswith("["):
-                return json.loads(v)
+                return [str(x) for x in json.loads(v)]
             return [origin.strip() for origin in v.split(",")]
         return v
 
-    @field_validator("CORS_ALLOW_METHODS", "CORS_ALLOW_HEADERS", "ALLOWED_HOSTS", mode="before")
+    @field_validator(
+        "CORS_ALLOW_METHODS",
+        "CORS_ALLOW_HEADERS",
+        "ALLOWED_HOSTS",
+        "PLATFORM_ADMIN_EMAILS",
+        "PLATFORM_ADMIN_USER_IDS",
+        mode="before",
+    )
     @classmethod
     def assemble_string_list(cls, v: str | list[str]) -> list[str]:
         """Convert comma-separated string or JSON array to list."""
         if isinstance(v, str):
             if v.startswith("["):
-                return json.loads(v)
+                return [str(x) for x in json.loads(v)]
             return [item.strip() for item in v.split(",") if item.strip()]
         return v
+
+    @field_validator("PLATFORM_ADMIN_EMAILS", mode="after")
+    @classmethod
+    def normalize_platform_admin_emails(cls, v: list[str]) -> list[str]:
+        return [item.strip().lower() for item in v if item.strip()]
 
     @field_validator("ENVIRONMENT", mode="before")
     @classmethod
@@ -340,13 +460,14 @@ class Settings(BaseSettings):
     LOGIN_LOCKOUT_MINUTES: int = Field(
         default=15, description="Minutes an account stays locked after too many failed logins"
     )
-    PASSWORD_MIN_LENGTH: int = Field(
-        default=12, description="Minimum password length enforced server-side at registration/reset"
-    )
 
     # ─── ML & Model Settings ──────────────────────────────────────────────
+    MODEL_DIR: str = Field(
+        default="",
+        description="Optional override for the canonical model directory (defaults to backend/data/models)",
+    )
     MODEL_CHECKPOINT_DIR: str = Field(
-        default="./data/models", description="Directory for storing trained model checkpoints"
+        default="./data/models", description="Legacy alias for MODEL_DIR"
     )
     ENABLE_GPU: bool = Field(default=True, description="Enable GPU acceleration for PyTorch models")
     INFERENCE_BATCH_SIZE: int = Field(default=32, description="Batch size for model inference")
@@ -425,8 +546,55 @@ class Settings(BaseSettings):
     ENABLE_PROMETHEUS_METRICS: bool = Field(
         default=True, description="Enable Prometheus metrics collection"
     )
+    METRICS_TOKEN: str = Field(
+        default="",
+        description="Optional bearer/header token protecting /metrics when set",
+    )
+    SENTRY_TRACES_SAMPLE_RATE: float = Field(
+        default=0.1,
+        ge=0.0,
+        le=1.0,
+        description="Sentry performance tracing sample rate (0.0 to 1.0)",
+    )
     METRICS_COLLECTION_INTERVAL_SECONDS: int = Field(
         default=60, description="Interval for collecting performance metrics"
+    )
+    OTEL_ENABLED: bool = Field(
+        default=False,
+        description="Enable OpenTelemetry SDK span export (optional extra neuroquant-backend[otel])",
+    )
+    OTEL_SERVICE_NAME: str = Field(
+        default="neuroquant-api",
+        description="OpenTelemetry resource service.name",
+    )
+    OTEL_EXPORTER_OTLP_ENDPOINT: str = Field(
+        default="",
+        description="OTLP gRPC collector endpoint (e.g. http://localhost:4317)",
+    )
+    OTEL_TRACES_SAMPLER_ARG: float = Field(
+        default=0.1,
+        ge=0.0,
+        le=1.0,
+        description="TraceIdRatioBased sampling fraction (0.0 to 1.0)",
+    )
+    CIRCUIT_BREAKER_FAILURE_THRESHOLD: int = Field(
+        default=5,
+        ge=1,
+        description="Consecutive upstream failures before opening a circuit breaker",
+    )
+    CIRCUIT_BREAKER_RECOVERY_SECONDS: float = Field(
+        default=30.0,
+        ge=1.0,
+        description="Cooldown seconds before an open circuit breaker allows a probe",
+    )
+    REDIS_RECONNECT_INTERVAL_SECONDS: float = Field(
+        default=30.0,
+        ge=1.0,
+        description="Seconds between Redis reconnection probes while on in-memory fallback",
+    )
+    AUTOTRADE_ENABLED: bool = Field(
+        default=True,
+        description="Global env kill switch for automated paper-trade scans",
     )
 
     # ─── Frontend URLs ────────────────────────────────────────────────────
@@ -486,6 +654,10 @@ class Settings(BaseSettings):
     )
 
     # ─── WebSocket URL ────────────────────────────────────────────────────────
+    PUBLIC_API_BASE_URL: str = Field(
+        default="",
+        description="Explicit public API base URL used to derive WebSocket endpoints without trusting forwarded headers.",
+    )
     WEBSOCKET_URL: str = Field(
         default="ws://localhost:8000/ws",
         description="WebSocket URL for clients (can be overridden via env var)",
@@ -501,8 +673,28 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT: str = Field(
         default="10/minute", description="Rate limit specifically for authentication endpoints"
     )
+    SEARCH_RATE_LIMIT: str = Field(
+        default="60/minute", description="Rate limit for search and screener endpoints"
+    )
+    WRITE_RATE_LIMIT: str = Field(
+        default="60/minute", description="Rate limit for mutating HTTP write endpoints"
+    )
     PREMIUM_RATE_LIMIT: str = Field(
         default="1000/minute", description="Rate limit for premium tier users"
+    )
+    TRUSTED_PROXY_COUNT: int = Field(
+        default=0,
+        ge=0,
+        description="Number of trusted reverse proxies in front of the app for X-Forwarded-For extraction",
+    )
+    ENABLE_BACKGROUND_WORKERS: bool = Field(
+        default=True,
+        description="Run in-process alert_evaluator/price_ticker inside API pods. Set false when using dedicated workers.",
+    )
+    REQUEST_TIMEOUT_SECONDS: float = Field(
+        default=60.0,
+        gt=0,
+        description="Global HTTP request timeout in seconds (0 disables).",
     )
 
     MAX_TRACKED_SYMBOLS: int = Field(
@@ -534,8 +726,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_database_user(self) -> Settings:
+        import re
+
         if self.ENVIRONMENT != "test":
-            if "postgres:" in self.DATABASE_URL.lower():
+            if re.search(r"://postgres(?:[.:@])", self.DATABASE_URL.lower()):
                 if self.ENVIRONMENT == "production":
                     raise ValueError(
                         "Cannot run as postgres superuser in production. Use nq_api role."
@@ -579,38 +773,57 @@ class Settings(BaseSettings):
         )
 
     @model_validator(mode="after")
+    def validate_argon2_minimums(self) -> Settings:
+        if self.ARGON2_TIME_COST < 2:
+            raise ValueError("ARGON2_TIME_COST must be >= 2 (OWASP minimum).")
+        if self.ARGON2_MEMORY_COST_KIB < 19456:
+            raise ValueError("ARGON2_MEMORY_COST_KIB must be >= 19456 KiB (OWASP minimum).")
+        if self.ARGON2_PARALLELISM < 1:
+            raise ValueError("ARGON2_PARALLELISM must be >= 1.")
+        return self
+
+    @model_validator(mode="after")
     def validate_production_keys(self) -> Settings:
         if self.ENVIRONMENT == "production":
-            # UPSTOX_API_KEY/SECRET are intentionally not required here: this
-            # app is documented as fully functional in paper-trading mode
-            # with no broker keys at all (backend/.env.example, README.md).
-            # upstox_service.py already raises its own clear error the
-            # moment something actually tries to use the Upstox integration
-            # without them configured - that's the right place for this
-            # check, not a blanket production-startup crash that would take
-            # down the entire app (including paper trading, which needs no
-            # broker credentials) over an optional feature being unused.
-            if not self.DATABASE_URL and self.MIGRATIONS_DATABASE_URL:
-                self.DATABASE_URL = self.MIGRATIONS_DATABASE_URL
-            if not self.MIGRATIONS_DATABASE_URL and self.DATABASE_URL:
-                self.MIGRATIONS_DATABASE_URL = self.DATABASE_URL
+            # Never silently copy runtime DATABASE_URL into MIGRATIONS_DATABASE_URL.
+            # Migrations must explicitly supply the nq_migrator URL.
+
+            def _is_placeholder(val: str) -> bool:
+                v = str(val).strip().lower()
+                return (
+                    not v
+                    or "changeme" in v
+                    or "your_" in v
+                    or "replace_me" in v
+                )
 
             required_keys = {
                 "DATABASE_URL": self.DATABASE_URL,
+                "WS_TICKET_SECRET": self.WS_TICKET_SECRET,
+                "METRICS_TOKEN": self.METRICS_TOKEN,
             }
             for key, val in required_keys.items():
-                val_lower = str(val).lower()
-                if (
-                    not val
-                    or "changeme" in val_lower
-                    or "your_" in val_lower
-                    or "replace_me" in val_lower
-                ):
+                if _is_placeholder(val):
                     raise ValueError(
                         f"Missing or insecure value for required production key: {key}"
                     )
 
-            # REDIS_URL is optional because backend gracefully falls back to in-memory cache
+            if not self.ALLOWED_HOSTS or any(h.strip() == "*" for h in self.ALLOWED_HOSTS):
+                raise ValueError(
+                    "ALLOWED_HOSTS must be explicitly configured without wildcards ('*') in production."
+                )
+
+            for rzp_key_name, rzp_val in (
+                ("RAZORPAY_KEY_ID", self.RAZORPAY_KEY_ID),
+                ("RAZORPAY_KEY_SECRET", self.RAZORPAY_KEY_SECRET),
+                ("RAZORPAY_WEBHOOK_SECRET", self.RAZORPAY_WEBHOOK_SECRET),
+            ):
+                if rzp_val and _is_placeholder(rzp_val):
+                    raise ValueError(
+                        f"Placeholder value is not allowed in production for {rzp_key_name}. "
+                        "Configure real credentials or leave unset."
+                    )
+
             if self.REDIS_URL:
                 val_lower = str(self.REDIS_URL).lower()
                 if (
@@ -623,6 +836,9 @@ class Settings(BaseSettings):
                     raise ValueError(
                         "Missing or insecure value for required production key: REDIS_URL"
                     )
+
+            if self.COOKIE_SECURE is False:
+                raise ValueError("COOKIE_SECURE cannot be set to False in production.")
         return self
 
     @property

@@ -1,7 +1,7 @@
 import { defineRouting } from "next-intl/routing";
 
 export const routing = defineRouting({
-  // NOTE: hi and bn locale files are untranslated English stubs — only "en" has real translations
-  locales: ["en", "hi", "bn"],
+  // Restrict active locales to "en" until hi.json / bn.json are actually translated.
+  locales: ["en"],
   defaultLocale: "en",
 });

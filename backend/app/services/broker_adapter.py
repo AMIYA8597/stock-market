@@ -29,6 +29,16 @@ class BrokerAdapter:
             raise RuntimeError("Live order execution is disabled; only paper trading is supported.")
 
     @staticmethod
+    async def _assert_kill_switch_open() -> None:
+        """Refuse new automated/broker-routed orders when the kill switch is active."""
+        from app.core.safety import get_kill_switch_status
+
+        status = await get_kill_switch_status()
+        if status.get("active"):
+            reason = status.get("reason") or "kill_switch_active"
+            raise RuntimeError(f"Emergency trading kill switch is active ({reason}).")
+
+    @staticmethod
     async def place_order(
         db: AsyncSession,
         user_id: str,
@@ -48,6 +58,7 @@ class BrokerAdapter:
         order_type = order_type.upper().strip()
         product = product.upper().strip()
         BrokerAdapter._assert_paper_mode()
+        await BrokerAdapter._assert_kill_switch_open()
 
         # Execute simulated transaction in Paper trading database
         UpstoxService.log_audit(

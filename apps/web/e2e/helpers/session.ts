@@ -21,6 +21,7 @@
  * so that setSession() can complete without a real Supabase project.
  */
 
+import { createHmac } from 'crypto';
 import type { BrowserContext, Page } from '@playwright/test';
 import { createChunks, stringToBase64URL } from '@supabase/ssr';
 
@@ -90,12 +91,15 @@ const FAKE_USER: FakeUser = {
 };
 
 /**
- * Builds a fake JWT with a future exp. auth-js decodeJWT does base64url
- * decode without signature verification, so this is sufficient.
+ * Builds a JWT with a future exp and valid `iss`/`aud` claims.
+ * When `SUPABASE_JWT_SECRET` is set (as in CI E2E), signs with real HS256 so
+ * the hardened Next.js middleware (`verifySupabaseJwt`) accepts it without
+ * weakening production verification.
  */
 function fakeFutureJwt(email = FAKE_USER.email, expiresIn = 3600): string {
   const header = bufferToBase64URL(Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
   const now = Math.floor(Date.now() / 1000);
+  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://placeholder.supabase.co').replace(/\/+$/, '');
   const payload = bufferToBase64URL(
     Buffer.from(
       JSON.stringify({
@@ -103,13 +107,17 @@ function fakeFutureJwt(email = FAKE_USER.email, expiresIn = 3600): string {
         email,
         role: 'authenticated',
         aud: 'authenticated',
+        iss: `${supabaseUrl}/auth/v1`,
         iat: now,
         exp: now + expiresIn,
       }),
     ),
   );
-  // Signature is not verified by the client — any non-empty string works.
-  return `${header}.${payload}.fakesignature`;
+  const secret = process.env.SUPABASE_JWT_SECRET;
+  const sig = secret
+    ? bufferToBase64URL(createHmac('sha256', secret).update(`${header}.${payload}`).digest())
+    : 'fakesignature';
+  return `${header}.${payload}.${sig}`;
 }
 
 // ── Base64URL helper ──────────────────────────────────────────────────────

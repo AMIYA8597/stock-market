@@ -9,6 +9,12 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
+from app.core.circuit_breaker import (
+    CircuitOpenError,
+    get_circuit_breaker,
+    is_trip_worthy_http_status,
+)
+
 logger = logging.getLogger(__name__)
 
 # How long a Google News scrape result is reused for the same query before
@@ -119,18 +125,42 @@ class FinBERTSentimentAnalyzer:
         if not url.startswith("https://news.google.com"):
             return url
 
+        breaker = get_circuit_breaker("news:resolve", failure_threshold=5, recovery_timeout_seconds=60.0)
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError:
+            return url
+
         try:
             import httpx
 
-            with httpx.Client(follow_redirects=True, timeout=3.0) as client:
+            from app.core.telemetry import format_traceparent
+
+            with httpx.Client(
+                follow_redirects=True,
+                timeout=httpx.Timeout(3.0, connect=2.0, read=3.0, pool=2.0),
+                headers={"traceparent": format_traceparent()},
+            ) as client:
                 response = client.get(url)
+                if is_trip_worthy_http_status(response.status_code):
+                    breaker.record_failure(f"HTTP {response.status_code}")
+                else:
+                    breaker.record_success()
                 return str(response.url)
         except Exception as e:
+            breaker.record_failure(e)
             logger.warning(f"Failed to resolve URL {url}: {e}")
             return url
 
     def scrape_market_news(self) -> list[dict[str, Any]]:
         """Scrape market-wide headlines from public RSS feeds."""
+        breaker = get_circuit_breaker("news:rss", failure_threshold=4, recovery_timeout_seconds=60.0)
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            logger.warning("Market news RSS skipped (circuit open): %s", exc)
+            return []
+
         feeds = [
             (
                 "Economic Times",
@@ -141,6 +171,8 @@ class FinBERTSentimentAnalyzer:
 
         headlines = []
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        any_succeeded = False
+        last_exc: Exception | None = None
 
         for source_name, url in feeds:
             try:
@@ -161,10 +193,17 @@ class FinBERTSentimentAnalyzer:
                         headlines.append(
                             {"text": text, "date": date_str, "url": link_str, "source": source_name}
                         )
+                any_succeeded = True
             except Exception as e:
+                last_exc = e
                 logger.warning(
                     f"No sentiment tilt this cycle: Failed to parse XML/scrape headlines from {url}: {e}"
                 )
+
+        if any_succeeded:
+            breaker.record_success()
+        elif last_exc is not None:
+            breaker.record_failure(last_exc)
 
         # Dedupe by text
         seen = set()
@@ -190,6 +229,14 @@ class FinBERTSentimentAnalyzer:
             cached_at, headlines = cached
             if time.monotonic() - cached_at < _NEWS_CACHE_TTL_SECONDS:
                 return headlines
+
+        breaker = get_circuit_breaker("news:google_rss", failure_threshold=4, recovery_timeout_seconds=60.0)
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            logger.warning("Google News RSS skipped (circuit open): %s", exc)
+            # Graceful degradation: return stale cached headlines if present, else empty.
+            return cached[1] if cached is not None else []
 
         from urllib.parse import quote
 
@@ -226,7 +273,9 @@ class FinBERTSentimentAnalyzer:
                         }
                     )
             succeeded = True
+            breaker.record_success()
         except Exception as e:
+            breaker.record_failure(e)
             logger.warning(
                 f"No sentiment tilt this cycle: Failed to scrape Google News for {query}: {e}"
             )
@@ -237,5 +286,7 @@ class FinBERTSentimentAnalyzer:
         # issue clears.
         if succeeded:
             self._news_cache[query] = (time.monotonic(), headlines)
+        elif cached is not None:
+            return cached[1]
 
         return headlines

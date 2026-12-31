@@ -1,4 +1,4 @@
-"""ARIMA Baseline for Directional Classification."""
+"""ARIMA Baseline for Directional Classification (strictly out-of-sample)."""
 
 from __future__ import annotations
 
@@ -11,59 +11,57 @@ logger = logging.getLogger(__name__)
 
 
 class ARIMADirectionalClassifier:
-    """ARIMA baseline for directional movement prediction.
-
-    Fits an ARIMA(1,0,1) model on rolling historical returns and predicts
-    if the next day will be up or down.
-    """
+    """ARIMA baseline fitted strictly on training returns and forecast out-of-sample."""
 
     def __init__(self, order: tuple[int, int, int] = (1, 0, 1)) -> None:
         self.order = order
+        self._fitted_results = None
 
-    def fit(self, X: pd.DataFrame, y: pd.Series) -> ARIMADirectionalClassifier:
-        """No global training. ARIMA fits locally at inference time for walk-forward."""
-        # For a true walk-forward ARIMA, we fit on a trailing window per prediction.
-        # But to be fast in this pipeline, we will skip the "fit" and do the actual
-        # fitting during predict.
-        return self
+    def _extract_returns(self, X: pd.DataFrame | pd.Series) -> np.ndarray:
+        if isinstance(X, pd.Series):
+            return X.pct_change().dropna().to_numpy(dtype=float) if X.abs().mean() > 1.0 else X.dropna().to_numpy(dtype=float)
+        if "ret_1d" in X.columns:
+            return X["ret_1d"].dropna().to_numpy(dtype=float)
+        if "close" in X.columns:
+            return X["close"].pct_change().dropna().to_numpy(dtype=float)
+        raise ValueError("ARIMA baseline requires 'ret_1d' or 'close' column.")
 
-    def predict_proba(self, X: pd.DataFrame) -> pd.Series:
-        """Predict probability of upward movement."""
-        # This is a heavy operation if we fit an ARIMA for every single row.
-        # We will approximate this for the pipeline: we just use an AR(1) logic manually
-        # if statsmodels is too slow, or we can use statsmodels on a rolling basis.
+    def fit(self, X: pd.DataFrame | pd.Series, y: pd.Series | None = None) -> ARIMADirectionalClassifier:
+        """Fit ARIMA strictly on the training window."""
         try:
             from statsmodels.tsa.arima.model import ARIMA
         except ImportError:
             logger.error("statsmodels is required for ARIMA baseline")
-            return pd.Series(0.5, index=X.index)
+            self._fitted_results = None
+            return self
 
-        if "ret_1d" not in X.columns:
-            raise ValueError("ARIMA baseline requires 'ret_1d' feature.")
+        returns = self._extract_returns(X)
+        if len(returns) < max(sum(self.order) + 5, 10):
+            self._fitted_results = None
+            return self
 
-        # For speed in walk-forward cross-validation across hundreds of rows,
-        # we fit one ARIMA model on the provided X block and make in-sample predictions.
-        # In a real streaming production system, this would fit on trailing data.
-
-        returns = X["ret_1d"].values
-        probs = np.zeros(len(returns))
-
-        # Fit a single model for the block (to save massive time)
-        # and get the 1-step ahead fitted values (which represent predictions for t)
         try:
             model = ARIMA(returns, order=self.order, enforce_stationarity=False)
-            results = model.fit()
+            self._fitted_results = model.fit()
+        except Exception as exc:
+            logger.error("ARIMA fitting failed: %s", exc)
+            self._fitted_results = None
+        return self
 
-            # predict(start=1, end=len) gives the 1-step ahead forecast for each point
-            # shift it so index matches X
-            preds = results.predict(start=0, end=len(returns) - 1)
+    def predict_proba(self, X: pd.DataFrame | pd.Series) -> pd.Series:
+        """Forecast strictly forward out-of-sample from the training-window fit."""
+        idx = X.index
+        n = len(X)
+        if n == 0:
+            return pd.Series([], index=idx, dtype=float)
+        if self._fitted_results is None:
+            return pd.Series(0.5, index=idx, dtype=float)
 
-            # If predicted return > 0 -> Up (prob=1)
-            # Actually we can use the logistic function to make it a soft probability
-            # based on the magnitude of the prediction, but a simple threshold is fine for baseline.
-            probs = (preds > 0).astype(float)
-        except Exception as e:
-            logger.error(f"ARIMA fitting failed: {e}")
-            probs = np.full(len(returns), 0.5)
+        try:
+            preds = np.asarray(self._fitted_results.forecast(steps=n), dtype=float)
+            probs = (preds > 0.0).astype(float)
+        except Exception as exc:
+            logger.error("ARIMA forecast failed: %s", exc)
+            probs = np.full(n, 0.5, dtype=float)
 
-        return pd.Series(probs, index=X.index)
+        return pd.Series(probs, index=idx, dtype=float)

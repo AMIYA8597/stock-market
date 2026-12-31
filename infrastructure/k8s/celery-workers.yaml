@@ -1,0 +1,311 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantedge-celery-worker
+  labels:
+    app: celery-worker
+    component: worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: celery-worker
+  template:
+    metadata:
+      labels:
+        app: celery-worker
+        component: worker
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: gcr.io/tradebit-396406/neuroquant-api:0.1.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - celery
+            - -A
+            - app.core.celery_app:celery_app
+            - worker
+            - --loglevel=info
+            - --queues=default,alerts,trading,email,webhooks,exports,media
+            - --concurrency=4
+            - --max-tasks-per-child=500
+          env:
+            - name: ENVIRONMENT
+              value: "production"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-db-secrets
+                  key: database-url
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: redis-url
+            - name: CELERY_BROKER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: celery-broker-url
+            - name: CELERY_RESULT_BACKEND
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: celery-result-backend
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantedge-celery-ml-worker
+  labels:
+    app: celery-ml-worker
+    component: ml-worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app: celery-ml-worker
+  template:
+    metadata:
+      labels:
+        app: celery-ml-worker
+        component: ml-worker
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 300
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ml-worker
+          image: gcr.io/tradebit-396406/neuroquant-api:0.1.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - celery
+            - -A
+            - app.core.celery_app:celery_app
+            - worker
+            - --loglevel=info
+            - --queues=ml,backtest,ingestion
+            - --concurrency=2
+            - --max-tasks-per-child=50
+          env:
+            - name: ENVIRONMENT
+              value: "production"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-db-secrets
+                  key: database-url
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: redis-url
+            - name: CELERY_BROKER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: celery-broker-url
+            - name: CELERY_RESULT_BACKEND
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: celery-result-backend
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
+            initialDelaySeconds: 45
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  python -c "import os, redis;
+                  r = redis.from_url(os.environ['CELERY_BROKER_URL'], socket_connect_timeout=2, socket_timeout=2);
+                  assert r.ping()"
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "1000m"
+              memory: "2Gi"
+            limits:
+              cpu: "4000m"
+              memory: "6Gi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: quantedge-celery-beat
+  labels:
+    app: celery-beat
+    component: scheduler
+spec:
+  # Beat must run as a singleton so periodic sweepers/jobs are scheduled once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: celery-beat
+  template:
+    metadata:
+      labels:
+        app: celery-beat
+        component: scheduler
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: beat
+          image: gcr.io/tradebit-396406/neuroquant-api:0.1.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - celery
+            - -A
+            - app.core.celery_app:celery_app
+            - beat
+            - --loglevel=info
+            - --schedule=/tmp/celerybeat-schedule
+            - --pidfile=/tmp/celerybeat.pid
+          env:
+            - name: ENVIRONMENT
+              value: "production"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-db-secrets
+                  key: database-url
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: redis-url
+            - name: CELERY_BROKER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: celery-broker-url
+            - name: CELERY_RESULT_BACKEND
+              valueFrom:
+                secretKeyRef:
+                  name: neuroquant-redis-secrets
+                  key: celery-result-backend
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "test -s /tmp/celerybeat.pid && kill -0 $(cat /tmp/celerybeat.pid)"]
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "test -s /tmp/celerybeat.pid && kill -0 $(cat /tmp/celerybeat.pid)"]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

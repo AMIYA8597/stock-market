@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/client';
+import { fetchAuthenticated } from '@/lib/api-client';
 export interface MarketIndex {
   name: string;
   ticker: string;
@@ -359,9 +359,6 @@ export interface JournalEntry {
   created_at: string;
 }
 
-import { getApiV1Url } from "@/lib/runtime-config";
-
-const API_URL = getApiV1Url();
 type UnknownRecord = Record<string, unknown>;
 
 function toNumber(value: unknown, fallback = 0): number {
@@ -407,23 +404,11 @@ function normalizeRegimeProbabilities(value: unknown): Record<string, number> {
   };
 }
 
-async function getAccessToken(): Promise<string | null> {
-  if (typeof window === "undefined") return null;
-  const supabase = createClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  return session?.access_token || null;
-}
-
 async function getJson<T>(path: string): Promise<T> {
-  const token = await getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "GET",
     cache: "no-store",
-    headers,
+    headers: { "Content-Type": "application/json" },
   });
   if (!response.ok) {
     throw new Error(`Request failed (${response.status}) for ${path}`);
@@ -432,15 +417,10 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 async function postJson<TResponse, TBody>(path: string, body: TBody): Promise<TResponse> {
-  const token = await getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "POST",
     cache: "no-store",
-    headers,
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) {
@@ -454,7 +434,7 @@ async function postJsonWithHeaders<TResponse, TBody>(
   body: TBody,
   headers: Record<string, string>,
 ): Promise<TResponse> {
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetchAuthenticated(path, {
     method: "POST",
     cache: "no-store",
     headers: {
@@ -588,9 +568,9 @@ export const contractsApi = {
           precision: benchmarkAccuracy,
           recall: benchmarkAccuracy,
           directional_accuracy: benchmarkAccuracy,
-          // Not measured for the ensemble itself: NaN renders as "--", never 0.000.
-          p50_rmse: items[0]?.p50_rmse ?? NaN,
-          winkler_coverage_score: items[0]?.winkler_coverage_score ?? NaN,
+          // Not measured for the ensemble itself: NaN renders as "--", never fabricated.
+          p50_rmse: NaN,
+          winkler_coverage_score: NaN,
         });
       }
 
@@ -744,12 +724,8 @@ export const contractsApi = {
   },
 
   async deleteJournal(id: string): Promise<boolean> {
-    const token = await getAccessToken();
-    const res = await fetch(`${API_URL}/journal/${encodeURIComponent(id)}`, {
+    const res = await fetchAuthenticated(`/journal/${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
     });
     if (!res.ok) throw new Error("Failed to delete journal entry");
     return true;

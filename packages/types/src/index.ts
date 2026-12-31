@@ -12,7 +12,6 @@ export const userRegisterSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8).max(128),
   full_name: z.string().min(1).max(255),
-  role: z.enum(["admin", "researcher", "analyst", "viewer"]).default("viewer"),
 });
 export type UserRegister = z.infer<typeof userRegisterSchema>;
 
@@ -30,7 +29,7 @@ export interface TokenResponse {
 }
 
 export interface UserProfile {
-  id: number;
+  id: string;
   email: string;
   full_name: string;
   role: "admin" | "researcher" | "analyst" | "viewer" | "api_user";
@@ -257,11 +256,13 @@ export interface RiskMetrics {
 }
 
 export interface OptimizeRequest {
-  portfolio_id: number;
+  portfolio_id: string | number;
   method: "max_sharpe" | "min_volatility" | "efficient_risk" | "hrp";
   risk_free_rate?: number;
   target_return?: number;
 }
+/** Alias aligned with `zod-schemas.ts` OpenAPI schema naming. */
+export type OptimizationRequest = OptimizeRequest;
 
 export interface OptimizeResponse {
   method: string;

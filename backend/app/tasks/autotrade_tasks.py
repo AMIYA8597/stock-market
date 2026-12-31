@@ -16,10 +16,10 @@ requires real Upstox API credentials and is not done here.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 from datetime import UTC, datetime
+from typing import Any
 
 from celery import shared_task
 from sqlalchemy import func, select
@@ -33,6 +33,7 @@ from app.services.broker_adapter import BrokerAdapter
 from app.services.market_data_service import MarketDataService
 from app.services.paper_trading import PaperTradingService
 from app.services.prediction_engine import get_full_prediction
+from app.tasks.base import RetryingDLQTask, run_async_in_worker
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +47,18 @@ _DIRECTION_TO_SIDE = {
 }
 
 
-async def _scan_one_user(setting: AutoTradeSetting) -> dict:
+async def _scan_one_user(
+    setting: AutoTradeSetting,
+    *,
+    prediction_cache: dict[str, dict | None] | None = None,
+    quote_cache: dict[str, dict | None] | None = None,
+) -> dict:
     """Evaluate one opted-in user's watchlist and place any qualifying orders."""
     user_id = str(setting.user_id)
     placed: list[dict] = []
     skipped: list[dict] = []
+    pred_cache = prediction_cache if prediction_cache is not None else {}
+    q_cache = quote_cache if quote_cache is not None else {}
 
     async with async_session_factory() as db:
         wl_res = await db.execute(
@@ -71,8 +79,13 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
         open_positions = open_count_res.scalar_one()
 
         for symbol in symbols:
+            norm_symbol = MarketDataService._normalize_symbol(symbol)
             try:
-                pred = await get_full_prediction(symbol, bypass_cache=True)
+                if norm_symbol in pred_cache:
+                    pred = pred_cache[norm_symbol]
+                else:
+                    pred = await get_full_prediction(symbol)
+                    pred_cache[norm_symbol] = pred
             except Exception as e:
                 skipped.append({"symbol": symbol, "reason": f"prediction failed: {e}"})
                 continue
@@ -96,9 +109,11 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
                 )
                 continue
 
+            norm_symbol = MarketDataService._normalize_symbol(symbol)
             pos_res = await db.execute(
                 select(PaperPosition).where(
-                    PaperPosition.user_id == setting.user_id, PaperPosition.symbol == symbol
+                    PaperPosition.user_id == setting.user_id,
+                    PaperPosition.symbol.in_({symbol, norm_symbol}),
                 )
             )
             existing = pos_res.scalar_one_or_none()
@@ -119,7 +134,14 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
                     quantity = float(existing.quantity)
                 else:
                     wallet = await PaperTradingService.get_or_create_wallet(db, user_id)
-                    quote = await MarketDataService.get_quote(symbol)
+                    if norm_symbol in q_cache:
+                        quote = q_cache[norm_symbol]
+                    else:
+                        quote = await MarketDataService.get_quote(symbol)
+                        q_cache[norm_symbol] = quote
+                    if not quote:
+                        skipped.append({"symbol": symbol, "reason": "quote unavailable"})
+                        continue
                     raw_timestamp = quote.get("timestamp")
                     if not isinstance(raw_timestamp, str):
                         skipped.append({"symbol": symbol, "reason": "quote timestamp unavailable"})
@@ -144,7 +166,11 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
                     if price <= 0:
                         skipped.append({"symbol": symbol, "reason": "invalid quote price"})
                         continue
-                    risk_amount = float(wallet.balance) * float(setting.risk_per_trade_pct)
+                    available_cash = max(
+                        0.0,
+                        float(wallet.balance) - float(getattr(wallet, "locked_margin", 0.0) or 0.0),
+                    )
+                    risk_amount = available_cash * float(setting.risk_per_trade_pct)
                     quantity = math.floor(risk_amount / price)
                     if quantity < 1:
                         skipped.append({"symbol": symbol, "reason": "sized quantity below 1 share"})
@@ -165,6 +191,10 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
                     open_positions += 1
                 logger.info(f"[AUTOTRADE] user={user_id} {side} {quantity} {symbol}")
             except Exception as e:
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
                 skipped.append({"symbol": symbol, "reason": f"order rejected: {e}"})
                 logger.warning(f"[AUTOTRADE] user={user_id} order rejected for {symbol}: {e}")
 
@@ -181,6 +211,16 @@ async def _scan_one_user(setting: AutoTradeSetting) -> dict:
 
 
 async def run_autotrade_scan_async() -> None:
+    from app.core.safety import get_kill_switch_status
+
+    ks = await get_kill_switch_status()
+    if ks.get("active"):
+        logger.warning(
+            "[AUTOTRADE] Kill switch is active (%s). Skipping scan.",
+            ks.get("reason"),
+        )
+        return
+
     async with async_session_factory() as db:
         res = await db.execute(select(AutoTradeSetting).where(AutoTradeSetting.enabled.is_(True)))
         settings_rows = list(res.scalars().all())
@@ -189,23 +229,20 @@ async def run_autotrade_scan_async() -> None:
         logger.info("[AUTOTRADE] No users have auto-trading enabled. Skipping scan.")
         return
 
+    prediction_cache: dict[str, dict | None] = {}
+    quote_cache: dict[str, dict | None] = {}
     for setting in settings_rows:
         try:
-            await _scan_one_user(setting)
+            await _scan_one_user(
+                setting,
+                prediction_cache=prediction_cache,
+                quote_cache=quote_cache,
+            )
         except Exception as e:
             logger.exception(f"[AUTOTRADE] Scan failed for user={setting.user_id}: {e}")
 
 
-@shared_task(name="run_autotrade_scan")
-def run_autotrade_scan() -> None:
+@shared_task(name="run_autotrade_scan", base=RetryingDLQTask, bind=True, max_retries=2)
+def run_autotrade_scan(self: Any = None) -> None:
     """Celery entry point -- see module docstring for what this does."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(run_autotrade_scan_async())
-        return
-
-    import concurrent.futures
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(asyncio.run, run_autotrade_scan_async()).result()
+    run_async_in_worker(run_autotrade_scan_async())

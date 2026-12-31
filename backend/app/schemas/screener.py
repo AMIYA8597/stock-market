@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ─────────────────────────────────────────────────────────────━━
 # Screener
@@ -58,10 +58,12 @@ class ScreenerFilterConfig(BaseModel):
 class ScreenerRunRequest(BaseModel):
     """POST /screener/run request body."""
 
+    model_config = ConfigDict(extra="forbid")
+
     exchange: list[str] = Field(..., description="NSE, NYSE, NASDAQ, CRYPTO, etc")
     filters: ScreenerFilterConfig
     sort_by: str = Field(default="sharpe_21d")
-    limit: int = Field(default=50, ge=1, le=500)
+    limit: int = Field(default=50, ge=1, le=100)
 
 
 class ScreenerResult(BaseModel):
@@ -114,6 +116,8 @@ class ScreenerPresetsResponse(BaseModel):
 class AlertCreateRequest(BaseModel):
     """POST /alerts request body."""
 
+    model_config = ConfigDict(extra="forbid")
+
     symbol: str | None = None
     alert_type: str = Field(
         ..., description="PRICE_ABOVE|PRICE_BELOW|RSI_OB|MACD_CROSS|SIGNAL_CHANGE|REGIME_CHANGE"
@@ -147,6 +151,8 @@ class AlertListResponse(BaseModel):
 
 class AlertUpdateRequest(BaseModel):
     """PATCH /alerts/{id} request body."""
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str | None = None
     threshold: Decimal | None = None

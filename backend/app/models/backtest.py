@@ -1,7 +1,7 @@
 import datetime
 import uuid
 
-from sqlalchemy import JSON, DateTime, Float, Integer, String, Text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -13,17 +13,21 @@ class BacktestJob(Base):
     __tablename__ = "backtest_jobs"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+    )
 
     strategy_name: Mapped[str] = mapped_column(String(255))
-    strategy_params: Mapped[dict] = mapped_column(JSON, default={})
-    universe: Mapped[list[str]] = mapped_column(JSON, default=[])
+    strategy_params: Mapped[dict] = mapped_column(JSON, default=dict)
+    universe: Mapped[list[str]] = mapped_column(JSON, default=list)
 
-    date_from: Mapped[datetime.date] = mapped_column(DateTime)
-    date_to: Mapped[datetime.date] = mapped_column(DateTime)
+    date_from: Mapped[datetime.datetime] = mapped_column(DateTime)
+    date_to: Mapped[datetime.datetime] = mapped_column(DateTime)
     initial_capital: Mapped[float] = mapped_column(Float, default=10000.0)
 
-    status: Mapped[str] = mapped_column(String(50), default="QUEUED")  # QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED
+    status: Mapped[str] = mapped_column(String(50), default="QUEUED")  # QUEUED, RUNNING, DONE, FAILED, CANCELLED
     progress: Mapped[int] = mapped_column(Integer, default=0)
 
     queued_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -36,3 +40,7 @@ class BacktestJob(Base):
 
     result_reference: Mapped[str] = mapped_column(String(255), nullable=True)
     results: Mapped[dict] = mapped_column(JSON, nullable=True)
+
+    __table_args__ = (
+        Index("ix_backtest_jobs_status", "status"),
+    )

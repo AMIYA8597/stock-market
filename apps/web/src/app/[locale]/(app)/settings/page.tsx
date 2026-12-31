@@ -1,17 +1,14 @@
 "use client";
 
 import { AuthGuard } from "@/components/auth/AuthGuard";
-import { useAuth } from "@/hooks/useAuth";
 import { useUIStore } from "@/stores/ui-store";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, Button } from "@neuroquant/ui";
-import { Settings, Moon, Sun, Monitor, Bell, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import { Settings, Moon, Sun, Bell, ShieldAlert } from "lucide-react";
+import { TeamInvitations } from "@/components/settings/TeamInvitations";
 
 export default function SettingsPage() {
-  const { user } = useAuth();
   const themeMode = useUIStore((s) => s.themeMode);
   const setThemeMode = useUIStore((s) => s.setThemeMode);
-  const [notifications, setNotifications] = useState(true);
 
   return (
     <AuthGuard>
@@ -61,16 +58,14 @@ export default function SettingsPage() {
                   <Bell className="h-5 w-5 text-[var(--nq-text-secondary)]" />
                   <div>
                     <p className="font-medium text-[var(--nq-text-primary)]">Trade Alerts</p>
-                    <p className="text-xs text-[var(--nq-text-secondary)]">Receive push notifications for AI signals.</p>
+                    <p className="text-xs text-[var(--nq-text-secondary)]">A triggered price alert creates an in-app notification.</p>
                   </div>
                 </div>
-                <Button
-                  variant={notifications ? "default" : "outline"}
-                  onClick={() => setNotifications(!notifications)}
-                  className={notifications ? "bg-[var(--nq-bull)] text-black" : ""}
-                >
-                  {notifications ? "Enabled" : "Disabled"}
-                </Button>
+                {/* There is no push-notification channel or saved preference yet;
+                    the old toggle only flipped local state. Say what actually happens. */}
+                <span className="text-right text-xs text-[var(--nq-text-secondary)]">
+                  In-app only · push not available yet
+                </span>
               </div>
               <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] p-4">
                 <div className="flex items-center gap-4">
@@ -89,18 +84,23 @@ export default function SettingsPage() {
 
           <Card className="bg-[var(--bg-surface)] border-[var(--border-subtle)]">
             <CardHeader>
-              <CardTitle className="text-lg">API & Broker Integrations</CardTitle>
+              <CardTitle className="text-lg">Broker Integrations</CardTitle>
               <CardDescription>Manage keys to execute real trades securely.</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="rounded-md bg-white/5 p-4 border border-[var(--border-subtle)]">
                 <p className="text-sm text-[var(--nq-text-secondary)] mb-4">
-                  Your account is currently in Paper Trading mode. To enable live trading, add your broker API keys below.
+                  Your account is in Paper Trading mode. Live (real-money) trading is disabled on this platform and
+                  broker integrations cannot be added yet.
                 </p>
-                <Button variant="outline">Add Broker Integration</Button>
+                <Button variant="outline" disabled>
+                  Broker integration — not available yet
+                </Button>
               </div>
             </CardContent>
           </Card>
+
+          <TeamInvitations />
         </div>
       </div>
     </AuthGuard>

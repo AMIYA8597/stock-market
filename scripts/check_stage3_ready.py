@@ -40,7 +40,11 @@ def check_database() -> tuple[list[str], list[str]]:  # noqa: C901
             else:
                 passed.append("registry tables present")
 
-            if "storage" in tables:
+            has_storage_buckets = connection.execute(text(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema = 'storage' AND table_name = 'buckets'"
+            )).first()
+            if has_storage_buckets is not None:
                 buckets = {
                     row[0]
                     for row in connection.execute(text("SELECT id FROM storage.buckets"))

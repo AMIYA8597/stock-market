@@ -1,33 +1,44 @@
 "use client";
 
 import { useEffect, ReactNode } from "react";
+import { SkeletonDashboard } from "@neuroquant/ui";
 import { useRouter, usePathname } from "@/i18n/navigation";
 import { useAuth } from "@/hooks/useAuth";
 
 interface AuthGuardProps {
   children: ReactNode;
+  fallback?: ReactNode;
 }
 
-export function AuthGuard({ children }: AuthGuardProps): JSX.Element {
+function sanitizeNextPath(raw: string | null | undefined): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) {
+    return "/dashboard";
+  }
+  if (/[\u0000-\u001f\u007f]/.test(raw) || raw.includes("..") || raw.includes("://")) {
+    return "/dashboard";
+  }
+  return raw;
+}
+
+export function AuthGuard({ children, fallback }: AuthGuardProps): JSX.Element {
   const { isAuthenticated, isLoading, user, error } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
-      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+      const safeNext = sanitizeNextPath(pathname);
+      router.replace(`/login?nq_next=${encodeURIComponent(safeNext)}`);
     }
   }, [isLoading, isAuthenticated, router, pathname, error, user]);
 
   if (isLoading) {
+    if (fallback) {
+      return <>{fallback}</>;
+    }
     return (
-      <div className="flex h-screen w-full items-center justify-center bg-[var(--bg-base)]">
-        <div className="flex flex-col items-center gap-4">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-t-2 border-[var(--border-subtle)] border-t-[var(--accent-cyan)]"></div>
-          <p className="text-sm font-medium tracking-wider text-[var(--text-secondary)] uppercase">
-            Loading session...
-          </p>
-        </div>
+      <div className="min-h-screen w-full bg-[var(--bg-base)] p-4 sm:p-6">
+        <SkeletonDashboard label="Loading session" />
       </div>
     );
   }

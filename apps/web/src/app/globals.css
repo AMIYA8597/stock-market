@@ -49,7 +49,17 @@
     --nq-bg-primary: var(--bg-base);
     --nq-bg-secondary: var(--bg-surface);
     --nq-bg-card: var(--bg-surface);
+    --nq-bg-card-hover: var(--bg-elevated);
     --nq-bg-elevated: var(--bg-elevated);
+
+    --ds-color-accent-500: var(--accent-purple);
+    --ds-surface-glass: rgba(12, 16, 24, 0.78);
+    --ds-grid-line: rgba(255, 255, 255, 0.025);
+    --ds-selection-bg: rgba(0, 212, 245, 0.24);
+    --ds-shimmer-via: rgba(255, 255, 255, 0.08);
+    --ds-focus-ring: rgba(84, 213, 255, 0.45);
+    --ds-panel-highlight: rgba(255, 255, 255, 0.06);
+    --ds-overlay-backdrop: rgba(3, 6, 14, 0.62);
 
     --nq-border: var(--border-subtle);
     --nq-border-hover: var(--border-muted);
@@ -82,10 +92,10 @@
     --nq-regime-side: var(--regime-side);
     --nq-regime-crisis: var(--regime-crisis);
 
-    /* Font vars (set by next/font) */
+    /* Font vars (backed by local free @fontsource packages) */
     --font-instrument: 'Instrument Sans', system-ui, sans-serif;
-    --font-cabinet: 'Cabinet Grotesk', 'Manrope', system-ui, sans-serif;
-    --font-berkeley: 'Berkeley Mono', 'Space Mono', 'JetBrains Mono', monospace;
+    --font-cabinet: 'Manrope', 'Instrument Sans', system-ui, sans-serif;
+    --font-berkeley: 'Space Mono', ui-monospace, Menlo, monospace;
     --font-clash-display: var(--font-cabinet);
     --font-jetbrains: var(--font-berkeley);
   }
@@ -122,6 +132,16 @@
     --nq-bear-bg: rgba(207, 31, 69, 0.08);
 
     --nq-warning-muted: rgba(175, 111, 0, 0.1);
+
+    --nq-bg-card-hover: #e5edfb;
+    --ds-color-accent-500: var(--accent-purple);
+    --ds-surface-glass: rgba(255, 255, 255, 0.84);
+    --ds-grid-line: rgba(15, 23, 42, 0.045);
+    --ds-selection-bg: rgba(0, 135, 201, 0.18);
+    --ds-shimmer-via: rgba(15, 23, 42, 0.07);
+    --ds-focus-ring: rgba(0, 135, 201, 0.35);
+    --ds-panel-highlight: rgba(255, 255, 255, 0.7);
+    --ds-overlay-backdrop: rgba(15, 23, 42, 0.36);
   }
 
   * {
@@ -158,41 +178,64 @@
 
   /* Selection */
   ::selection {
-    background-color: rgba(0, 212, 255, 0.2);
+    background-color: var(--ds-selection-bg);
     color: var(--nq-text-primary);
+  }
+
+  /* Consistent keyboard focus indicator */
+  :focus-visible {
+    outline: 2px solid var(--ds-color-primary-300);
+    outline-offset: 2px;
+  }
+
+  /* Respect user reduced-motion preferences globally */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 
 @layer components {
   .nq-glass {
     backdrop-filter: blur(12px) saturate(150%);
-    background-color: rgba(22, 27, 36, 0.8);
+    -webkit-backdrop-filter: blur(12px) saturate(150%);
+    background-color: var(--ds-surface-glass);
   }
 
   .nq-premium-bg {
     background:
-      radial-gradient(1200px 600px at 4% -10%, rgba(0, 212, 245, 0.18), transparent 48%),
-      radial-gradient(1000px 600px at 98% 8%, rgba(139, 92, 246, 0.16), transparent 52%),
-      radial-gradient(900px 500px at 45% 100%, rgba(0, 230, 118, 0.08), transparent 52%),
+      radial-gradient(1200px 600px at 4% -10%, rgba(0, 212, 245, 0.14), transparent 48%),
+      radial-gradient(1000px 600px at 98% 8%, rgba(139, 92, 246, 0.12), transparent 52%),
+      radial-gradient(900px 500px at 45% 100%, rgba(0, 230, 118, 0.06), transparent 52%),
       var(--nq-bg-base);
   }
 
   .nq-grid-overlay {
     background-image:
-      linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+      linear-gradient(var(--ds-grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--ds-grid-line) 1px, transparent 1px);
     background-size: 32px 32px;
   }
 
   .nq-soft-ring {
     box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.04) inset,
-      0 0 0 1px rgba(255, 255, 255, 0.04),
-      0 14px 40px rgba(0, 0, 0, 0.35);
+      0 1px 0 var(--ds-panel-highlight) inset,
+      0 0 0 1px var(--ds-border-subtle),
+      var(--ds-shadow-md);
+  }
+
+  .nq-tabular {
+    font-variant-numeric: tabular-nums;
   }
 
   .nq-glow-text {
-    text-shadow: 0 0 20px rgba(0, 212, 255, 0.4);
+    text-shadow: 0 0 20px rgba(0, 212, 255, 0.35);
   }
 
   .nq-gradient-text {
@@ -216,59 +259,87 @@
     position: absolute;
     inset: 0;
     transform: translateX(-120%);
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
-    animation: nq-shimmer 3s ease-in-out infinite;
+    background: linear-gradient(90deg, transparent, var(--ds-shimmer-via), transparent);
+    animation: nq-shimmer 1.8s ease-in-out infinite;
   }
 
   .ds-page-transition {
-    animation: ds-fade-up 0.45s ease both;
+    animation: ds-fade-up 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  .ds-page-transition-fade {
+    animation: ds-fade-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  .ds-view-transition {
+    animation: ds-view-in 0.15s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   .ds-stagger > * {
-    animation: ds-fade-up 0.5s ease both;
+    animation: ds-fade-up 0.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   .ds-stagger > *:nth-child(2) {
-    animation-delay: 0.05s;
+    animation-delay: 0.03s;
   }
 
   .ds-stagger > *:nth-child(3) {
-    animation-delay: 0.1s;
+    animation-delay: 0.06s;
   }
 
   .ds-stagger > *:nth-child(4) {
-    animation-delay: 0.15s;
+    animation-delay: 0.09s;
   }
 }
 
 @keyframes nq-float {
   0% {
-    transform: translateY(0px);
+    transform: translate3d(0, 0, 0);
   }
   50% {
-    transform: translateY(-8px);
+    transform: translate3d(0, -8px, 0);
   }
   100% {
-    transform: translateY(0px);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes nq-shimmer {
   0% {
-    transform: translateX(-120%);
+    transform: translate3d(-120%, 0, 0);
   }
   100% {
-    transform: translateX(120%);
+    transform: translate3d(120%, 0, 0);
+  }
+}
+
+@keyframes ds-fade-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes ds-view-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
   }
 }
 
 @keyframes ds-fade-up {
   0% {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translate3d(0, 8px, 0);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }

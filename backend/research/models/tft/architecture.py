@@ -215,11 +215,12 @@ class TemporalFusionTransformer(nn.Module):
         k = self.k_proj(enc_out)  # (batch, T_hist, hidden_dim)
         v = self.v_proj(enc_out)  # (batch, T_hist, hidden_dim)
 
+        # Decoder queries attend across encoder history (all encoder keys are strictly past)
         attn_out, attn_weights = self.attn(
             query=q,
             key=k,
             value=v,
-            attn_mask=self._causal_mask(q.shape[1], q.device)[:, : k.shape[1]],
+            attn_mask=None,
             need_weights=True,
         )
 

@@ -2,11 +2,14 @@
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.background import spawn_once
+from app.core.circuit_breaker import CircuitOpenError, circuit_breakers
 from app.core.config import get_settings
+from app.core.metrics import record_provider_call
 from app.database.redis_client import cache_get, cache_set, get_redis_client
 from app.services.ingestion.base import (
     DataUnavailableError,
@@ -80,10 +83,20 @@ class ProviderManager:
         return await self._fetch_and_cache_quote(symbol, cache_key)
 
     async def _fetch_and_cache_quote(self, symbol: str, cache_key: str) -> Quote:
+        settings = get_settings()
         redis = await get_redis_client()
         for provider in self.providers:
+            breaker = circuit_breakers.get_or_create(
+                f"provider:{provider.name}",
+                failure_threshold=settings.CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+                recovery_timeout=settings.CIRCUIT_BREAKER_RECOVERY_SECONDS,
+            )
+            start = time.perf_counter()
             try:
-                quote = await provider.get_quote(symbol)
+                quote = await breaker.call(lambda p=provider: p.get_quote(symbol))
+                record_provider_call(
+                    provider.name, "quote", "success", time.perf_counter() - start
+                )
                 # Cache it
                 await cache_set(
                     redis,
@@ -100,9 +113,18 @@ class ProviderManager:
                     ttl=timedelta(days=1),
                 )  # Keep physically cached for 1 day, stale after 10s
                 return quote
+            except CircuitOpenError as e:
+                record_provider_call(provider.name, "quote", "circuit_open", 0.0)
+                logger.warning(f"{provider.name} circuit open for quote {symbol}: {e}")
             except ProviderError as e:
+                record_provider_call(
+                    provider.name, "quote", "error", time.perf_counter() - start
+                )
                 logger.warning(f"{provider.name} failed quote for {symbol}: {e}")
             except Exception as e:
+                record_provider_call(
+                    provider.name, "quote", "unexpected_error", time.perf_counter() - start
+                )
                 logger.error(f"{provider.name} unexpected error on quote {symbol}: {e}")
 
         raise DataUnavailableError(f"All providers failed to fetch quote for {symbol}")
@@ -146,12 +168,24 @@ class ProviderManager:
     async def _fetch_and_cache_ohlcv(
         self, symbol: str, interval: Interval, start: datetime, end: datetime, cache_key: str
     ) -> list[OHLCVBar]:
+        settings = get_settings()
         redis = await get_redis_client()
         for provider in self.providers:
+            breaker = circuit_breakers.get_or_create(
+                f"provider:{provider.name}",
+                failure_threshold=settings.CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+                recovery_timeout=settings.CIRCUIT_BREAKER_RECOVERY_SECONDS,
+            )
+            t0 = time.perf_counter()
             try:
-                bars = await provider.get_ohlcv(symbol, interval, start, end)
+                bars = await breaker.call(
+                    lambda p=provider: p.get_ohlcv(symbol, interval, start, end)
+                )
+                duration = time.perf_counter() - t0
                 if not bars:
+                    record_provider_call(provider.name, "ohlcv", "empty", duration)
                     continue
+                record_provider_call(provider.name, "ohlcv", "success", duration)
                 # Cache it
                 cached_bars = []
                 for b in bars:
@@ -178,9 +212,16 @@ class ProviderManager:
                     ttl=timedelta(days=7),
                 )  # physical ttl
                 return bars
+            except CircuitOpenError as e:
+                record_provider_call(provider.name, "ohlcv", "circuit_open", 0.0)
+                logger.warning(f"{provider.name} circuit open for ohlcv {symbol}: {e}")
             except ProviderError as e:
+                record_provider_call(provider.name, "ohlcv", "error", time.perf_counter() - t0)
                 logger.warning(f"{provider.name} failed ohlcv for {symbol}: {e}")
             except Exception as e:
+                record_provider_call(
+                    provider.name, "ohlcv", "unexpected_error", time.perf_counter() - t0
+                )
                 logger.error(f"{provider.name} unexpected error on ohlcv {symbol}: {e}")
 
         raise DataUnavailableError(f"All providers failed to fetch OHLCV for {symbol}")

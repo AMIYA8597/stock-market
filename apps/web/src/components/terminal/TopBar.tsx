@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Moon, Search, Settings2, Sun, CreditCard } from "lucide-react";
 import { Link } from "@/i18n/navigation";
 
@@ -9,6 +9,10 @@ import { systemApi, tradingApi, fetchApi } from "@/lib/api-client";
 import { useUIStore } from "@/stores/ui-store";
 import type { SignalResponse } from "@/types/intelligence";
 import { useTradingStore } from "@/stores/tradingStore";
+import { ConfirmDialog, Skeleton, createLogger } from "@neuroquant/ui";
+
+const log = createLogger("TopBar");
+import { useToastStore } from "@/stores/toast-store";
 import { useTradingModeQuery, useTriggerKillSwitchMutation, useBrokerStatusQuery } from "@/hooks/queries/useTrading";
 
 import { usePriceFeed } from "@/hooks/usePriceFeed";
@@ -78,7 +82,8 @@ export default function TopBar({
   const { tradingMode } = useTradingStore();
   const { refetch: fetchStatus } = useTradingModeQuery();
   const { data: brokerStatus } = useBrokerStatusQuery();
-  const { mutateAsync: triggerKillSwitch } = useTriggerKillSwitchMutation();
+  const { mutateAsync: triggerKillSwitch, isPending: killSwitchPending } = useTriggerKillSwitchMutation();
+  const [killSwitchConfirmOpen, setKillSwitchConfirmOpen] = useState(false);
   // Only report what the backend's Upstox service actually says; anything
   // unknown (request failed, not signed in) shows as disconnected.
   const connectionStatus: string = brokerStatus?.connection_status ?? "disconnected";
@@ -87,12 +92,32 @@ export default function TopBar({
     try {
       const res = await tradingApi.getUpstoxLoginUrl();
       if (res?.login_url) {
-        window.open(res.login_url, "upstox_auth", "width=600,height=700");
+        let parsed: URL;
+        try {
+          parsed = new URL(res.login_url);
+        } catch {
+          throw new Error("Invalid broker login URL returned by backend.");
+        }
+        const host = parsed.hostname.toLowerCase();
+        const isAllowedUpstoxHost = host === "upstox.com" || host.endsWith(".upstox.com");
+        if (parsed.protocol !== "https:" || !isAllowedUpstoxHost) {
+          throw new Error("Blocked unexpected broker OAuth redirect URL.");
+        }
+        window.open(parsed.toString(), "upstox_auth", "width=600,height=700,noopener,noreferrer");
       } else {
-        alert("Upstox OAuth credentials not configured on backend.");
+        useToastStore.getState().pushToast({
+          title: "Broker connection unavailable",
+          message: "Upstox OAuth credentials are not configured on the backend.",
+          tone: "warning",
+        });
       }
     } catch (err) {
-      console.error("Failed to get Upstox login URL", err);
+      log.error("Failed to get Upstox login URL", err);
+      useToastStore.getState().pushToast({
+        title: "Failed to start Upstox login",
+        message: err instanceof Error ? err.message : "Please try again.",
+        tone: "error",
+      });
     }
   };
   
@@ -127,7 +152,7 @@ export default function TopBar({
         const res = await systemApi.getLiveDataHealth();
         if (active) setHealthStatus(res);
       } catch (err) {
-        console.error("Health check failed", err);
+        log.error("Health check failed", err);
       }
     }
 
@@ -136,7 +161,7 @@ export default function TopBar({
         const res = await contractsApi.getIndices();
         if (active) setIndices(res);
       } catch (err) {
-        console.error("Failed to load indices", err);
+        log.error("Failed to load indices", err);
       }
     }
 
@@ -150,7 +175,7 @@ export default function TopBar({
           !!v && (KNOWN_MACRO_BIAS as readonly string[]).includes(v);
         if (active) setMacroBias(isKnown(bias) ? bias : "unavailable");
       } catch (err) {
-        console.error("Failed to load global market context", err);
+        log.error("Failed to load global market context", err);
         if (active) setMacroBias("unavailable");
       }
     }
@@ -181,9 +206,8 @@ export default function TopBar({
   }, []);
 
   const [clock, setClock] = useState<string>("");
-  const [query, setQuery] = useState<string>("");
   const [mounted, setMounted] = useState<boolean>(false);
-  const searchRef = useRef<HTMLInputElement | null>(null);
+  const openCommandPalette = useUIStore((state) => state.openCommandPalette);
   const themeMode = useUIStore((state) => state.themeMode);
   const toggleThemeMode = useUIStore((state) => state.toggleThemeMode);
 
@@ -221,20 +245,6 @@ export default function TopBar({
     };
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, []);
-
   const regime = selectedSignal?.regime.state ?? "SIDEWAYS";
   const direction = selectedSignal?.ensemble.direction ?? "NEUTRAL";
 
@@ -251,7 +261,7 @@ export default function TopBar({
     signalStreamStatus === "connected"
       ? "bg-[var(--accent-green)]"
       : signalStreamStatus === "reconnecting"
-        ? "bg-[var(--accent-amber)] animate-pulse"
+        ? "bg-[var(--accent-amber)] motion-safe:animate-pulse"
         : "bg-[var(--accent-red)]";
 
   const confidence = selectedSignal ? Number(selectedSignal.ensemble.confidence) * 100 : null;
@@ -291,13 +301,13 @@ export default function TopBar({
         </span>
 
         {/* NSE Market Status */}
-        <div className="flex flex-col ml-1.5 border-l border-[var(--border-subtle)] pl-2 shrink-0">
+        <div className="flex flex-col justify-center ml-1.5 min-h-[26px] border-l border-[var(--border-subtle)] pl-2 shrink-0">
           <div className="flex items-center gap-1.5">
             <span className={`h-1.5 w-1.5 rounded-full ${marketStatus.status === "OPEN" ? "bg-[var(--accent-green)]" : "bg-[var(--accent-red)]"}`} />
             <span className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">NSE {marketStatus.status}</span>
           </div>
           {marketStatus.status === "CLOSED" && marketStatus.countdown && (
-            <span className="text-[8px] font-mono text-[var(--text-secondary)] opacity-85" title="Countdown to next open">
+            <span className="text-[8px] font-mono tabular-nums text-[var(--text-secondary)] opacity-85" title="Countdown to next open">
               {marketStatus.countdown}
             </span>
           )}
@@ -324,7 +334,10 @@ export default function TopBar({
             );
           })}
           {indices.length === 0 && (
-            <div className="text-[10px] text-[var(--text-secondary)] font-mono animate-pulse">Loading index feed...</div>
+            <div role="status" aria-label="Loading index feed" className="flex items-center gap-2 shrink-0">
+              <Skeleton className="h-5 w-24" />
+              <Skeleton className="h-5 w-24" />
+            </div>
           )}
           {macroBias && macroBias !== "unavailable" && (
             <div
@@ -342,20 +355,19 @@ export default function TopBar({
           )}
         </div>
 
-        {/* Search Input */}
-        <div className="flex flex-1 max-w-[200px] items-center gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 shrink-0">
-          <Search className="h-3 w-3 text-[var(--text-secondary)]" />
-          <input
-            ref={searchRef}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search..."
-            className="w-full bg-transparent text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
-          />
+        {/* Search trigger (delegates to debounced CommandPalette) */}
+        <button
+          type="button"
+          onClick={openCommandPalette}
+          aria-label="Open search"
+          className="flex flex-1 max-w-[200px] items-center gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-left text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-muted)] hover:text-[var(--text-primary)] shrink-0"
+        >
+          <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate">Search...</span>
           <span className="rounded border border-[var(--border-subtle)] px-1 py-0.5 font-mono text-[8px] text-[var(--text-secondary)]">
             Ctrl+K
           </span>
-        </div>
+        </button>
       </div>
 
       <div className="flex items-center justify-end gap-1.5 terminal:min-w-[300px] terminal:gap-2">
@@ -397,7 +409,7 @@ export default function TopBar({
             priceFeedStatus === "connected"
               ? "bg-[var(--accent-green)]"
               : priceFeedStatus === "reconnecting"
-                ? "bg-[var(--accent-amber)] animate-pulse"
+                ? "bg-[var(--accent-amber)] motion-safe:animate-pulse"
                 : "bg-[var(--accent-red)]"
           }`} />
           Price Feed: {priceFeedStatus}
@@ -413,7 +425,7 @@ export default function TopBar({
             connectionStatus === "connected"
               ? "bg-[var(--accent-green)]"
               : connectionStatus === "reconnecting" || connectionStatus === "connecting"
-                ? "bg-[var(--accent-amber)] animate-pulse"
+                ? "bg-[var(--accent-amber)] motion-safe:animate-pulse"
                 : "bg-[var(--accent-red)]"
           }`} />
           Upstox: {connectionStatus}
@@ -421,10 +433,10 @@ export default function TopBar({
 
         <span className={`hidden rounded border px-2 py-1 font-mono text-[10px] terminal:inline-flex items-center gap-1.5 font-bold uppercase tracking-wider ${badgeStyle}`}>
           {direction === "STRONG_BUY" && (
-            <span className="h-1.5 w-1.5 rounded-full bg-[#00E676] animate-pulse" />
+            <span className="h-1.5 w-1.5 rounded-full bg-[#00E676] motion-safe:animate-pulse" />
           )}
           {direction === "STRONG_SELL" && (
-            <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B5C] animate-pulse" />
+            <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B5C] motion-safe:animate-pulse" />
           )}
           {direction === "BUY" && (
             <span className="h-1.5 w-1.5 rounded-full bg-[#00E676]" />
@@ -440,19 +452,46 @@ export default function TopBar({
 
         <button
           type="button"
-          onClick={async () => {
-            await triggerKillSwitch();
-            alert("EMERGENCY KILL SWITCH: Trading mode forced to PAPER. All pending simulation orders cancelled.");
-          }}
+          onClick={() => setKillSwitchConfirmOpen(true)}
           className={`inline-flex items-center gap-1 rounded border px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider transition terminal:px-2 ${
             tradingMode === "LIVE"
-              ? "border-[#FF3B5C] bg-[rgba(255,59,92,0.18)] text-[#FF3B5C] animate-pulse"
+              ? "border-[#FF3B5C] bg-[rgba(255,59,92,0.18)] text-[#FF3B5C] motion-safe:animate-pulse"
               : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-muted)]"
           }`}
           title="Emergency Kill Switch: immediately reverts to PAPER and cancels simulation orders"
         >
           🚨 <span className="hidden terminal:inline">Kill Switch </span>({tradingMode})
         </button>
+
+        <ConfirmDialog
+          open={killSwitchConfirmOpen}
+          onOpenChange={setKillSwitchConfirmOpen}
+          title="Activate Emergency Kill Switch?"
+          description="This will immediately force trading mode back to PAPER and cancel all pending simulation orders. Continue?"
+          confirmLabel="Activate Kill Switch"
+          cancelLabel="Cancel"
+          variant="destructive"
+          isLoading={killSwitchPending}
+          onConfirm={async () => {
+            try {
+              await triggerKillSwitch();
+              setKillSwitchConfirmOpen(false);
+              useToastStore.getState().pushToast({
+                title: "Emergency Kill Switch Activated",
+                message: "Trading mode forced to PAPER. Pending simulation orders cancelled.",
+                tone: "warning",
+                duration: 8000,
+              });
+            } catch (err) {
+              useToastStore.getState().pushToast({
+                title: "Kill Switch failed",
+                message: err instanceof Error ? err.message : "Could not reach backend.",
+                tone: "error",
+                duration: 8000,
+              });
+            }
+          }}
+        />
 
         <button
           type="button"

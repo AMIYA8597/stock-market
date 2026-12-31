@@ -1,6 +1,5 @@
 import logging
 
-import joblib
 import pandas as pd
 from lightgbm import LGBMClassifier
 from sklearn.calibration import CalibratedClassifierCV
@@ -85,6 +84,8 @@ class LightGBMDirectionalClassifier:
         return [{"name": k, "importance": float(v)} for k, v in sorted_imp]
 
     def save(self, filepath: str) -> None:
+        from app.core.artifact_integrity import safe_joblib_dump
+
         state = {
             "model": self.model,
             "features": self.features,
@@ -93,11 +94,13 @@ class LightGBMDirectionalClassifier:
             "n_estimators": self.n_estimators,
             "calibration": self.calibration,
         }
-        joblib.dump(state, filepath)
+        safe_joblib_dump(state, filepath)
 
     @classmethod
     def load(cls, filepath: str) -> "LightGBMDirectionalClassifier":
-        state = joblib.load(filepath)
+        from app.core.artifact_integrity import safe_joblib_load
+
+        state = safe_joblib_load(filepath)
         instance = cls(
             max_depth=state["max_depth"],
             learning_rate=state["learning_rate"],

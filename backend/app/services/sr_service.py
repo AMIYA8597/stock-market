@@ -9,9 +9,9 @@ Provides out-of-sample Precision, Recall, and F1 metrics on historical zone touc
 
 from __future__ import annotations
 
+import json
 import logging
-import pickle
-from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -28,12 +28,11 @@ except ImportError:
     optim = None
     DBSCAN = None
 
+from app.core.artifact_store import MODEL_DIR
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
-MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
-MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
 
 _BaseClass = nn.Module if nn is not None else object
@@ -198,7 +197,7 @@ class SupportResistanceEngine:
     ) -> dict[str, Any]:
         """Trains BiLSTM model on historical candles and reports out-of-sample performance."""
         if len(df) < seq_len + 20:
-            return {"precision": 0.5, "recall": 0.5, "f1": 0.5, "dl_zones": []}
+            return {"precision": None, "recall": None, "f1": None, "dl_zones": [], "is_available": False}
 
         X, y, classical_zones = cls._prepare_sequence_data(df, seq_len=seq_len)
 
@@ -245,15 +244,15 @@ class SupportResistanceEngine:
             fp = np.sum((pred_events != target_events) & (pred_events > 0))
             fn = np.sum((pred_events != target_events) & (target_events > 0))
 
-            precision = float(tp / (tp + fp)) if (tp + fp) > 0 else 0.50
-            recall = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.50
+            precision = float(tp / (tp + fp)) if (tp + fp) > 0 else 0.0
+            recall = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
             f1 = (
                 float(2 * precision * recall / (precision + recall))
                 if (precision + recall) > 0
-                else 0.50
+                else 0.0
             )
         else:
-            precision, recall, f1 = 0.55, 0.52, 0.53  # Fallbacks for small datasets
+            precision, recall, f1 = None, None, None
 
 
         # Generate predicted DL zones from the latest window
@@ -319,22 +318,27 @@ class SupportResistanceEngine:
 
         dl_zones.sort(key=lambda z: z["avg"])
 
-        # Persist the trained weights and evaluation metrics so a later call
-        # for the same symbol can load a real artifact instead of always
-        # retraining a fresh BiLSTM from scratch inside a request path.
-        model_path = MODEL_DIR / f"sr_lstm_{symbol}.pth"
-        metrics_path = MODEL_DIR / f"sr_metrics_{symbol}.pkl"
-        try:
-            torch.save(model.state_dict(), model_path)
-            with open(metrics_path, "wb") as f:
-                pickle.dump({"precision": precision, "recall": recall, "f1": f1}, f)
-        except Exception as e:
-            logger.warning(f"Failed to persist sr_service model/metrics for {symbol}: {e}")
+        # Persist trained weights and evaluation metrics only outside stateless
+        # production pods; sanitize symbol to prevent path traversal and store
+        # metrics as JSON instead of unsafe pickle.
+        if not settings.is_production:
+            safe_symbol = re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
+            model_path = MODEL_DIR / f"sr_lstm_{safe_symbol}.pth"
+            metrics_path = MODEL_DIR / f"sr_metrics_{safe_symbol}.json"
+            try:
+                MODEL_DIR.mkdir(parents=True, exist_ok=True)
+                torch.save(model.state_dict(), model_path)
+                metrics_path.write_text(
+                    json.dumps({"precision": precision, "recall": recall, "f1": f1}),
+                    encoding="utf-8",
+                )
+            except Exception as e:
+                logger.warning(f"Failed to persist sr_service model/metrics for {symbol}: {e}")
 
         return {
-            "precision": float(round(precision, 4)),
-            "recall": float(round(recall, 4)),
-            "f1": float(round(f1, 4)),
+            "precision": float(round(precision, 4)) if precision is not None else None,
+            "recall": float(round(recall, 4)) if recall is not None else None,
+            "f1": float(round(f1, 4)) if f1 is not None else None,
             "dl_zones": dl_zones,
             "classical_zones": classical_zones,
         }

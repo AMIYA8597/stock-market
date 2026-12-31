@@ -1,5 +1,6 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { buildSupabaseCookieOptions } from '@/lib/cookies';
 
 export function createClient(customCookieStore?: ReturnType<typeof cookies>) {
   const cookieStore = customCookieStore || cookies();
@@ -17,7 +18,7 @@ export function createClient(customCookieStore?: ReturnType<typeof cookies>) {
         },
         set(name: string, value: string, options: CookieOptions) {
           try {
-            cookieStore.set({ name, value, ...options });
+            cookieStore.set({ name, value, ...buildSupabaseCookieOptions(options) });
           } catch (error) {
             // The `set` method was called from a Server Component.
             // This can be ignored if you have middleware refreshing
@@ -26,7 +27,7 @@ export function createClient(customCookieStore?: ReturnType<typeof cookies>) {
         },
         remove(name: string, options: CookieOptions) {
           try {
-            cookieStore.set({ name, value: '', ...options });
+            cookieStore.set({ name, value: '', ...buildSupabaseCookieOptions({ ...options, maxAge: 0 }) });
           } catch (error) {
             // The `delete` method was called from a Server Component.
             // This can be ignored if you have middleware refreshing

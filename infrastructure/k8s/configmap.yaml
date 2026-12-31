@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neuroquant-api-config
+  labels:
+    app: backend
+data:
+  ENVIRONMENT: "production"
+  PORT: "7860"
+  PROMETHEUS_MULTIPROC_DIR: "/tmp/prometheus_multiproc"
+  DB_POOL_MODE: "transaction"
+  ENABLE_BACKGROUND_WORKERS: "false"
+  TRUSTED_PROXY_COUNT: "1"
+  ALLOWED_HOSTS: "api.quantedge.internal,localhost,127.0.0.1"
+  SUPABASE_URL: "https://REPLACE_WITH_PROJECT_REF.supabase.co"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neuroquant-redis-config
+  labels:
+    app: redis
+data:
+  redis.conf: |
+    protected-mode yes
+    tcp-keepalive 300
+    timeout 0
+    maxmemory 384mb
+    maxmemory-policy volatile-lru
+    save 900 1
+    save 300 10
+    save 60 10000
+    stop-writes-on-bgsave-error yes
+    rdbcompression yes
+    dir /data

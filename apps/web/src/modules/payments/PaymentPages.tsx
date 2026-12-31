@@ -12,7 +12,7 @@ import {
   CardTitle,
   CardDescription,
 } from "@neuroquant/ui";
-import { DataTable, type Column } from "@neuroquant/ui";
+import { ConfirmDialog, DashboardEmptyState, DataTable, SkeletonCard, type Column } from "@neuroquant/ui";
 import { useToastStore } from "@/stores/toast-store";
 import { paymentsApi, paperTradingApi } from "@/lib/api-client";
 
@@ -56,24 +56,23 @@ export function PricingPage(): JSX.Element {
   const handleSubscribe = async (plan: PlanItem) => {
     try {
       setLoadingPlan(plan.id);
-      await loadRazorpayScript();
-
       const intent = await paymentsApi.createIntent({ plan_id: plan.id });
 
       if (intent.is_test_mode) {
         // Test-mode intents have no real Razorpay order to check out against;
-        // the backend only requires a matching signature when running against
-        // real Razorpay credentials, so there is nothing safe to simulate
-        // here without a real checkout. Surface this honestly instead of
-        // faking a successful payment.
-        await paymentsApi.confirmIntent(intent.intent_id, `test_${intent.intent_id}`);
+        // do not silently confirm subscriptions client-side.
         pushToast({
-          tone: "success",
-          title: "Subscription Active (Test Mode)",
-          message: `Subscribed to ${plan.name} in test mode. No real payment was processed.`,
+          tone: "warning",
+          title: "Payments in test mode",
+          message: `Checkout for ${plan.name} is disabled while live payment credentials are not configured.`,
         });
         setLoadingPlan(null);
         return;
+      }
+
+      const loaded = await loadRazorpayScript();
+      if (!loaded || !(window as any).Razorpay) {
+        throw new Error("Unable to load payment checkout SDK. Please check your connection and try again.");
       }
 
       const options = {
@@ -127,7 +126,11 @@ export function PricingPage(): JSX.Element {
         Choose a plan designed for your team size and operational maturity.
       </p>
       {plansState === "loading" && (
-        <p className="text-sm text-[var(--ds-text-secondary)]" role="status">Loading plans…</p>
+        <div role="status" aria-label="Loading plans" className="grid gap-4 md:grid-cols-3">
+          {Array.from({ length: 3 }, (_, idx) => (
+            <SkeletonCard key={`plan-skel-${idx}`} lines={5} />
+          ))}
+        </div>
       )}
       {plansState === "error" && (
         <p className="text-sm text-[var(--ds-color-danger-500)]" role="alert">
@@ -183,16 +186,25 @@ export function PricingPage(): JSX.Element {
   );
 }
 
-const loadRazorpayScript = () => {
+const loadRazorpayScript = (): Promise<boolean> => {
   return new Promise((resolve) => {
-    if (document.getElementById("razorpay-script")) {
+    const existing = document.getElementById("razorpay-script");
+    if (existing && (window as any).Razorpay) {
       return resolve(true);
+    }
+    if (existing) {
+      existing.remove();
     }
     const script = document.createElement("script");
     script.id = "razorpay-script";
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.crossOrigin = "anonymous";
     script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
+    script.onerror = () => {
+      script.remove();
+      resolve(false);
+    };
     document.body.appendChild(script);
   });
 };
@@ -202,6 +214,7 @@ export function SubscriptionDashboard(): JSX.Element {
   const [sub, setSub] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
 
   useEffect(() => {
     paymentsApi.getSubscription().then((res) => {
@@ -211,13 +224,11 @@ export function SubscriptionDashboard(): JSX.Element {
     });
   }, []);
 
-  const handleCancel = async () => {
-    if (!confirm("Are you sure you want to cancel your subscription? Cancellation takes effect at the end of your current billing cycle. You will not be charged again. We cannot offer prorated refunds directly via this portal.")) {
-      return;
-    }
+  const executeCancel = async () => {
     try {
       setCancelling(true);
       await paymentsApi.cancelSubscription();
+      setConfirmCancelOpen(false);
       pushToast({ tone: "success", title: "Subscription Cancelled", message: "Your subscription will not renew." });
       // reload
       const res = await paymentsApi.getSubscription();
@@ -230,19 +241,21 @@ export function SubscriptionDashboard(): JSX.Element {
   };
 
   if (loading) {
-     return <div className="p-8 text-center text-sm text-[var(--ds-text-secondary)]">Loading subscription...</div>;
+    return (
+      <div role="status" aria-label="Loading subscription" className="mx-auto max-w-xl">
+        <SkeletonCard lines={4} />
+      </div>
+    );
   }
 
   if (!sub) {
     return (
-      <Card className="mx-auto max-w-xl bg-[var(--ds-surface-1)]/90">
-        <CardHeader>
-          <CardTitle>Subscription Status</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-[var(--ds-text-secondary)]">You do not have an active subscription.</p>
-        </CardContent>
-      </Card>
+      <DashboardEmptyState
+        className="mx-auto max-w-xl"
+        icon={<CreditCard className="h-6 w-6" />}
+        title="No active subscription"
+        description="NeuroQuant runs in paper-trading mode while paid plans are disabled."
+      />
     );
   }
 
@@ -278,7 +291,12 @@ export function SubscriptionDashboard(): JSX.Element {
 
         {sub.status === "active" && !sub.cancel_at_period_end && (
           <div className="pt-4 border-t border-[var(--ds-border-subtle)]">
-            <Button variant="outline" className="w-full text-[var(--ds-color-danger-500)] hover:bg-[var(--ds-color-danger-500)]/10 hover:text-[var(--ds-color-danger-500)]" isLoading={cancelling} onClick={handleCancel}>
+            <Button
+              variant="outline"
+              className="w-full text-[var(--ds-color-danger-500)] hover:bg-[var(--ds-color-danger-500)]/10 hover:text-[var(--ds-color-danger-500)]"
+              isLoading={cancelling}
+              onClick={() => setConfirmCancelOpen(true)}
+            >
               Cancel Subscription
             </Button>
             <p className="text-xs text-[var(--ds-text-muted)] mt-2 text-center">
@@ -287,6 +305,17 @@ export function SubscriptionDashboard(): JSX.Element {
           </div>
         )}
       </CardContent>
+      <ConfirmDialog
+        open={confirmCancelOpen}
+        onOpenChange={setConfirmCancelOpen}
+        title="Cancel subscription?"
+        description="Cancellation takes effect at the end of your current billing cycle. You will not be charged again. Prorated refunds are not available through this portal."
+        confirmLabel="Cancel subscription"
+        cancelLabel="Keep plan"
+        variant="destructive"
+        isLoading={cancelling}
+        onConfirm={executeCancel}
+      />
     </Card>
   );
 }

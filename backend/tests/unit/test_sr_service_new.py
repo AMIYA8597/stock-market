@@ -104,7 +104,7 @@ def test_prepare_sequence_data_zero_division():
 def test_train_and_evaluate_bilstm_short_df():
     df = pd.DataFrame({'high': [1]*10, 'low': [1]*10, 'close': [1]*10})
     result = SupportResistanceEngine.train_and_evaluate_bilstm(df, "BTC")
-    assert result == {"precision": 0.5, "recall": 0.5, "f1": 0.5, "dl_zones": []}
+    assert result == {"precision": None, "recall": None, "f1": None, "dl_zones": [], "is_available": False}
 
 def test_train_and_evaluate_bilstm():
     df = pd.DataFrame({
@@ -202,7 +202,7 @@ def test_train_and_evaluate_bilstm_no_exception():
 
         result = SupportResistanceEngine.train_and_evaluate_bilstm(df, "BTC", seq_len=30, epochs=1)
 
-        assert result["precision"] == 0.55
-        assert result["recall"] == 0.52
-        assert result["f1"] == 0.53
+        assert result["precision"] is None
+        assert result["recall"] is None
+        assert result["f1"] is None
         assert len(result["dl_zones"]) == 0

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pandas as pd
 import yfinance as yf
 
+from app.core.circuit_breaker import CircuitOpenError, get_circuit_breaker
 from app.services.ingestion.base import (
     DataUnavailableError,
     Interval,
@@ -54,22 +55,36 @@ class YFinanceProvider(MarketDataProvider):
         self.timeout = timeout
 
     async def get_quote(self, symbol: str) -> Quote:
+        breaker = get_circuit_breaker("provider:yfinance")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise DataUnavailableError(str(exc)) from exc
         yf_symbol = _to_yfinance_symbol(symbol)
         try:
             def _fetch():
                 ticker = yf.Ticker(yf_symbol)
                 return ticker.info
 
-            info = await asyncio.to_thread(_fetch)
+            info = await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=float(self.timeout))
             if not info or 'regularMarketPrice' not in info and 'currentPrice' not in info:
                 # Try getting last day data
                 def _fetch_hist():
-                    return yf.download(yf_symbol, period="1d", progress=False)
-                df = await asyncio.to_thread(_fetch_hist)
+                    return yf.download(
+                        yf_symbol,
+                        period="1d",
+                        progress=False,
+                        timeout=float(self.timeout),
+                    )
+                df = await asyncio.wait_for(
+                    asyncio.to_thread(_fetch_hist), timeout=float(self.timeout)
+                )
                 if df.empty:
+                    breaker.release_probe()
                     raise DataUnavailableError(f"No quote data for {symbol}")
                 price = float(df['Close'].iloc[-1].item() if hasattr(df['Close'].iloc[-1], 'item') else df['Close'].iloc[-1])
                 prev_price = float(df['Open'].iloc[-1].item() if hasattr(df['Open'].iloc[-1], 'item') else df['Open'].iloc[-1])
+                breaker.record_success()
                 return Quote(
                     symbol=symbol,
                     price=price,
@@ -81,6 +96,7 @@ class YFinanceProvider(MarketDataProvider):
 
             price = float(info.get('currentPrice') or info.get('regularMarketPrice') or 0.0)
             prev_price = float(info.get('previousClose') or price)
+            breaker.record_success()
 
             return Quote(
                 symbol=symbol,
@@ -90,12 +106,20 @@ class YFinanceProvider(MarketDataProvider):
                 volume=float(info.get('regularMarketVolume') or info.get('volume') or 0.0),
                 timestamp=datetime.now(UTC),
             )
+        except DataUnavailableError:
+            raise
         except Exception as e:
+            breaker.record_failure(e)
             raise DataUnavailableError(f"{self.name} quote failed: {e}") from e
 
     async def get_ohlcv(
         self, symbol: str, interval: Interval, start: datetime, end: datetime
     ) -> list[OHLCVBar]:
+        breaker = get_circuit_breaker("provider:yfinance")
+        try:
+            breaker.ensure_allowed()
+        except CircuitOpenError as exc:
+            raise DataUnavailableError(str(exc)) from exc
         yf_symbol = _to_yfinance_symbol(symbol)
         y_interval = _YF_INTERVAL_MAP[interval]
 
@@ -104,9 +128,17 @@ class YFinanceProvider(MarketDataProvider):
                 # yfinance expects naive strings or specific date formats
                 s_str = start.strftime("%Y-%m-%d")
                 e_str = end.strftime("%Y-%m-%d")
-                return yf.download(yf_symbol, start=s_str, end=e_str, interval=y_interval, progress=False)
+                return yf.download(
+                    yf_symbol,
+                    start=s_str,
+                    end=e_str,
+                    interval=y_interval,
+                    progress=False,
+                    timeout=float(self.timeout),
+                )
 
-            df = await asyncio.to_thread(_fetch)
+            df = await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=float(self.timeout))
+            breaker.record_success()
             if df.empty:
                 return []
 
@@ -149,6 +181,7 @@ class YFinanceProvider(MarketDataProvider):
                 )
             return bars
         except Exception as e:
+            breaker.record_failure(e)
             raise DataUnavailableError(f"{self.name} ohlcv failed for {symbol}: {e}") from e
 
     async def get_universe(self) -> list[dict]:
