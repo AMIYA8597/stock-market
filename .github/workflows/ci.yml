@@ -221,6 +221,7 @@ jobs:
           NEXT_PUBLIC_WS_URL: "ws://localhost:8000/ws"
           NEXT_PUBLIC_SUPABASE_URL: "https://placeholder.supabase.co"
           NEXT_PUBLIC_SUPABASE_ANON_KEY: "placeholder"
+          SUPABASE_JWT_SECRET: "ci-e2e-test-jwt-secret-not-for-production-32bytes"
           NEXT_PUBLIC_RAZORPAY_KEY_ID: "rzp_test_placeholder"
         run: pnpm --filter @neuroquant/web exec playwright test
 

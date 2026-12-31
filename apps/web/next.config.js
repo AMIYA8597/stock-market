@@ -42,9 +42,11 @@ const nextConfig = {
     const apiWsBase = apiBase.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
     const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "https://*.supabase.co").replace(/\/+$/, "");
     const supabaseWs = supabaseUrl.replace(/^https:/, "wss:");
+    // Next.js 14 App Router emits dynamic inline RSC payload scripts (`self.__next_f.push(...)`)
+    // on every route; a static SHA-256 hash blocks hydration and breaks all client interactivity.
     const scriptSrc = [
       "'self'",
-      "'sha256-BfiRF79YTMIhUTsnbj3z9K8Gsr7PmtZ54AkXjt0sdlg='",
+      "'unsafe-inline'",
       "https://checkout.razorpay.com",
       ...(isProd ? [] : ["'unsafe-eval'"]),
     ].join(" ");
