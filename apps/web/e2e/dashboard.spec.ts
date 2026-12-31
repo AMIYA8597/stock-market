@@ -13,7 +13,7 @@ test('authenticated dashboard renders live portfolio KPIs and regime overview', 
         body: JSON.stringify({ id: 'u-dash-1', email: 'dashboard@example.com', full_name: 'Dash User', role: 'user' }),
       });
     }
-    if (/\/paper-trading\/pnl/.test(url)) {
+    if (/\/paper-trade\/pnl/.test(url)) {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -25,6 +25,9 @@ test('authenticated dashboard renders live portfolio KPIs and regime overview', 
           daily_realized_loss: 0,
         }),
       });
+    }
+    if (/\/paper-trade\/positions/.test(url)) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
     }
     if (/\/portfolios/.test(url)) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
